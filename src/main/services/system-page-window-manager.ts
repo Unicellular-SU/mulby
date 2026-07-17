@@ -1,7 +1,6 @@
 import { BrowserWindow, app, screen } from 'electron'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
-import { existsSync } from 'fs'
 import { ThemeManager } from './theme'
 import { attachShortcutRecordingGuard } from './shortcut-recording-guard'
 import { injectCustomTitleBar } from '../plugin/titlebar'
@@ -1031,19 +1030,11 @@ export class SystemPageWindowManager {
       if (loadedUrl && loadedUrl !== 'about:blank') return loadedUrl
     }
 
-    if (process.env.VITE_DEV_SERVER_URL) {
+    // 打包版绝不落到本地 dev server，避免被占用同端口的其他项目劫持
+    if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
       return process.env.VITE_DEV_SERVER_URL
     }
 
-    const filePath = join(__dirname, '../renderer/index.html')
-    if (app.isPackaged || existsSync(filePath)) {
-      return pathToFileURL(filePath).toString()
-    }
-
-    if (!app.isPackaged) {
-      return 'http://localhost:5173/'
-    }
-
-    return pathToFileURL(filePath).toString()
+    return pathToFileURL(join(__dirname, '../renderer/index.html')).toString()
   }
 }
