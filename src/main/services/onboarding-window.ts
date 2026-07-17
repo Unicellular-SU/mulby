@@ -1,7 +1,5 @@
 import { BrowserWindow, app, screen } from 'electron'
 import { join } from 'path'
-import http from 'http'
-import https from 'https'
 import { ThemeManager } from './theme'
 import { attachShortcutRecordingGuard } from './shortcut-recording-guard'
 import {
@@ -10,36 +8,10 @@ import {
 } from './window-surface'
 import { registerAppWindow, unregisterAppWindow } from './ipc-caller-resolver'
 import { resolveAppWindowIcon } from './window-icon'
+import { resolveRendererDevServerUrl } from './renderer-dev-server'
 
 const ONBOARDING_WIDTH = 720
 const ONBOARDING_HEIGHT = 520
-
-function canReachUrl(url: string, timeoutMs = 800): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const parsed = new URL(url)
-      const requester = parsed.protocol === 'https:' ? https : http
-      const req = requester.request(
-        {
-          method: 'GET',
-          hostname: parsed.hostname,
-          port: parsed.port,
-          path: parsed.pathname || '/',
-          timeout: timeoutMs
-        },
-        () => resolve(true)
-      )
-      req.on('error', () => resolve(false))
-      req.on('timeout', () => {
-        req.destroy()
-        resolve(false)
-      })
-      req.end()
-    } catch {
-      resolve(false)
-    }
-  })
-}
 
 export class OnboardingWindowManager {
   private window: BrowserWindow | null = null
@@ -157,23 +129,13 @@ export class OnboardingWindowManager {
 
     const onboardingUrl = '?mulbyOnboarding=1'
 
-    if (process.env.VITE_DEV_SERVER_URL) {
-      const devUrl = process.env.VITE_DEV_SERVER_URL
-      const reachable = await canReachUrl(devUrl)
-      if (reachable) {
-        await this.window.loadURL(`${devUrl}${onboardingUrl}`)
-        return
-      }
-    }
-
-    const isDevEnv = !app.isPackaged || process.env.NODE_ENV === 'development' || !process.env.NODE_ENV
-    if (isDevEnv) {
-      const devUrl = 'http://localhost:5173'
-      const reachable = await canReachUrl(devUrl)
-      if (reachable) {
-        await this.window.loadURL(`${devUrl}${onboardingUrl}`)
-        return
-      }
+    const devUrl = await resolveRendererDevServerUrl({
+      isPackaged: app.isPackaged,
+      envUrl: process.env.VITE_DEV_SERVER_URL
+    })
+    if (devUrl) {
+      await this.window.loadURL(`${devUrl}${onboardingUrl}`)
+      return
     }
 
     await this.window.loadFile(join(__dirname, '../renderer/index.html'), {

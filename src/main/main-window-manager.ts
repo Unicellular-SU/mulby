@@ -1,9 +1,8 @@
 import { BrowserWindow, app, screen, type Display, type Rectangle } from 'electron'
-import http from 'http'
-import https from 'https'
 import { join } from 'path'
 import log from 'electron-log'
 import { appSettingsManager } from './services/app-settings'
+import { resolveRendererDevServerUrl } from './services/renderer-dev-server'
 import { captureAutoPasteClipboardPayload } from './ipc/clipboard'
 import { isIgnoringBlur, startIgnoringBlur, stopIgnoringBlur, isAppExplicitlyHidden, markAppVisible } from './services/blur-manager'
 import { attachShortcutRecordingGuard } from './services/shortcut-recording-guard'
@@ -106,33 +105,6 @@ export function isWindowAvailable(win: BrowserWindow | null): win is BrowserWind
   } catch {
     return false
   }
-}
-
-export function canReachUrl(url: string, timeoutMs = 800): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const parsed = new URL(url)
-      const requester = parsed.protocol === 'https:' ? https : http
-      const req = requester.request(
-        {
-          method: 'GET',
-          hostname: parsed.hostname,
-          port: parsed.port,
-          path: parsed.pathname || '/',
-          timeout: timeoutMs
-        },
-        () => resolve(true)
-      )
-      req.on('error', () => resolve(false))
-      req.on('timeout', () => {
-        req.destroy()
-        resolve(false)
-      })
-      req.end()
-    } catch {
-      resolve(false)
-    }
-  })
 }
 
 // ── MainWindowManager ──────────────────────────────────────────────────
@@ -629,20 +601,16 @@ export class MainWindowManager {
     })
 
     const loadApp = async () => {
-      if (process.env.VITE_DEV_SERVER_URL) {
-        if (await canReachUrl(process.env.VITE_DEV_SERVER_URL)) {
-          await win.loadURL(process.env.VITE_DEV_SERVER_URL)
-          return
-        }
-        log.warn(`[MainWindow] Dev server not reachable at ${process.env.VITE_DEV_SERVER_URL}, falling back to local file.`)
+      const devUrl = await resolveRendererDevServerUrl({
+        isPackaged: app.isPackaged,
+        envUrl: process.env.VITE_DEV_SERVER_URL
+      })
+      if (devUrl) {
+        await win.loadURL(devUrl)
+        return
       }
-      const isDevEnv = !app.isPackaged || process.env.NODE_ENV === 'development' || !process.env.NODE_ENV
-      if (isDevEnv) {
-        const devUrl = 'http://localhost:5173'
-        if (await canReachUrl(devUrl)) {
-          await win.loadURL(devUrl)
-          return
-        }
+      if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
+        log.warn(`[MainWindow] Dev server at ${process.env.VITE_DEV_SERVER_URL} is unreachable or not the Mulby renderer, falling back to local file.`)
       }
       await win.loadFile(join(__dirname, '../renderer/index.html'))
     }
