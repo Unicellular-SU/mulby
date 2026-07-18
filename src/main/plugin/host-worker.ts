@@ -23,6 +23,7 @@ import type {
   PluginNetworkRecord
 } from './host-protocol'
 import type { PluginMessage, PluginToolCallContext, PluginToolProgress } from '../../shared/types/plugin'
+import { createNamespaceProxy } from './host-api-proxy'
 import log from 'electron-log'
 
 // ============ 状态 ============
@@ -296,17 +297,13 @@ function createProxyAPI(): PluginAPI {
         })
       }
 
-      // 返回一个代理对象，用于处理嵌套属性访问
-      return new Proxy({}, {
-        get(_, method: string) {
-          if (typeof method !== 'string') return undefined
-
-          // 返回一个函数，调用时转发到主进程
-          return (...args: unknown[]) => {
-            return callMainApi(`${prop}.${method}`, args)
-          }
-        }
-      })
+      // 通用命名空间：递归代理，支持任意深度嵌套（如 ai.images.generate）。
+      // 双态代理既可作为函数调用（叶子方法 → 转发主进程），也可继续展开子命名空间。
+      // 注意：参数经 cloneForMessage 序列化，回调函数会被剥为 null——可达的是
+      // "数据进、数据出"的 Promise 型 API；ai.images.generateStream 的 onChunk 与
+      // 返回值上的 AiPromiseLike.abort 穿不过 postMessage 边界（返回值是回投的普通
+      // 数据），中止请用两级路径 ai.abort(requestId) 显式闭环（详见 host-api-proxy.ts）。
+      return createNamespaceProxy(prop, callMainApi)
     }
   }
 

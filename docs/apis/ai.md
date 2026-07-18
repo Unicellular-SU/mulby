@@ -934,6 +934,12 @@ if (requestId) await ai.abort(requestId);
 
 **返回值**: `AiPromiseLike<{ images: string[]; tokens: AiTokenBreakdown }>`
 
+**插件后端限制**（隔离 utilityProcess，即 `dist/main.js` 里的 `mulby.ai.images.generateStream`）:
+- 参数经 postMessage 序列化，`onChunk` 回调会被剥为 `null`——后端收不到任何进度/预览片段；
+- 返回值是回投的普通数据，其上的 `abort` 不可用（`req.abort?.()` 为 no-op）；
+- 后端如需图像生成请优先用 `images.generate` / `images.edit`（"数据进、数据出"的 Promise 型调用）；如需中止，请配合 `ai.abort(requestId)` 显式闭环。
+- Renderer（`window.mulby.ai`）侧不受此限制。
+
 ### images.edit(input)
 [Renderer] [Backend]
 基于图片附件编辑生成。

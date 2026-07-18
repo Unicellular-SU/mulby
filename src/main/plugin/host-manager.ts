@@ -15,6 +15,7 @@ import type {
 } from './host-protocol'
 import { generateRequestId } from './host-protocol'
 import { createPluginAPI } from './api'
+import { resolveNestedApiMethod } from './host-api-proxy'
 import { resolveDirectCommandExecutionPermission } from './command-execution-permissions'
 import { pluginInputMonitor } from './input-monitor'
 import { unregisterMainPushHandlers, registerMainPushHandler, registerMainPushSelectHandler } from './dynamic-features'
@@ -565,7 +566,11 @@ export class PluginHostManager extends EventEmitter {
     plugin: Plugin
   ): Promise<void> {
     const { api, args } = message.payload
-    const [namespace, method] = api.split('.')
+    // 按路径段解析，支持任意深度命名空间（如 ai.images.generate）。
+    // namespace/method 拆分仅供网络日志上报沿用（http 恒为单段方法名，行为不变）。
+    const segments = api.split('.')
+    const namespace = segments[0]
+    const method = segments.slice(1).join('.')
     const apiCallStartedAt = Date.now()
 
     try {
@@ -676,16 +681,9 @@ export class PluginHostManager extends EventEmitter {
         )
       }
       const pluginApi = host.cachedApi
-      const apiNamespace = pluginApi[namespace as keyof typeof pluginApi]
-
-      if (!apiNamespace || typeof apiNamespace !== 'object') {
-        throw new Error(`Unknown API namespace: ${namespace}`)
-      }
-
-      const apiMethod = (apiNamespace as Record<string, unknown>)[method]
-      if (typeof apiMethod !== 'function') {
-        throw new Error(`Unknown API method: ${api}`)
-      }
+      // 逐段嵌套解析（替代固定两段解构）；两级路径的解析结果与旧行为完全一致。
+      // 与现状一致：不绑定 this（createPluginAPI 全为闭包）。
+      const apiMethod = resolveNestedApiMethod(pluginApi as unknown as Record<string, unknown>, api)
 
       const result = await apiMethod(...args)
 
