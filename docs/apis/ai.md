@@ -902,13 +902,18 @@ const result = await ai.images.generate({
 });
 ```
 
+**尺寸控制**：`size`（如 `'1024x1536'`）与可选的 `aspectRatio`（如 `'2:3'`）均会透传到底层模型。OpenAI 系接口消费 `size`；Gemini 系 provider 只认 `aspectRatio`——未显式传 `aspectRatio` 时宿主会自动把 `size` 归约为最简比例（`'1024x1536'` → `'2:3'`）再传给模型。
+
 **返回值**: `{ images: string[]; tokens: AiTokenBreakdown }`
 
 ### images.generateStream(input, onChunk)
 [Renderer] [Backend]
 流式生成图片，过程中会推送进度与预览片段。
 
+流建立后，**首个回调是一个合成 chunk `{ __requestId }`**（不含 `type` 字段），与 `ai.call()` 文本流的约定一致。渲染进程中 `req.abort()` 跨 `contextBridge` 不可用，请捕获 `__requestId` 后用 `ai.abort(requestId)` 真中止图像流。
+
 ```javascript
+let requestId = null;
 const req = ai.images.generateStream(
   {
     model: 'openai:gpt-image-1',
@@ -917,12 +922,14 @@ const req = ai.images.generateStream(
     count: 1
   },
   (chunk) => {
+    if (chunk.__requestId) { requestId = chunk.__requestId; return; }  // 首个回调：合成 chunk
     if (chunk.type === 'status') console.log(chunk.stage, chunk.message);
     if (chunk.type === 'preview') console.log('preview base64 length:', chunk.image?.length || 0);
   }
 );
 
-req.abort?.();
+// 中止：渲染进程用 ai.abort(requestId)；插件后端可用 req.abort?.()
+if (requestId) await ai.abort(requestId);
 ```
 
 **返回值**: `AiPromiseLike<{ images: string[]; tokens: AiTokenBreakdown }>`
@@ -947,6 +954,9 @@ const result = await ai.images.edit({
 | `imageAttachmentId` | `string` | 主图附件 ID（待编辑 / 主参考图） |
 | `prompt` | `string` | 编辑/生成指令 |
 | `referenceAttachmentIds` | `string[]?` | 额外参考图附件 ID 列表。按参考图条件生成、多图一致性（如同一角色跨镜、角色+场景），附在主图之后一并传给模型。在**支持多图输入的模型**（如 Google Gemini 图像模型）上效果最佳；不支持多图的模型一般只用主图。 |
+| `size` | `string?` | 输出尺寸（如 `'1024x1536'`）。OpenAI 系消费 `size`；Gemini 系自动映射为最简 `aspectRatio`（`'1024x1536'` → `'2:3'`）。edit 模式下部分模型仍会部分跟随主图分辨率，属强约束而非绝对保证。 |
+| `aspectRatio` | `string?` | 输出宽高比（如 `'2:3'`）。显式传入时优先于由 `size` 推导的比例。 |
+| `requestId` | `string?` | 调用方自带请求 ID。传入后 edit 全程注册中止句柄，可随时用 `ai.abort(requestId)` 中止（含重试退避间隙与在飞请求）。不传则宿主内部生成、外部不可中止（与旧行为一致）。 |
 
 ```javascript
 // 多参考图：按参考图条件生成（IP-Adapter 式强一致性）
@@ -958,7 +968,21 @@ const result = await ai.images.edit({
 });
 ```
 
-> 插件后端（`context.api.ai.images.edit`）的 TypeScript 类型签名目前未声明 `referenceAttachmentIds`，但运行时会透传到底层 `editImage`。后端如需传多参考图，可通过类型断言传入。
+```javascript
+// 可中止的 edit：调用方自带 requestId（内容任意、无碰撞要求）
+const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const pending = ai.images.edit({
+  model: 'google:gemini-2.5-flash-image',
+  imageAttachmentId: image.attachmentId,
+  prompt: 'Add a red scarf',
+  size: '1024x1536',
+  requestId
+});
+// 用户点击停止：
+await ai.abort(requestId);   // pending 将以 abort 类错误 reject
+```
+
+> 老宿主向后兼容：`size` / `aspectRatio` / `requestId` 均为可选新字段，老版本宿主会安全忽略（对老宿主调 `ai.abort(requestId)` 仅命中一条 no-controller 警告日志，无副作用），插件无需版本探测即可同一份代码兼容新老宿主。
 
 **返回值**: `{ images: string[]; tokens: AiTokenBreakdown }`
 
@@ -1374,13 +1398,16 @@ type AiPromiseLike<T> = Promise<T> & {
 ### AiImageGenerateProgressChunk
 ```typescript
 type AiImageGenerateProgressChunk = {
-  type: 'status' | 'preview';
+  // 业务 chunk 恒有 type；合成 chunk（仅含 __requestId）不携带 type
+  type?: 'status' | 'preview';
   stage?: 'start' | 'partial' | 'finalizing' | 'completed' | 'fallback';
   message?: string;
   image?: string;
   index?: number;
   received?: number;
   total?: number;
+  // 流建立后首个回调携带；用于 ai.abort(requestId)
+  __requestId?: string;
 };
 ```
 

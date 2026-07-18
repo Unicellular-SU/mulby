@@ -175,6 +175,14 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
           abortFn = () => {
             void ipcRenderer.invoke('ai:abort', requestId)
           }
+          // 与文本流 call()（本文件上方 emitChunk({ __requestId })）对齐：
+          // Promise 附属的 abort 跨 contextBridge 会被剥离，把 requestId 以合成 chunk
+          // 交给插件侧，插件据此调用 ai.abort(requestId) 真中止图像流。
+          try {
+            onChunk({ __requestId: requestId })
+          } catch {
+            // 插件回调异常不影响流程
+          }
 
           return new Promise<{ images: string[]; tokens: { inputTokens: number; outputTokens: number } }>((resolve, reject) => {
             const onData = (_event: unknown, id: string, chunk: AiImageGenerateProgressChunk) => {

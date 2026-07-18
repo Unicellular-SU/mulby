@@ -57,6 +57,7 @@ export async function executeGenerateImagesOrchestration(input: {
   model: string
   prompt: string
   size?: string
+  aspectRatio?: string
   count?: number
   providerType: string
   providerConfig?: AiProviderConfig
@@ -65,12 +66,14 @@ export async function executeGenerateImagesOrchestration(input: {
   executeImageWithRetry: <T>(
     stage: RetryStage,
     execute: () => Promise<T>,
-    context: Record<string, unknown>
+    context: Record<string, unknown>,
+    abortSignal?: AbortSignal
   ) => Promise<T>
   generateImageWithProgress: (input: {
     modelKey: unknown
     prompt: string
     size?: string
+    aspectRatio?: string
     n?: number
     providerType?: string
     providerConfig?: AiProviderConfig
@@ -96,6 +99,7 @@ export async function executeGenerateImagesOrchestration(input: {
             modelKey,
             prompt: input.prompt,
             size: input.size,
+            aspectRatio: input.aspectRatio,
             n: input.count,
             providerType: input.providerType,
             providerConfig: input.providerConfig
@@ -122,6 +126,7 @@ export async function executeGenerateImagesStreamOrchestration(input: {
   model: string
   prompt: string
   size?: string
+  aspectRatio?: string
   count?: number
   providerType: string
   providerConfig?: AiProviderConfig
@@ -132,12 +137,14 @@ export async function executeGenerateImagesStreamOrchestration(input: {
   executeImageWithRetry: <T>(
     stage: RetryStage,
     execute: () => Promise<T>,
-    context: Record<string, unknown>
+    context: Record<string, unknown>,
+    abortSignal?: AbortSignal
   ) => Promise<T>
   generateImageWithProgress: (input: {
     modelKey: unknown
     prompt: string
     size?: string
+    aspectRatio?: string
     n?: number
     providerType?: string
     providerConfig?: AiProviderConfig
@@ -171,6 +178,7 @@ export async function executeGenerateImagesStreamOrchestration(input: {
             modelKey,
             prompt: input.prompt,
             size: input.size,
+            aspectRatio: input.aspectRatio,
             n: input.count,
             providerType: input.providerType,
             providerConfig: input.providerConfig,
@@ -182,7 +190,8 @@ export async function executeGenerateImagesStreamOrchestration(input: {
           resolvedModel: model,
           size: input.size,
           count: input.count
-        }
+        },
+        input.abortSignal
       )
 
       const tokens = await input.estimateTokens({ model: input.model, messages: [] })
@@ -206,18 +215,25 @@ export async function executeEditImageOrchestration(input: {
   prompt: string
   imageAttachmentId: string
   referenceAttachmentIds?: string[]
+  size?: string
+  aspectRatio?: string
   providerType: string
   methodAdapter: ProviderMethodAdapter
+  abortSignal?: AbortSignal
   resolveImageModel: (modelId?: string) => { model: string; modelKey: unknown }
   readAttachment: (attachmentId: string) => Promise<unknown>
   executeImageWithRetry: <T>(
     stage: RetryStage,
     execute: () => Promise<T>,
-    context: Record<string, unknown>
+    context: Record<string, unknown>,
+    abortSignal?: AbortSignal
   ) => Promise<T>
   generateImageWithDecodeFallback: (input: {
     modelKey: unknown
     prompt: { text: string; images: unknown[] }
+    size?: string
+    aspectRatio?: string
+    abortSignal?: AbortSignal
   }) => Promise<{ images: string[] }>
   estimateTokens: (input: {
     model?: string
@@ -255,13 +271,18 @@ export async function executeEditImageOrchestration(input: {
             prompt: {
               text: input.prompt,
               images: [image, ...refImages]
-            }
+            },
+            size: input.size,
+            aspectRatio: input.aspectRatio,
+            abortSignal: input.abortSignal
           }),
         {
           modelInput: input.model,
           resolvedModel: model,
-          imageAttachmentId: input.imageAttachmentId
-        }
+          imageAttachmentId: input.imageAttachmentId,
+          size: input.size
+        },
+        input.abortSignal
       )
 
       const images = result.images || []
