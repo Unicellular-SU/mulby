@@ -960,6 +960,19 @@ const result = await ai.images.edit({
 | `imageAttachmentId` | `string` | 主图附件 ID（待编辑 / 主参考图） |
 | `prompt` | `string` | 编辑/生成指令 |
 | `referenceAttachmentIds` | `string[]?` | 额外参考图附件 ID 列表。按参考图条件生成、多图一致性（如同一角色跨镜、角色+场景），附在主图之后一并传给模型。在**支持多图输入的模型**（如 Google Gemini 图像模型）上效果最佳；不支持多图的模型一般只用主图。 |
+| `size` | `string?` | 输出尺寸（如 `'1024x1536'`）；OpenAI 系消费 `size`，Gemini 系自动映射为 `aspectRatio` |
+| `aspectRatio` | `string?` | 输出宽高比（如 `'2:3'`）；未传时由 `size` 推导 |
+| `maskAttachmentId` | `string?` | 局部重绘遮罩附件 ID。约定：PNG 中**完全透明（alpha=0）的区域 = 待重绘区域**（OpenAI images/edits 遮罩约定）。在支持遮罩编辑的模型（gpt-image 系）上走真 mask 通道；不支持的 provider 会忽略该字段（调用方应同时在主图/prompt 中体现编辑区域，做双保险）。 |
+
+```javascript
+// 局部重绘：主图 + 遮罩（涂抹区挖透明洞）
+const result = await ai.images.edit({
+  model: 'openai:gpt-image-1',
+  imageAttachmentId: photo.attachmentId,
+  maskAttachmentId: mask.attachmentId,
+  prompt: '在透明区域补一只趴在桌上的橘猫，光影与原图一致'
+});
+```
 | `size` | `string?` | 输出尺寸（如 `'1024x1536'`）。OpenAI 系消费 `size`；Gemini 系自动映射为最简 `aspectRatio`（`'1024x1536'` → `'2:3'`）。edit 模式下部分模型仍会部分跟随主图分辨率，属强约束而非绝对保证。 |
 | `aspectRatio` | `string?` | 输出宽高比（如 `'2:3'`）。显式传入时优先于由 `size` 推导的比例。 |
 | `requestId` | `string?` | 调用方自带请求 ID。传入后 edit 全程注册中止句柄，可随时用 `ai.abort(requestId)` 中止（含重试退避间隙与在飞请求）。不传则宿主内部生成、外部不可中止（与旧行为一致）。 |

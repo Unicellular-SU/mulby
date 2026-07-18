@@ -195,6 +195,64 @@ describe('executeEditImageOrchestration passthrough', () => {
     assert.equal(seen.fallbackInput?.aspectRatio, undefined)
     assert.equal(seen.fallbackInput?.abortSignal, undefined)
   })
+
+  it('threads maskAttachmentId down to prompt.mask', async () => {
+    const seen: { fallbackInput?: Record<string, unknown> } = {}
+    const result = await executeEditImageOrchestration({
+      model: 'openai:gpt-image-1',
+      prompt: 'inpaint the hole',
+      imageAttachmentId: 'main-att',
+      maskAttachmentId: 'mask-att',
+      providerType: 'openai',
+      methodAdapter: fakeAdapter,
+      resolveImageModel: () => ({ model: 'gpt-image-1', modelKey: {} }),
+      readAttachment: async (attachmentId: string) => ({ attachmentId }),
+      executeImageWithRetry: async (_stage, execute, context) => {
+        assert.equal(context.hasMask, true)
+        return await execute()
+      },
+      generateImageWithDecodeFallback: async (input) => {
+        seen.fallbackInput = input as unknown as Record<string, unknown>
+        return { images: ['aW1n'] }
+      },
+      estimateTokens: async () => ({ inputTokens: 0, outputTokens: 0 })
+    })
+
+    assert.deepEqual(result.images, ['aW1n'])
+    const prompt = seen.fallbackInput?.prompt as { text: string; images: unknown[]; mask?: unknown }
+    assert.deepEqual(prompt.mask, { attachmentId: 'mask-att' })
+    assert.deepEqual(prompt.images, [{ attachmentId: 'main-att' }])
+  })
+
+  it('degrades to no mask when the mask attachment cannot be read', async () => {
+    const seen: { fallbackInput?: Record<string, unknown> } = {}
+    const result = await executeEditImageOrchestration({
+      model: 'openai:gpt-image-1',
+      prompt: 'inpaint the hole',
+      imageAttachmentId: 'main-att',
+      maskAttachmentId: 'missing-mask',
+      providerType: 'openai',
+      methodAdapter: fakeAdapter,
+      resolveImageModel: () => ({ model: 'gpt-image-1', modelKey: {} }),
+      readAttachment: async (attachmentId: string) => {
+        if (attachmentId === 'missing-mask') throw new Error('not found')
+        return { attachmentId }
+      },
+      executeImageWithRetry: async (_stage, execute, context) => {
+        assert.equal(context.hasMask, false)
+        return await execute()
+      },
+      generateImageWithDecodeFallback: async (input) => {
+        seen.fallbackInput = input as unknown as Record<string, unknown>
+        return { images: ['aW1n'] }
+      },
+      estimateTokens: async () => ({ inputTokens: 0, outputTokens: 0 })
+    })
+
+    assert.deepEqual(result.images, ['aW1n'])
+    const prompt = seen.fallbackInput?.prompt as { mask?: unknown }
+    assert.equal(prompt.mask, undefined)
+  })
 })
 
 describe('generateImageWithDecodeFallback size -> aspectRatio mapping', () => {
