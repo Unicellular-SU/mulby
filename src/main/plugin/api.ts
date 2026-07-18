@@ -668,9 +668,9 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
         estimate: async (input: { model?: string; messages: AiMessage[]; outputText?: string }) => await aiService.estimateTokens(input)
       },
       images: {
-        generate: async (input: { prompt: string; model: string; size?: string; count?: number }) => await aiService.generateImages(input),
+        generate: async (input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }) => await aiService.generateImages(input),
         generateStream: (
-          input: { prompt: string; model: string; size?: string; count?: number },
+          input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
           onChunk: (chunk: AiImageGenerateProgressChunk) => void
         ) => {
           const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -679,7 +679,15 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
             void aiService.abort(requestId)
           })
         },
-        edit: async (input: { imageAttachmentId: string; prompt: string; model: string }) => await aiService.editImage(input)
+        edit: async (input: {
+          imageAttachmentId: string
+          prompt: string
+          model: string
+          referenceAttachmentIds?: string[]
+          size?: string
+          aspectRatio?: string
+          requestId?: string
+        }) => await aiService.editImage(input)
       },
     },
     // Task Scheduler API

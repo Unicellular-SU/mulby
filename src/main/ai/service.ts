@@ -499,7 +499,7 @@ export class AiService {
     await attachmentStore.delete(attachmentId)
   }
 
-  async generateImages(input: { prompt: string; model: string; size?: string; count?: number }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
+  async generateImages(input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
     const resolved = resolveImageProvider({
       stage: 'generateImages',
       model: input.model,
@@ -512,14 +512,14 @@ export class AiService {
       providerConfig: resolved.providerConfig,
       methodAdapter: resolved.methodAdapter,
       resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-      executeImageWithRetry: (stage, execute, context) => this.executeImageWithRetry(stage, execute, context),
+      executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
       generateImageWithProgress: (payload) => this.generateImageWithProgress(payload),
       estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
     })
   }
 
   async generateImagesStream(
-    input: { prompt: string; model: string; size?: string; count?: number },
+    input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
     onChunk: (chunk: AiImageGenerateProgressChunk) => void,
     requestId?: string
   ): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
@@ -542,7 +542,7 @@ export class AiService {
         abortSignal: controller.signal,
         onChunk,
         resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-        executeImageWithRetry: (stage, execute, context) => this.executeImageWithRetry(stage, execute, context),
+        executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
         generateImageWithProgress: (payload) => this.generateImageWithProgress(payload),
         estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
       })
@@ -551,23 +551,40 @@ export class AiService {
     }
   }
 
-  async editImage(input: { imageAttachmentId: string; prompt: string; model: string; referenceAttachmentIds?: string[] }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
-    const resolved = resolveImageProvider({
-      stage: 'editImage',
-      model: input.model,
-      providers: getAiSettings().providers,
-      resolveExecutionProviderContext: ({ modelId }) => resolveExecutionProviderContextHelper({ modelId })
-    })
-    return await executeEditImageOrchestration({
-      ...input,
-      providerType: resolved.providerType,
-      methodAdapter: resolved.methodAdapter,
-      resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-      readAttachment: async (attachmentId) => await attachmentStore.read(attachmentId),
-      executeImageWithRetry: (stage, execute, context) => this.executeImageWithRetry(stage, execute, context),
-      generateImageWithDecodeFallback: (payload) => this.generateImageWithDecodeFallback(payload),
-      estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
-    })
+  async editImage(input: {
+    imageAttachmentId: string
+    prompt: string
+    model: string
+    referenceAttachmentIds?: string[]
+    size?: string
+    aspectRatio?: string
+    /** 调用方自带请求 ID；传入后可用 ai.abort(requestId) 中止本次 edit */
+    requestId?: string
+  }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
+    const id = input.requestId || this.createRequestId()
+    const controller = new AbortController()
+    this.controllers.set(id, controller)
+    try {
+      const resolved = resolveImageProvider({
+        stage: 'editImage',
+        model: input.model,
+        providers: getAiSettings().providers,
+        resolveExecutionProviderContext: ({ modelId }) => resolveExecutionProviderContextHelper({ modelId })
+      })
+      return await executeEditImageOrchestration({
+        ...input,
+        providerType: resolved.providerType,
+        methodAdapter: resolved.methodAdapter,
+        abortSignal: controller.signal,
+        resolveImageModel: (modelId) => this.resolveImageModel(modelId),
+        readAttachment: async (attachmentId) => await attachmentStore.read(attachmentId),
+        executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
+        generateImageWithDecodeFallback: (payload) => this.generateImageWithDecodeFallback(payload),
+        estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
+      })
+    } finally {
+      this.controllers.delete(id)
+    }
   }
 
   async testConnection(input?: TestConnectionInput): Promise<{ success: boolean; message?: string }> {
@@ -638,15 +655,17 @@ export class AiService {
   private async executeImageWithRetry<T>(
     stage: 'generateImages' | 'editImage',
     execute: () => Promise<T>,
-    context: Record<string, unknown>
+    context: Record<string, unknown>,
+    abortSignal?: AbortSignal
   ): Promise<T> {
-    return await executeImageWithRetryHelper(stage, execute, context)
+    return await executeImageWithRetryHelper(stage, execute, context, abortSignal)
   }
 
   private async generateImageWithProgress(input: {
     modelKey: unknown
     prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
     size?: string
+    aspectRatio?: string
     n?: number
     providerType?: string
     providerConfig?: AiProviderConfig
@@ -665,6 +684,7 @@ export class AiService {
     modelKey: unknown
     prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
     size?: string
+    aspectRatio?: string
     n?: number
     abortSignal?: AbortSignal
   }): Promise<{ images: string[] }> {

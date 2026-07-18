@@ -45,15 +45,23 @@ function asRecord(value: unknown): UnknownRecord | undefined {
 export async function executeImageWithRetry<T>(
   stage: 'generateImages' | 'editImage',
   execute: () => Promise<T>,
-  context: Record<string, unknown>
+  context: Record<string, unknown>,
+  abortSignal?: AbortSignal
 ): Promise<T> {
   const maxAttempts = 2
   let attempt = 0
   while (attempt < maxAttempts) {
+    if (abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
     attempt += 1
     try {
       return await execute()
     } catch (error) {
+      // 中止引发的失败不再重试（双保险：classifyAiImageError 也会把 abort 归为不可重试）
+      if (abortSignal?.aborted) {
+        throw error
+      }
       const classified = classifyAiImageError(error)
       const finalAttempt = attempt >= maxAttempts
       if (!classified.retryable || finalAttempt) {
@@ -89,10 +97,26 @@ export async function executeImageWithRetry<T>(
   throw new Error('Unexpected image retry state')
 }
 
+/**
+ * 把 'WxH' 形式的 size 归约为 'W:H' 最简比例（如 '1024x1536' → '2:3'）。
+ * Gemini 系 provider 的 doGenerate 只认 aspectRatio 不认 size，借此让 size 对其生效。
+ */
+export function sizeToAspectRatio(size?: string): `${number}:${number}` | undefined {
+  const m = /^(\d+)x(\d+)$/.exec(size || '')
+  if (!m) return undefined
+  const w = Number(m[1])
+  const h = Number(m[2])
+  if (!w || !h) return undefined
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b))
+  const g = gcd(w, h)
+  return `${w / g}:${h / g}` as `${number}:${number}`
+}
+
 export async function generateImageWithProgress(input: ImagePipelineContext & {
   modelKey: unknown
   prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
   size?: string
+  aspectRatio?: string
   n?: number
   providerType?: string
   providerConfig?: AiProviderConfig
@@ -255,6 +279,7 @@ export async function generateImageWithDecodeFallback(input: {
   modelKey: unknown
   prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
   size?: string
+  aspectRatio?: string
   n?: number
   abortSignal?: AbortSignal
 }): Promise<{ images: string[] }> {
@@ -280,7 +305,9 @@ export async function generateImageWithDecodeFallback(input: {
       const result = await callGenerateImageSdk({
         model: input.modelKey,
         prompt: input.prompt,
+        // AI SDK 对 size/aspectRatio 双传会告警：有 size 传 size，否则传 aspectRatio
         size: input.size,
+        aspectRatio: input.size ? undefined : input.aspectRatio,
         n: input.n,
         abortSignal: input.abortSignal
       })
@@ -641,6 +668,7 @@ async function generateImageByDirectModelCall(input: {
   modelKey: unknown
   prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
   size?: string
+  aspectRatio?: string
   n?: number
   abortSignal?: AbortSignal
 }): Promise<string[]> {
@@ -658,7 +686,8 @@ async function generateImageByDirectModelCall(input: {
     mask: promptPayload.mask,
     n: Math.max(1, Number(input.n || 1)),
     size: input.size,
-    aspectRatio: undefined,
+    // Gemini 系 provider 只认 aspectRatio：显式入参优先，否则由 size 推导
+    aspectRatio: input.aspectRatio ?? sizeToAspectRatio(input.size),
     seed: undefined,
     providerOptions: {},
     headers: undefined,
@@ -671,6 +700,7 @@ async function callGenerateImageSdk(input: {
   model: unknown
   prompt: unknown
   size?: string
+  aspectRatio?: string
   n?: number
   abortSignal?: AbortSignal
 }): Promise<unknown> {
@@ -678,6 +708,7 @@ async function callGenerateImageSdk(input: {
     model: unknown
     prompt: unknown
     size?: string
+    aspectRatio?: string
     n?: number
     abortSignal?: AbortSignal
   }) => Promise<unknown>

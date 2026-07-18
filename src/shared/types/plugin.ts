@@ -752,12 +752,24 @@ export interface PluginAPI {
       estimate: (input: { model?: string; messages: AiMessage[]; outputText?: string }) => Promise<AiTokenBreakdown>
     }
     images: {
-      generate: (input: { prompt: string; model: string; size?: string; count?: number }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
+      generate: (input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
       generateStream: (
-        input: { prompt: string; model: string; size?: string; count?: number },
+        input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
         onChunk: (chunk: AiImageGenerateProgressChunk) => void
       ) => AiPromiseLike<{ images: string[]; tokens: AiTokenBreakdown }>
-      edit: (input: { imageAttachmentId: string; prompt: string; model: string }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
+      edit: (input: {
+        imageAttachmentId: string
+        prompt: string
+        model: string
+        /** 额外参考图（按参考图条件生成 / 多图一致性，如 Gemini 多图）；附在主图之后一并传给模型 */
+        referenceAttachmentIds?: string[]
+        /** 输出尺寸（如 '1024x1536'）；OpenAI 系消费 size，Gemini 系自动映射为 aspectRatio */
+        size?: string
+        /** 输出宽高比（如 '2:3'）；未传时由 size 推导 */
+        aspectRatio?: string
+        /** 调用方自带请求 ID；传入后可用 ai.abort(requestId) 中止本次 edit */
+        requestId?: string
+      }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
     }
   }
   inputMonitor: {
