@@ -217,6 +217,8 @@ export async function executeEditImageOrchestration(input: {
   referenceAttachmentIds?: string[]
   size?: string
   aspectRatio?: string
+  /** 局部重绘遮罩附件：透明（alpha=0）区域=待重绘区；读取失败仅降级为无遮罩，不阻断主流程 */
+  maskAttachmentId?: string
   providerType: string
   methodAdapter: ProviderMethodAdapter
   abortSignal?: AbortSignal
@@ -230,7 +232,7 @@ export async function executeEditImageOrchestration(input: {
   ) => Promise<T>
   generateImageWithDecodeFallback: (input: {
     modelKey: unknown
-    prompt: { text: string; images: unknown[] }
+    prompt: { text?: string; images?: unknown[]; mask?: unknown }
     size?: string
     aspectRatio?: string
     abortSignal?: AbortSignal
@@ -249,7 +251,8 @@ export async function executeEditImageOrchestration(input: {
       console.info('[AI] editImage:start', {
         modelInput: input.model,
         resolvedModel: model,
-        imageAttachmentId: input.imageAttachmentId
+        imageAttachmentId: input.imageAttachmentId,
+        hasMask: !!input.maskAttachmentId
       })
       const image = await input.readAttachment(input.imageAttachmentId)
       // 额外参考图（按参考图条件生成 / 多图一致性）：附在主图之后，一并交给模型（如 Gemini 多图）
@@ -262,6 +265,18 @@ export async function executeEditImageOrchestration(input: {
           // 单张参考图读取失败不影响主流程
         }
       }
+      // 局部重绘遮罩（OpenAI edits 约定：透明区=待重绘区）；读取失败降级为无遮罩
+      let mask: unknown
+      if (input.maskAttachmentId) {
+        try {
+          mask = await input.readAttachment(input.maskAttachmentId)
+        } catch (maskError) {
+          console.warn('[AI] editImage:mask:read:failed', {
+            maskAttachmentId: input.maskAttachmentId,
+            message: maskError instanceof Error ? maskError.message : String(maskError)
+          })
+        }
+      }
 
       const result = await input.executeImageWithRetry(
         'editImage',
@@ -270,7 +285,8 @@ export async function executeEditImageOrchestration(input: {
             modelKey,
             prompt: {
               text: input.prompt,
-              images: [image, ...refImages]
+              images: [image, ...refImages],
+              mask
             },
             size: input.size,
             aspectRatio: input.aspectRatio,
@@ -280,7 +296,8 @@ export async function executeEditImageOrchestration(input: {
           modelInput: input.model,
           resolvedModel: model,
           imageAttachmentId: input.imageAttachmentId,
-          size: input.size
+          size: input.size,
+          hasMask: mask !== undefined
         },
         input.abortSignal
       )

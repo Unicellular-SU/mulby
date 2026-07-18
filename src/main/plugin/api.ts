@@ -686,6 +686,7 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
           referenceAttachmentIds?: string[]
           size?: string
           aspectRatio?: string
+          maskAttachmentId?: string
           requestId?: string
         }) => await aiService.editImage(input)
       },
