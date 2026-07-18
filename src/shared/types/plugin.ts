@@ -753,6 +753,15 @@ export interface PluginAPI {
     }
     images: {
       generate: (input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
+      /**
+       * 流式生成图片。
+       *
+       * 插件后端（utilityProcess 隔离进程）限制：参数经 postMessage 序列化，
+       * `onChunk` 回调会被剥为 null（不会收到任何进度/预览片段）；返回值是回投的
+       * 普通数据，其上的 `AiPromiseLike.abort` 亦不可用。后端如需图像生成请优先用
+       * `generate` / `edit`；中止请配合 `ai.abort(requestId)` 显式闭环。
+       * Renderer（window.mulby）侧不受此限制。
+       */
       generateStream: (
         input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
         onChunk: (chunk: AiImageGenerateProgressChunk) => void
