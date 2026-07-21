@@ -1,5 +1,6 @@
 import type {
   AiEndpointType,
+  AiImageSizeFormat,
   AiModel,
   AiModelParameters,
   AiModelType,
@@ -10,6 +11,8 @@ import type { ProviderValidationResult } from '../../../shared/ai/providerValida
 import UnifiedSelect from '../UnifiedSelect'
 import {
   ENDPOINT_TYPE_OPTIONS,
+  IMAGE_SIZE_FORMAT_LABELS,
+  IMAGE_SIZE_FORMAT_OPTIONS,
   formatEndpointTypes,
   parseEndpointTypes
 } from './shared'
@@ -185,6 +188,25 @@ export default function ProviderModelsPanel({
                     {ENDPOINT_TYPE_OPTIONS.map((endpointType) => (
                       <option key={endpointType} value={endpointType}>
                         {endpointType}
+                      </option>
+                    ))}
+                  </UnifiedSelect>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] text-slate-500 dark:text-slate-400">尺寸格式</label>
+                  <UnifiedSelect
+                    value={model.imageSizeFormat || ''}
+                    onChange={(e) => {
+                      const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
+                      handleUpdateModel(actualIndex, {
+                        imageSizeFormat: (e.target.value || undefined) as AiImageSizeFormat | undefined
+                      })
+                    }}
+                  >
+                    <option value="">自动（继承供应商）</option>
+                    {IMAGE_SIZE_FORMAT_OPTIONS.map((format) => (
+                      <option key={format} value={format}>
+                        {IMAGE_SIZE_FORMAT_LABELS[format]}
                       </option>
                     ))}
                   </UnifiedSelect>

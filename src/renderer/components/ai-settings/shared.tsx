@@ -1,5 +1,6 @@
 import type {
   AiEndpointType,
+  AiImageSizeFormat,
   AiModelCapability,
   AiModelType,
   AiProviderConfig
@@ -30,6 +31,18 @@ export const ENDPOINT_TYPE_OPTIONS: AiEndpointType[] = [
   'image-generation',
   'jina-rerank'
 ]
+
+export const IMAGE_SIZE_FORMAT_OPTIONS: AiImageSizeFormat[] = [
+  'pixels',
+  'ratio',
+  'omit'
+]
+
+export const IMAGE_SIZE_FORMAT_LABELS: Record<AiImageSizeFormat, string> = {
+  pixels: '像素',
+  ratio: '比例',
+  omit: '省略'
+}
 
 export const DEFAULT_TEMPERATURE = 0.7
 export const DEFAULT_TOP_P = 1

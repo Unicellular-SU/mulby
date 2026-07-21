@@ -31,6 +31,7 @@ import {
 } from './service/stream-helpers'
 import {
   resolveExecutionProviderContext as resolveExecutionProviderContextHelper,
+  resolveModelConfig as resolveModelConfigHelper,
   resolveProviderById as resolveProviderByIdHelper
 } from './service/provider-helpers'
 import { resolveCompatBaseURL as resolveCompatBaseURLHelper } from './service/compat-base-url'
@@ -508,6 +509,7 @@ export class AiService {
     })
     return await executeGenerateImagesOrchestration({
       ...input,
+      modelImageSizeFormat: resolveModelConfigHelper(input.model)?.imageSizeFormat,
       providerType: resolved.providerType,
       providerConfig: resolved.providerConfig,
       methodAdapter: resolved.methodAdapter,
@@ -536,6 +538,7 @@ export class AiService {
       })
       return await executeGenerateImagesStreamOrchestration({
         ...input,
+        modelImageSizeFormat: resolveModelConfigHelper(input.model)?.imageSizeFormat,
         providerType: resolved.providerType,
         providerConfig: resolved.providerConfig,
         methodAdapter: resolved.methodAdapter,
@@ -575,7 +578,9 @@ export class AiService {
       })
       return await executeEditImageOrchestration({
         ...input,
+        modelImageSizeFormat: resolveModelConfigHelper(input.model)?.imageSizeFormat,
         providerType: resolved.providerType,
+        providerConfig: resolved.providerConfig,
         methodAdapter: resolved.methodAdapter,
         abortSignal: controller.signal,
         resolveImageModel: (modelId) => this.resolveImageModel(modelId),

@@ -1,5 +1,5 @@
 import { generateImage } from 'ai'
-import type { AiImageGenerateProgressChunk, AiProviderConfig } from '../../../shared/types/ai'
+import type { AiImageGenerateProgressChunk, AiImageSizeFormat, AiProviderConfig } from '../../../shared/types/ai'
 import { classifyAiImageError } from '../../../shared/ai/imageDiagnostics'
 import {
   extractImageResponsePayload,
@@ -110,6 +110,42 @@ export function sizeToAspectRatio(size?: string): `${number}:${number}` | undefi
   const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b))
   const g = gcd(w, h)
   return `${w / g}:${h / g}` as `${number}:${number}`
+}
+
+/**
+ * 解析图像尺寸格式：模型级 > 供应商级 > 按协议方言推导（gemini → 比例，其余 → 像素）。
+ * 某些 OpenAI 兼容网关（如 new-api 二开）只接受比例格式，像素 size 会在计费/渠道层被 400 拒绝。
+ */
+export function resolveImageSizeFormat(input: {
+  modelFormat?: AiImageSizeFormat
+  providerFormat?: AiImageSizeFormat
+  routedProviderType?: string
+}): AiImageSizeFormat {
+  if (input.modelFormat) return input.modelFormat
+  if (input.providerFormat) return input.providerFormat
+  return input.routedProviderType === 'gemini' ? 'ratio' : 'pixels'
+}
+
+/**
+ * 按格式归一 (size, aspectRatio)：
+ * - pixels：原样透传（默认路径，与历史行为逐字节一致）
+ * - ratio：size 为 'WxH' 时用 sizeToAspectRatio 归约（1024x1536 → 2:3）；已是比例形式或其它形态原样透传；
+ *   aspectRatio 保留调用方值，调用方未传且本次归约出了比例时回填归约结果（保证 Gemini 系 doGenerate 仍能拿到比例）
+ * - omit：不下发 size；aspectRatio 保留
+ */
+export function applyImageSizeFormat(input: {
+  size?: string
+  aspectRatio?: string
+  format: AiImageSizeFormat
+}): { size?: string; aspectRatio?: string } {
+  if (input.format === 'omit') {
+    return { size: undefined, aspectRatio: input.aspectRatio }
+  }
+  if (input.format === 'ratio') {
+    const reduced = sizeToAspectRatio(input.size)
+    return { size: reduced ?? input.size, aspectRatio: input.aspectRatio ?? reduced }
+  }
+  return { size: input.size, aspectRatio: input.aspectRatio }
 }
 
 export async function generateImageWithProgress(input: ImagePipelineContext & {

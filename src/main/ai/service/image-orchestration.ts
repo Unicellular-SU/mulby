@@ -2,11 +2,13 @@ import { buildProviderIdCounts } from '../../../shared/ai/providerValidation'
 import { getProviderProtocolCapabilityRule } from '../../../shared/ai/providerCapabilityGovernance'
 import type {
   AiImageGenerateProgressChunk,
+  AiImageSizeFormat,
   AiProviderConfig,
   AiTokenBreakdown
 } from '../../../shared/types/ai'
 import type { ProviderMethodAdapter } from '../providerMethodAdapters'
 import { getProviderMethodAdapter } from '../providerMethodAdapters'
+import { applyImageSizeFormat, resolveImageSizeFormat } from './image-pipeline'
 
 type RetryStage = 'generateImages' | 'editImage'
 
@@ -59,6 +61,8 @@ export async function executeGenerateImagesOrchestration(input: {
   size?: string
   aspectRatio?: string
   count?: number
+  /** 模型级图像尺寸格式覆盖（优先级最高）；缺省走供应商级 / 协议方言推导 */
+  modelImageSizeFormat?: AiImageSizeFormat
   providerType: string
   providerConfig?: AiProviderConfig
   methodAdapter: ProviderMethodAdapter
@@ -86,6 +90,15 @@ export async function executeGenerateImagesOrchestration(input: {
   return await input.methodAdapter.generateImages({
     executeSdkGenerate: async () => {
       const { modelKey, model } = input.resolveImageModel(input.model)
+      const imageSize = applyImageSizeFormat({
+        size: input.size,
+        aspectRatio: input.aspectRatio,
+        format: resolveImageSizeFormat({
+          modelFormat: input.modelImageSizeFormat,
+          providerFormat: input.providerConfig?.imageSizeFormat,
+          routedProviderType: input.providerType
+        })
+      })
       console.info('[AI] generateImages:start', {
         modelInput: input.model,
         resolvedModel: model,
@@ -98,8 +111,8 @@ export async function executeGenerateImagesOrchestration(input: {
           await input.generateImageWithProgress({
             modelKey,
             prompt: input.prompt,
-            size: input.size,
-            aspectRatio: input.aspectRatio,
+            size: imageSize.size,
+            aspectRatio: imageSize.aspectRatio,
             n: input.count,
             providerType: input.providerType,
             providerConfig: input.providerConfig
@@ -128,6 +141,8 @@ export async function executeGenerateImagesStreamOrchestration(input: {
   size?: string
   aspectRatio?: string
   count?: number
+  /** 模型级图像尺寸格式覆盖（优先级最高）；缺省走供应商级 / 协议方言推导 */
+  modelImageSizeFormat?: AiImageSizeFormat
   providerType: string
   providerConfig?: AiProviderConfig
   methodAdapter: ProviderMethodAdapter
@@ -159,6 +174,15 @@ export async function executeGenerateImagesStreamOrchestration(input: {
   return await input.methodAdapter.generateImages({
     executeSdkGenerate: async () => {
       const { modelKey, model } = input.resolveImageModel(input.model)
+      const imageSize = applyImageSizeFormat({
+        size: input.size,
+        aspectRatio: input.aspectRatio,
+        format: resolveImageSizeFormat({
+          modelFormat: input.modelImageSizeFormat,
+          providerFormat: input.providerConfig?.imageSizeFormat,
+          routedProviderType: input.providerType
+        })
+      })
       console.info('[AI] generateImagesStream:start', {
         modelInput: input.model,
         resolvedModel: model,
@@ -177,8 +201,8 @@ export async function executeGenerateImagesStreamOrchestration(input: {
           await input.generateImageWithProgress({
             modelKey,
             prompt: input.prompt,
-            size: input.size,
-            aspectRatio: input.aspectRatio,
+            size: imageSize.size,
+            aspectRatio: imageSize.aspectRatio,
             n: input.count,
             providerType: input.providerType,
             providerConfig: input.providerConfig,
@@ -219,7 +243,10 @@ export async function executeEditImageOrchestration(input: {
   aspectRatio?: string
   /** 局部重绘遮罩附件：透明（alpha=0）区域=待重绘区；读取失败仅降级为无遮罩，不阻断主流程 */
   maskAttachmentId?: string
+  /** 模型级图像尺寸格式覆盖（优先级最高）；缺省走供应商级 / 协议方言推导 */
+  modelImageSizeFormat?: AiImageSizeFormat
   providerType: string
+  providerConfig?: AiProviderConfig
   methodAdapter: ProviderMethodAdapter
   abortSignal?: AbortSignal
   resolveImageModel: (modelId?: string) => { model: string; modelKey: unknown }
@@ -248,6 +275,15 @@ export async function executeEditImageOrchestration(input: {
     },
     executeSdkEdit: async () => {
       const { modelKey, model } = input.resolveImageModel(input.model)
+      const imageSize = applyImageSizeFormat({
+        size: input.size,
+        aspectRatio: input.aspectRatio,
+        format: resolveImageSizeFormat({
+          modelFormat: input.modelImageSizeFormat,
+          providerFormat: input.providerConfig?.imageSizeFormat,
+          routedProviderType: input.providerType
+        })
+      })
       console.info('[AI] editImage:start', {
         modelInput: input.model,
         resolvedModel: model,
@@ -288,8 +324,8 @@ export async function executeEditImageOrchestration(input: {
               images: [image, ...refImages],
               mask
             },
-            size: input.size,
-            aspectRatio: input.aspectRatio,
+            size: imageSize.size,
+            aspectRatio: imageSize.aspectRatio,
             abortSignal: input.abortSignal
           }),
         {

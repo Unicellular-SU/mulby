@@ -386,6 +386,11 @@ export interface AiModelCapability {
   isUserSelected?: boolean
 }
 
+/**
+ * 图像端点 size 字段的格式：像素（'1024x1536'）、比例（'2:3'）或省略（不下发 size）。
+ */
+export type AiImageSizeFormat = 'pixels' | 'ratio' | 'omit'
+
 export interface AiModel {
   id: string
   label: string
@@ -400,6 +405,12 @@ export interface AiModel {
    * new-api / cherryin 族模型的协议路由类型。
    */
   endpointType?: AiEndpointType
+  /**
+   * 图像尺寸格式（模型级覆盖，优先级最高）。与 endpointType 语义正交：
+   * endpointType 决定协议路由，imageSizeFormat 只决定图像请求 size 字段的形态。
+   * 缺省继承供应商级配置，再缺省按协议方言推导。
+   */
+  imageSizeFormat?: AiImageSizeFormat
   /**
    * 模型声明支持的 endpoint 类型列表（可选）。
    */
@@ -480,6 +491,11 @@ export interface AiProviderConfig {
   headers?: Record<string, string>
   defaultModel?: string
   defaultParams?: AiModelParameters
+  /**
+   * 图像尺寸格式：图像生成/编辑请求中 size 字段的形态（像素 / 比例 / 省略）。
+   * 缺省（undefined）按协议方言推导：gemini → 比例，其余 → 像素。
+   */
+  imageSizeFormat?: AiImageSizeFormat
 }
 
 export interface AiSettings {
