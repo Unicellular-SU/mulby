@@ -1,6 +1,7 @@
 import { buildProviderIdCounts } from '../../../shared/ai/providerValidation'
 import { getProviderProtocolCapabilityRule } from '../../../shared/ai/providerCapabilityGovernance'
 import type {
+  AiImageEditTransport,
   AiImageGenerateProgressChunk,
   AiImageSizeFormat,
   AiProviderConfig,
@@ -8,7 +9,7 @@ import type {
 } from '../../../shared/types/ai'
 import type { ProviderMethodAdapter } from '../providerMethodAdapters'
 import { getProviderMethodAdapter } from '../providerMethodAdapters'
-import { applyImageSizeFormat, resolveImageSizeFormat } from './image-pipeline'
+import { applyImageSizeFormat, resolveImageEditTransport, resolveImageSizeFormat } from './image-pipeline'
 
 type RetryStage = 'generateImages' | 'editImage'
 
@@ -245,6 +246,8 @@ export async function executeEditImageOrchestration(input: {
   maskAttachmentId?: string
   /** 模型级图像尺寸格式覆盖（优先级最高）；缺省走供应商级 / 协议方言推导 */
   modelImageSizeFormat?: AiImageSizeFormat
+  /** 模型级参考图传输方式覆盖（优先级最高）；缺省走供应商级，再缺省 multipart */
+  modelImageEditTransport?: AiImageEditTransport
   providerType: string
   providerConfig?: AiProviderConfig
   methodAdapter: ProviderMethodAdapter
@@ -262,6 +265,16 @@ export async function executeEditImageOrchestration(input: {
     prompt: { text?: string; images?: unknown[]; mask?: unknown }
     size?: string
     aspectRatio?: string
+    abortSignal?: AbortSignal
+  }) => Promise<{ images: string[] }>
+  /** uploads 参考图传输链路；仅 transport 解析为 uploads 时调用，缺省（multipart）不触达 */
+  generateImageEditViaUploads?: (input: {
+    modelKey: unknown
+    prompt: string
+    imageAttachments: Array<{ attachmentId: string; data: unknown }>
+    size?: string
+    providerType?: string
+    providerConfig?: AiProviderConfig
     abortSignal?: AbortSignal
   }) => Promise<{ images: string[] }>
   estimateTokens: (input: {
@@ -293,10 +306,13 @@ export async function executeEditImageOrchestration(input: {
       const image = await input.readAttachment(input.imageAttachmentId)
       // 额外参考图（按参考图条件生成 / 多图一致性）：附在主图之后，一并交给模型（如 Gemini 多图）
       const refImages: unknown[] = []
+      const refPairs: Array<{ attachmentId: string; data: unknown }> = []
       for (const refId of input.referenceAttachmentIds || []) {
         if (!refId) continue
         try {
-          refImages.push(await input.readAttachment(refId))
+          const data = await input.readAttachment(refId)
+          refImages.push(data)
+          refPairs.push({ attachmentId: refId, data })
         } catch {
           // 单张参考图读取失败不影响主流程
         }
@@ -314,10 +330,41 @@ export async function executeEditImageOrchestration(input: {
         }
       }
 
+      // uploads 传输不支持 mask（局部重绘只有 multipart edits 协议有 mask 语义）：
+      // 有 mask 时回退 multipart 保住调用方的重绘语义；若网关 multipart 实现损坏，以其自身报错暴露
+      const editTransport = resolveImageEditTransport({
+        modelTransport: input.modelImageEditTransport,
+        providerTransport: input.providerConfig?.imageEditTransport
+      })
+      const useUploadsTransport = editTransport === 'uploads' && mask === undefined
+      if (editTransport === 'uploads' && mask !== undefined) {
+        console.warn('[AI] editImage:uploads:mask:fallback-multipart', {
+          modelInput: input.model,
+          resolvedModel: model
+        })
+      }
+
       const result = await input.executeImageWithRetry(
         'editImage',
-        async () =>
-          await input.generateImageWithDecodeFallback({
+        async () => {
+          if (useUploadsTransport) {
+            if (!input.generateImageEditViaUploads) {
+              throw new Error('Image edit uploads transport is not available')
+            }
+            return await input.generateImageEditViaUploads({
+              modelKey,
+              prompt: input.prompt,
+              imageAttachments: [
+                { attachmentId: input.imageAttachmentId, data: image },
+                ...refPairs
+              ],
+              size: imageSize.size,
+              providerType: input.providerType,
+              providerConfig: input.providerConfig,
+              abortSignal: input.abortSignal
+            })
+          }
+          return await input.generateImageWithDecodeFallback({
             modelKey,
             prompt: {
               text: input.prompt,
@@ -327,7 +374,8 @@ export async function executeEditImageOrchestration(input: {
             size: imageSize.size,
             aspectRatio: imageSize.aspectRatio,
             abortSignal: input.abortSignal
-          }),
+          })
+        },
         {
           modelInput: input.model,
           resolvedModel: model,

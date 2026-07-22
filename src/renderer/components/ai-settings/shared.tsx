@@ -1,5 +1,6 @@
 import type {
   AiEndpointType,
+  AiImageEditTransport,
   AiImageSizeFormat,
   AiModelCapability,
   AiModelType,
@@ -42,6 +43,16 @@ export const IMAGE_SIZE_FORMAT_LABELS: Record<AiImageSizeFormat, string> = {
   pixels: '像素',
   ratio: '比例',
   omit: '省略'
+}
+
+export const IMAGE_EDIT_TRANSPORT_OPTIONS: AiImageEditTransport[] = [
+  'multipart',
+  'uploads'
+]
+
+export const IMAGE_EDIT_TRANSPORT_LABELS: Record<AiImageEditTransport, string> = {
+  multipart: 'multipart（OpenAI 标准）',
+  uploads: '先上传图床（uploads）'
 }
 
 export const DEFAULT_TEMPERATURE = 0.7

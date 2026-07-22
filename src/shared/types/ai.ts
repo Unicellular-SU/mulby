@@ -391,6 +391,13 @@ export interface AiModelCapability {
  */
 export type AiImageSizeFormat = 'pixels' | 'ratio' | 'omit'
 
+/**
+ * 图像编辑（参考图）传输方式：multipart（OpenAI 标准 /images/edits，默认）或
+ * uploads（先 POST /uploads/images 上传图床，再以 JSON image_urls 走 /images/generations，
+ * 适配 multipart edits 实现损坏的任务制网关，如 new-api 家族部分二开）。
+ */
+export type AiImageEditTransport = 'multipart' | 'uploads'
+
 export interface AiModel {
   id: string
   label: string
@@ -411,6 +418,11 @@ export interface AiModel {
    * 缺省继承供应商级配置，再缺省按协议方言推导。
    */
   imageSizeFormat?: AiImageSizeFormat
+  /**
+   * 图像编辑参考图传输方式（模型级覆盖，优先级最高）。缺省继承供应商级配置，
+   * 再缺省为 multipart（OpenAI 标准，现状默认）。
+   */
+  imageEditTransport?: AiImageEditTransport
   /**
    * 模型声明支持的 endpoint 类型列表（可选）。
    */
@@ -496,6 +508,12 @@ export interface AiProviderConfig {
    * 缺省（undefined）按协议方言推导：gemini → 比例，其余 → 像素。
    */
   imageSizeFormat?: AiImageSizeFormat
+  /**
+   * 图像编辑参考图传输方式：multipart（OpenAI 标准 /images/edits，默认）或
+   * uploads（先上传图床再以 JSON image_urls 走 /images/generations）。
+   * 缺省（undefined）为 multipart，即现状行为。
+   */
+  imageEditTransport?: AiImageEditTransport
 }
 
 export interface AiSettings {

@@ -48,6 +48,7 @@ import { createOpenAICompatBridge } from './service/openai-compat-bridge'
 import { buildTools as buildToolsHelper } from './service/tool-builders'
 import {
   executeImageWithRetry as executeImageWithRetryHelper,
+  generateImageEditViaUploads as generateImageEditViaUploadsHelper,
   generateImageWithDecodeFallback as generateImageWithDecodeFallbackHelper,
   generateImageWithProgress as generateImageWithProgressHelper
 } from './service/image-pipeline'
@@ -115,6 +116,8 @@ export class AiService {
   private controllers = new Map<string, AbortController>()
   private requestMcpCallIds = new Map<string, Set<string>>()
   private imageStrategyCapabilities = new Map<string, ImageStrategyCapabilityState>()
+  /** 会话级参考图上传 URL 缓存（uploads 传输）：attachmentId → 图床 URL，避免同批参考图重复上传 */
+  private imageEditUploadUrlCache = new Map<string, string>()
   private toolExecutor?: (input: {
     name: string
     args: unknown
@@ -579,6 +582,7 @@ export class AiService {
       return await executeEditImageOrchestration({
         ...input,
         modelImageSizeFormat: resolveModelConfigHelper(input.model)?.imageSizeFormat,
+        modelImageEditTransport: resolveModelConfigHelper(input.model)?.imageEditTransport,
         providerType: resolved.providerType,
         providerConfig: resolved.providerConfig,
         methodAdapter: resolved.methodAdapter,
@@ -587,6 +591,7 @@ export class AiService {
         readAttachment: async (attachmentId) => await attachmentStore.read(attachmentId),
         executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
         generateImageWithDecodeFallback: (payload) => this.generateImageWithDecodeFallback(payload),
+        generateImageEditViaUploads: (payload) => this.generateImageEditViaUploads(payload),
         estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
       })
     } finally {
@@ -696,6 +701,23 @@ export class AiService {
     abortSignal?: AbortSignal
   }): Promise<{ images: string[] }> {
     return await generateImageWithDecodeFallbackHelper(input)
+  }
+
+  private async generateImageEditViaUploads(input: {
+    modelKey: unknown
+    prompt: string
+    imageAttachments: Array<{ attachmentId: string; data: unknown }>
+    size?: string
+    providerType?: string
+    providerConfig?: AiProviderConfig
+    abortSignal?: AbortSignal
+  }): Promise<{ images: string[] }> {
+    return await generateImageEditViaUploadsHelper({
+      ...input,
+      uploadUrlCache: this.imageEditUploadUrlCache,
+      resolveCompatBaseURL: (baseURL?: string, providerType?: string) =>
+        resolveCompatBaseURLHelper(baseURL, providerType)
+    })
   }
 
   private resolveLanguageModel(modelId?: string): { model: string; modelKey: unknown } {

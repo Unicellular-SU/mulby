@@ -1,5 +1,5 @@
 import { generateImage } from 'ai'
-import type { AiImageGenerateProgressChunk, AiImageSizeFormat, AiProviderConfig } from '../../../shared/types/ai'
+import type { AiImageEditTransport, AiImageGenerateProgressChunk, AiImageSizeFormat, AiProviderConfig } from '../../../shared/types/ai'
 import { classifyAiImageError } from '../../../shared/ai/imageDiagnostics'
 import {
   extractImageResponsePayload,
@@ -25,6 +25,7 @@ import {
   markImageStrategyUnsupported as markImageStrategyUnsupportedHelper,
   normalizeRawGeneratedImages as normalizeRawGeneratedImagesHelper,
   resolveImageCompatTransport as resolveImageCompatTransportHelper,
+  toDirectImageFile as toDirectImageFileHelper,
   toDirectImagePrompt as toDirectImagePromptHelper,
   type ImageStrategyCapabilityState,
   type ImageCompatTransportContext
@@ -146,6 +147,16 @@ export function applyImageSizeFormat(input: {
     return { size: reduced ?? input.size, aspectRatio: input.aspectRatio ?? reduced }
   }
   return { size: input.size, aspectRatio: input.aspectRatio }
+}
+
+/**
+ * 解析图像编辑（参考图）传输方式：模型级 > 供应商级 > multipart（OpenAI 标准，现状默认）。
+ */
+export function resolveImageEditTransport(input: {
+  modelTransport?: AiImageEditTransport
+  providerTransport?: AiImageEditTransport
+}): AiImageEditTransport {
+  return input.modelTransport ?? input.providerTransport ?? 'multipart'
 }
 
 export async function generateImageWithProgress(input: ImagePipelineContext & {
@@ -536,6 +547,143 @@ export async function pollAsyncImageTask(input: {
   }
 
   throw new Error(`Image async task timeout after ${Math.floor(timeoutMs / 1000)}s`)
+}
+
+/**
+ * uploads 参考图传输（适配 multipart /images/edits 实现损坏的任务制网关）：
+ * 1) 逐张 multipart POST {baseURL}/uploads/images（字段名 file，Bearer 认证）换图床 URL，
+ *    会话级 uploadUrlCache 按 attachmentId 去重，避免同批参考图被重复上传；
+ * 2) JSON POST {baseURL}/images/generations（{model, prompt, image_urls, size, n:1}，
+ *    JSON 里 n 是真 number，天然绕开 multipart 字符串 n 的坑）；
+ * 3) 同步图直接归一化返回；任务制复用 pollAsyncImageTask（双轮询约定已支持）。
+ * 失败直接抛错，不静默切回 multipart（显式能力配置语义）。
+ */
+export async function generateImageEditViaUploads(input: {
+  modelKey: unknown
+  prompt: string
+  imageAttachments: Array<{ attachmentId: string; data: unknown }>
+  size?: string
+  providerType?: string
+  providerConfig?: AiProviderConfig
+  abortSignal?: AbortSignal
+  uploadUrlCache: Map<string, string>
+  resolveCompatBaseURL: (explicitBaseURL?: string, providerType?: string) => string
+}): Promise<{ images: string[] }> {
+  const modelId = getImageModelIdFromModelKey(input.modelKey)
+  const transport = resolveImageCompatTransportHelper({
+    providerType: input.providerType,
+    providerConfig: input.providerConfig,
+    resolveCompatBaseURL: input.resolveCompatBaseURL
+  })
+  if (!modelId || !transport) {
+    throw new Error('Image edit via uploads requires a compatible gateway transport and a resolved model id')
+  }
+
+  const imageUrls: string[] = []
+  for (const [index, attachment] of input.imageAttachments.entries()) {
+    if (input.abortSignal?.aborted) {
+      throw new Error('Image generation aborted')
+    }
+    imageUrls.push(await uploadImageEditReference({
+      transport,
+      attachmentId: attachment.attachmentId,
+      data: attachment.data,
+      index,
+      uploadUrlCache: input.uploadUrlCache,
+      abortSignal: input.abortSignal
+    }))
+  }
+
+  console.info('[AI] image:edit:uploads:generate', {
+    modelId,
+    uploadedCount: imageUrls.length,
+    size: input.size
+  })
+
+  const payload = await requestImageJson({
+    method: 'POST',
+    url: `${transport.baseURL}/images/generations`,
+    headers: transport.headers,
+    body: {
+      model: modelId,
+      prompt: input.prompt,
+      image_urls: imageUrls,
+      n: 1,
+      size: input.size
+    },
+    abortSignal: input.abortSignal
+  })
+
+  const extracted = extractImageResponsePayload(payload)
+  if (extracted.images.length > 0) {
+    const images = await normalizeRawGeneratedImagesHelper(extracted.images, input.abortSignal)
+    return { images }
+  }
+  if (extracted.taskId) {
+    const polled = await pollAsyncImageTask({
+      taskId: extracted.taskId,
+      taskStatus: extracted.taskStatus,
+      transport,
+      abortSignal: input.abortSignal,
+      n: 1
+    })
+    return { images: polled.images }
+  }
+  throw new Error('Image edit via uploads returned neither images nor a task id')
+}
+
+async function uploadImageEditReference(input: {
+  transport: ImageCompatTransportContext
+  attachmentId: string
+  data: unknown
+  index: number
+  uploadUrlCache: Map<string, string>
+  abortSignal?: AbortSignal
+}): Promise<string> {
+  const cached = input.uploadUrlCache.get(input.attachmentId)
+  if (cached) return cached
+
+  // 已是 http(s) URL 的参考图无需再上传（attachmentStore.read 返回字节，正常不会走这里）
+  const file = toDirectImageFileHelper(input.data)
+  if (file.type === 'url') {
+    input.uploadUrlCache.set(input.attachmentId, file.url)
+    return file.url
+  }
+
+  // 复制一份全新 ArrayBuffer 背书的字节（BlobPart 不接受 SharedArrayBuffer 背书）
+  const bytes = new Uint8Array(typeof file.data === 'string' ? Buffer.from(file.data, 'base64') : file.data)
+  const extension = file.mediaType.split('/')[1]?.split('+')[0] || 'png'
+  const form = new FormData()
+  form.append('file', new Blob([bytes], { type: file.mediaType }), `ref-${input.index}.${extension}`)
+
+  // multipart 的 Content-Type 由 fetch 按 boundary 自动生成，不能沿用 JSON 头
+  const headers: Record<string, string> = { ...input.transport.headers }
+  delete headers['Content-Type']
+  delete headers['content-type']
+  const response = await fetch(`${input.transport.baseURL}/uploads/images`, {
+    method: 'POST',
+    headers,
+    body: form,
+    signal: input.abortSignal
+  })
+  const responseText = await response.text().catch(() => '')
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} ${response.statusText}${responseText ? ` - ${truncateText(responseText, 280)}` : ''}`)
+  }
+  const payload = asRecord(parseJsonPayloadFromText(responseText))
+  const dataRecord = asRecord(payload?.data)
+  const url = firstTrimmedString(dataRecord?.url) ?? firstTrimmedString(payload?.url)
+  if (!url) {
+    throw new Error('Image upload response is missing a url')
+  }
+  input.uploadUrlCache.set(input.attachmentId, url)
+  return url
+}
+
+function firstTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  return text || undefined
 }
 
 async function requestImageJson(input: {

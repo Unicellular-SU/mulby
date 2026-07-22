@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from 'react'
 import type {
   AiEndpointType,
+  AiImageEditTransport,
   AiImageSizeFormat,
   AiModel,
   AiModelType,
@@ -18,6 +19,8 @@ import {
   DEFAULT_TEMPERATURE,
   DEFAULT_TOP_P,
   ENDPOINT_TYPE_OPTIONS,
+  IMAGE_EDIT_TRANSPORT_LABELS,
+  IMAGE_EDIT_TRANSPORT_OPTIONS,
   IMAGE_SIZE_FORMAT_LABELS,
   IMAGE_SIZE_FORMAT_OPTIONS,
   MODEL_CAPABILITIES,
@@ -515,6 +518,23 @@ export function AddModelModal({
               {IMAGE_SIZE_FORMAT_OPTIONS.map((format) => (
                 <option key={format} value={format}>
                   {IMAGE_SIZE_FORMAT_LABELS[format]}
+                </option>
+              ))}
+            </UnifiedSelect>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] text-slate-500 dark:text-slate-400">参考图传输</label>
+            <UnifiedSelect
+              value={newModel.imageEditTransport || ''}
+              onChange={(e) => setNewModel((prev) => ({
+                ...prev,
+                imageEditTransport: (e.target.value || undefined) as AiImageEditTransport | undefined
+              }))}
+            >
+              <option value="">自动（继承供应商）</option>
+              {IMAGE_EDIT_TRANSPORT_OPTIONS.map((transport) => (
+                <option key={transport} value={transport}>
+                  {IMAGE_EDIT_TRANSPORT_LABELS[transport]}
                 </option>
               ))}
             </UnifiedSelect>

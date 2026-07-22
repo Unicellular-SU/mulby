@@ -1,4 +1,4 @@
-import type { AiImageSizeFormat, AiProviderConfig, AiModelParameters, AiSettings } from '../../../shared/types/ai'
+import type { AiImageEditTransport, AiImageSizeFormat, AiProviderConfig, AiModelParameters, AiSettings } from '../../../shared/types/ai'
 import type { ProviderValidationResult } from '../../../shared/ai/providerValidation'
 import SliderWithTicks from '../SliderWithTicks'
 import UnifiedSelect from '../UnifiedSelect'
@@ -6,6 +6,8 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_TEMPERATURE,
   DEFAULT_TOP_P,
+  IMAGE_EDIT_TRANSPORT_LABELS,
+  IMAGE_EDIT_TRANSPORT_OPTIONS,
   IMAGE_SIZE_FORMAT_LABELS,
   IMAGE_SIZE_FORMAT_OPTIONS,
   PROVIDER_TYPE_LABELS,
@@ -164,22 +166,6 @@ export default function ProviderConfigPanel({
         <div className="text-[11px] text-slate-500 dark:text-slate-400">
           默认 Base URL：{selectedProviderDefaultBaseURL || '无（需手动填写）'}
         </div>
-        <div className="flex flex-col gap-1">
-          <label className="text-[11px] text-slate-500 dark:text-slate-400">图像尺寸格式</label>
-          <UnifiedSelect
-            value={selectedProvider.imageSizeFormat || ''}
-            onChange={(e) => onUpdateSelectedProvider({
-              imageSizeFormat: (e.target.value || undefined) as AiImageSizeFormat | undefined
-            })}
-          >
-            <option value="">自动（按协议推导）</option>
-            {IMAGE_SIZE_FORMAT_OPTIONS.map((format) => (
-              <option key={format} value={format}>
-                {IMAGE_SIZE_FORMAT_LABELS[format]}
-              </option>
-            ))}
-          </UnifiedSelect>
-        </div>
         {selectedProviderSupportsEndpointRouting && (
           <>
             <input
@@ -207,6 +193,43 @@ export default function ProviderConfigPanel({
           {selectedProviderValidation.issues.join('；')}
         </div>
       )}
+      <details className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
+        <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">高级（兼容性）</summary>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] text-slate-500 dark:text-slate-400">图像尺寸格式</label>
+            <UnifiedSelect
+              value={selectedProvider.imageSizeFormat || ''}
+              onChange={(e) => onUpdateSelectedProvider({
+                imageSizeFormat: (e.target.value || undefined) as AiImageSizeFormat | undefined
+              })}
+            >
+              <option value="">自动（按协议推导）</option>
+              {IMAGE_SIZE_FORMAT_OPTIONS.map((format) => (
+                <option key={format} value={format}>
+                  {IMAGE_SIZE_FORMAT_LABELS[format]}
+                </option>
+              ))}
+            </UnifiedSelect>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] text-slate-500 dark:text-slate-400">参考图传输方式</label>
+            <UnifiedSelect
+              value={selectedProvider.imageEditTransport || ''}
+              onChange={(e) => onUpdateSelectedProvider({
+                imageEditTransport: (e.target.value || undefined) as AiImageEditTransport | undefined
+              })}
+            >
+              <option value="">自动（multipart，OpenAI 标准）</option>
+              {IMAGE_EDIT_TRANSPORT_OPTIONS.map((transport) => (
+                <option key={transport} value={transport}>
+                  {IMAGE_EDIT_TRANSPORT_LABELS[transport]}
+                </option>
+              ))}
+            </UnifiedSelect>
+          </div>
+        </div>
+      </details>
       <details className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
         <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">供应商默认参数</summary>
         <div className="mt-3 space-y-4">
