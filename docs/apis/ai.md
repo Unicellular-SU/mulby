@@ -904,6 +904,10 @@ const result = await ai.images.generate({
 
 **尺寸控制**：`size`（如 `'1024x1536'`）与可选的 `aspectRatio`（如 `'2:3'`）均会透传到底层模型。OpenAI 系接口消费 `size`；Gemini 系 provider 只认 `aspectRatio`——未显式传 `aspectRatio` 时宿主会自动把 `size` 归约为最简比例（`'1024x1536'` → `'2:3'`）再传给模型。
 
+**尺寸格式可配置（供应商/模型级）**：部分 OpenAI 兼容网关只接受比例格式的 `size`（如 `'2:3'`），或要求完全省略 `size`。AI 设置中供应商表单与模型行均有「图像尺寸格式」选项（像素 / 比例 / 省略 / 自动）：模型级优先，其次供应商级，缺省按路由协议推导（Gemini 协议 → 比例，其余 → 像素）。`比例` 模式下宿主会把像素 `size` 归约为最简比例发出，并在调用方未传 `aspectRatio` 时同步回填。插件侧始终按 OpenAI 惯例传像素 `size` 即可，无需关心下游格式差异。
+
+**任务制网关**：对以异步任务方式出图的兼容网关（POST 返回任务对象、轮询取结果），宿主会自动识别任务响应并轮询（兼容 `/async-result/{id}` 与 `/images/generations/{id}` 两种约定），对插件透明。
+
 **返回值**: `{ images: string[]; tokens: AiTokenBreakdown }`
 
 ### images.generateStream(input, onChunk)
