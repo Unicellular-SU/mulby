@@ -906,7 +906,7 @@ const result = await ai.images.generate({
 
 **尺寸格式可配置（供应商/模型级）**：部分 OpenAI 兼容网关只接受比例格式的 `size`（如 `'2:3'`），或要求完全省略 `size`。AI 设置中供应商表单与模型行均有「图像尺寸格式」选项（像素 / 比例 / 省略 / 自动）：模型级优先，其次供应商级，缺省按路由协议推导（Gemini 协议 → 比例，其余 → 像素）。`比例` 模式下宿主会把像素 `size` 归约为最简比例发出，并在调用方未传 `aspectRatio` 时同步回填。插件侧始终按 OpenAI 惯例传像素 `size` 即可，无需关心下游格式差异。
 
-**参考图传输方式可配置（供应商/模型级）**：`images.edit` 的参考图默认走 OpenAI 标准 multipart `/images/edits`。部分 new-api 家族任务制网关的 multipart edits 实现损坏（multipart 字符串 `n` 反序列化失败、任务队列序列化不了上传文件），可在 AI 设置的供应商表单「高级（兼容性）」折叠区或模型行把「参考图传输」改为 `uploads`：宿主先把参考图逐张 POST 到 `{baseURL}/uploads/images` 换成图床 URL（同一会话内按附件 ID 缓存，不重复上传），再以 JSON（`image_urls` + 数值 `n`）调 `/images/generations` 走任务制出图。模型级优先于供应商级，缺省 `multipart`（现状零变化）；`uploads` 失败直接报错，不静默回退 multipart。注意 `maskAttachmentId` 只有 multipart edits 协议支持：传了 mask 时即使配置了 `uploads` 也会回退 multipart 并打警告日志。
+**参考图传输方式可配置（供应商/模型级）**：`images.edit` 的参考图默认走 OpenAI 标准 multipart `/images/edits`。部分 new-api 家族任务制网关的 multipart edits 实现损坏（multipart 字符串 `n` 反序列化失败、任务队列序列化不了上传文件），可在 AI 设置的供应商表单「高级（兼容性）」折叠区或模型行把「参考图传输」改为 `uploads`：宿主先把参考图逐张 POST 到 `{baseURL}/uploads/images` 换成图床 URL（同一会话内按附件 ID 缓存，不重复上传），再以 JSON（`image_urls` + 数值 `n`）调 `/images/generations` 走任务制出图。模型级优先于供应商级，缺省 `multipart`（现状零变化）；`uploads` 失败直接报错，不静默回退 multipart。图床地址可在供应商级「图床接口地址」覆盖：填写后作为完整上传地址原样使用（适配上传与生成不在同一网关的场景），认证仍用该供应商的 headers/Authorization——自定义图床需接受同一套凭据。注意 `maskAttachmentId` 只有 multipart edits 协议支持：传了 mask 时即使配置了 `uploads` 也会回退 multipart 并打警告日志。
 
 **任务制网关**：对以异步任务方式出图的兼容网关（POST 返回任务对象、轮询取结果），宿主会自动识别任务响应并轮询（兼容 `/async-result/{id}` 与 `/images/generations/{id}` 两种约定），对插件透明。
 

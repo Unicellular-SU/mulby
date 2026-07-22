@@ -551,7 +551,8 @@ export async function pollAsyncImageTask(input: {
 
 /**
  * uploads 参考图传输（适配 multipart /images/edits 实现损坏的任务制网关）：
- * 1) 逐张 multipart POST {baseURL}/uploads/images（字段名 file，Bearer 认证）换图床 URL，
+ * 1) 逐张 multipart POST 图床接口（字段名 file，Bearer 认证）换图床 URL：默认 {baseURL}/uploads/images，
+ *    供应商配了 imageUploadsURL 时作为完整地址原样使用（覆盖上传与生成不同网关的场景）；
  *    会话级 uploadUrlCache 按 attachmentId 去重，避免同批参考图被重复上传；
  * 2) JSON POST {baseURL}/images/generations（{model, prompt, image_urls, size, n:1}，
  *    JSON 里 n 是真 number，天然绕开 multipart 字符串 n 的坑）；
@@ -579,6 +580,7 @@ export async function generateImageEditViaUploads(input: {
     throw new Error('Image edit via uploads requires a compatible gateway transport and a resolved model id')
   }
 
+  const uploadsURL = input.providerConfig?.imageUploadsURL?.trim() || `${transport.baseURL}/uploads/images`
   const imageUrls: string[] = []
   for (const [index, attachment] of input.imageAttachments.entries()) {
     if (input.abortSignal?.aborted) {
@@ -586,6 +588,7 @@ export async function generateImageEditViaUploads(input: {
     }
     imageUrls.push(await uploadImageEditReference({
       transport,
+      uploadsURL,
       attachmentId: attachment.attachmentId,
       data: attachment.data,
       index,
@@ -634,6 +637,8 @@ export async function generateImageEditViaUploads(input: {
 
 async function uploadImageEditReference(input: {
   transport: ImageCompatTransportContext
+  /** 完整上传接口地址（自定义图床或默认推导），原样使用不再拼路径 */
+  uploadsURL: string
   attachmentId: string
   data: unknown
   index: number
@@ -660,7 +665,7 @@ async function uploadImageEditReference(input: {
   const headers: Record<string, string> = { ...input.transport.headers }
   delete headers['Content-Type']
   delete headers['content-type']
-  const response = await fetch(`${input.transport.baseURL}/uploads/images`, {
+  const response = await fetch(input.uploadsURL, {
     method: 'POST',
     headers,
     body: form,

@@ -228,6 +228,17 @@ export default function ProviderConfigPanel({
               ))}
             </UnifiedSelect>
           </div>
+          {selectedProvider.imageEditTransport === 'uploads' && (
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <label className="text-[11px] text-slate-500 dark:text-slate-400">图床接口地址（可选）</label>
+              <input
+                className={inputClass}
+                placeholder={`默认 ${(selectedProvider.baseURL || '').replace(/\/+$/, '') || '<baseURL>'}/uploads/images`}
+                value={selectedProvider.imageUploadsURL || ''}
+                onChange={(e) => onUpdateSelectedProvider({ imageUploadsURL: e.target.value || undefined })}
+              />
+            </div>
+          )}
         </div>
       </details>
       <details className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">

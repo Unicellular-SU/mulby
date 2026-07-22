@@ -116,6 +116,7 @@ describe('generateImageEditViaUploads', () => {
       const uploads = mock.seen.filter((req) => req.url.endsWith('/uploads/images'))
       assert.equal(uploads.length, 2)
       for (const req of uploads) {
+        assert.equal(req.url, 'https://gateway.example.com/v1/uploads/images')
         assert.equal(req.method, 'POST')
         assert.ok(req.body instanceof FormData)
         const file = (req.body as FormData).get('file')
@@ -167,6 +168,58 @@ describe('generateImageEditViaUploads', () => {
       }),
       /compatible gateway transport/
     )
+  })
+
+  it('posts uploads to the custom imageUploadsURL verbatim when configured', async () => {
+    const mock = mockFetchRoutes((req) => {
+      if (req.url === 'https://imgbed.example.com/api/upload') {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { url: 'https://imgbed.example.com/f/1.png' }
+        }), { status: 200 })
+      }
+      if (req.url.endsWith('/images/generations')) {
+        return new Response(JSON.stringify({ id: 'tsk_c', status: 'pending' }), { status: 200 })
+      }
+      if (req.url.endsWith('/async-result/tsk_c')) {
+        return new Response(JSON.stringify({ status: 'completed', data: [{ b64_json: 'aW1n' }] }), { status: 200 })
+      }
+      throw new Error(`unexpected fetch: ${req.url}`)
+    })
+    try {
+      const result = await generateImageEditViaUploads({
+        ...createUploadsInput(new Map()),
+        providerConfig: { ...providerConfig, imageUploadsURL: 'https://imgbed.example.com/api/upload' }
+      })
+
+      assert.deepEqual(result.images, ['aW1n'])
+      // 自定义地址原样命中（不再拼路径），认证仍用供应商凭据
+      const uploads = mock.seen.filter((req) => req.url === 'https://imgbed.example.com/api/upload')
+      assert.equal(uploads.length, 2)
+      assert.equal(uploads[0].headers.Authorization, 'Bearer test-key')
+      // 生成调用不受影响，仍走供应商 baseURL
+      const generations = mock.seen.filter((req) => req.url.endsWith('/images/generations') && req.method === 'POST')
+      assert.equal(generations.length, 1)
+      assert.ok(generations[0].url.startsWith('https://gateway.example.com/v1'))
+    } finally {
+      mock.restore()
+    }
+  })
+
+  it('treats a blank imageUploadsURL as unset and derives the default endpoint', async () => {
+    const mock = mockFetchRoutes(routeTaskBasedGateway)
+    try {
+      await generateImageEditViaUploads({
+        ...createUploadsInput(new Map()),
+        providerConfig: { ...providerConfig, imageUploadsURL: '   ' }
+      })
+
+      const uploads = mock.seen.filter((req) => req.url.endsWith('/uploads/images'))
+      assert.equal(uploads.length, 2)
+      assert.equal(uploads[0].url, 'https://gateway.example.com/v1/uploads/images')
+    } finally {
+      mock.restore()
+    }
   })
 })
 

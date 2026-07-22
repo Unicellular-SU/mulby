@@ -514,6 +514,12 @@ export interface AiProviderConfig {
    * 缺省（undefined）为 multipart，即现状行为。
    */
   imageEditTransport?: AiImageEditTransport
+  /**
+   * 自定义图床接口地址（仅 uploads 传输生效）：填写后作为完整上传地址原样使用，
+   * 覆盖「上传与生成不在同一网关」的场景；缺省用 {baseURL}/uploads/images。
+   * 认证仍用本供应商的 headers/Authorization，自定义图床需接受同一套凭据。
+   */
+  imageUploadsURL?: string
 }
 
 export interface AiSettings {
