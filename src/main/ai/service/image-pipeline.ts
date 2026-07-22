@@ -444,7 +444,25 @@ async function startAsyncImageTask(input: {
   return null
 }
 
-async function pollAsyncImageTask(input: {
+/**
+ * 轮询端点候选：首选历史约定的 /async-result/{taskId}；部分任务制网关按 REST 同集合
+ * 约定暴露 GET /images/generations/{taskId}。首选端点 404 / 非 JSON（该网关无此路由）时
+ * 一次性切换并记住有效端点，不做每次轮询双发。
+ */
+function buildAsyncTaskPollUrls(baseURL: string, taskId: string): string[] {
+  const encodedTaskId = encodeURIComponent(taskId)
+  return [
+    `${baseURL}/async-result/${encodedTaskId}`,
+    `${baseURL}/images/generations/${encodedTaskId}`
+  ]
+}
+
+function isAsyncTaskPollEndpointMiss(error: unknown): boolean {
+  const message = getErrorMessageForLog(error)
+  return message.startsWith('HTTP 404') || message.includes('Invalid JSON response')
+}
+
+export async function pollAsyncImageTask(input: {
   taskId: string
   taskStatus?: string
   transport: ImageCompatTransportContext
@@ -456,6 +474,8 @@ async function pollAsyncImageTask(input: {
   const timeoutMs = 180000
   const startedAt = Date.now()
   let latestStatus = input.taskStatus
+  const pollUrls = buildAsyncTaskPollUrls(input.transport.baseURL, input.taskId)
+  let pollUrlIndex = 0
 
   while (Date.now() - startedAt < timeoutMs) {
     if (input.abortSignal?.aborted) {
@@ -469,12 +489,26 @@ async function pollAsyncImageTask(input: {
       message: `异步任务处理中（${formatAsyncTaskStatus(latestStatus)}）... ${elapsedSeconds}s`
     })
 
-    const payload = await requestImageJson({
-      method: 'GET',
-      url: `${input.transport.baseURL}/async-result/${encodeURIComponent(input.taskId)}`,
-      headers: input.transport.headers,
-      abortSignal: input.abortSignal
-    })
+    let payload: unknown
+    try {
+      payload = await requestImageJson({
+        method: 'GET',
+        url: pollUrls[pollUrlIndex],
+        headers: input.transport.headers,
+        abortSignal: input.abortSignal
+      })
+    } catch (error) {
+      if (pollUrlIndex === 0 && isAsyncTaskPollEndpointMiss(error)) {
+        pollUrlIndex = 1
+        log.warn('[AI] image:poll:endpoint:fallback', {
+          taskId: input.taskId,
+          url: pollUrls[pollUrlIndex],
+          message: getErrorMessageForLog(error)
+        })
+        continue
+      }
+      throw error
+    }
     const extracted = extractImageResponsePayload(payload)
     latestStatus = extracted.taskStatus || latestStatus
 

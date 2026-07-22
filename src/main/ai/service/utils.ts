@@ -362,6 +362,16 @@ export function extractImageResponsePayload(payload: unknown): { images: string[
   const dataRecord = asRecord(data)
   const resultRecord = asRecord(result)
 
+  // 任务制网关（REST 同集合轮询）的 completed 载荷常把图片放在 result.data 里，与 root.data 同样遍历
+  const resultData = resultRecord?.data
+  if (Array.isArray(resultData)) {
+    for (const itemData of resultData) {
+      collectFromObject(itemData)
+    }
+  } else {
+    collectFromObject(resultData)
+  }
+
   const taskStatus = normalizeTaskStatus(
     firstNonEmptyString([
       root?.task_status,
