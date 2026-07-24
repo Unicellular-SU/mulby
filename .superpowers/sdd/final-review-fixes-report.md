@@ -195,3 +195,111 @@ and final-review security regressions passed `29/29`.
 ### Concerns
 
 - No blocking code concern remains.
+
+## Whole-branch final review remediation
+
+This section records the final whole-branch review wave and supersedes every
+earlier statement in this report that all hard constraints were already met or
+that no blocking code concern remained. The later whole-branch review found
+additional provider-call, submission-race, persistence, download, compatibility,
+pagination, UI, and documentation gaps. Those findings were valid and required
+this additional remediation.
+
+- Implementation commit:
+  `23fcf5b746598ee7258c4778de80b3460db5fb46`
+- Implementation subject:
+  `fix(ai-images): close final branch review gaps`
+
+### Final requirement coverage
+
+1. SDK image submissions now pass `maxRetries: 0` through both the injected
+   contract and the real `generateImage()` call. The Gemini adapter regression
+   proves an ambiguous provider failure invokes the underlying provider once.
+2. Cancelling a submission after `submit_started_at` is advisory until terminal
+   provider proof exists: billing becomes `unknown`, the active submission state
+   remains reconcilable, and late synchronous outputs or asynchronous handles
+   can still be persisted. Replacement retries are rejected for
+   `queued`/`preparing`/`submitting`; uncertain replacement still requires
+   `confirmBillableRisk: true`.
+3. Legacy `size` handling is Profile-aware without changing the public facade:
+   exact-size Profiles retain `exactSize`, while ratio Profiles receive the
+   reduced ratio. Real legacy generate and edit calls verify
+   `1536x1024 -> 3:2` and `1024x1024 -> 1:1` through the Gemini adapter, including
+   the manga-style edit image input.
+4. Accepted async handles remain in memory after the three immediate persistence
+   attempts. Worker wakes continuously to retry handle persistence, never resubmits
+   a stuck `submitting` task, and resumes polling after recovery. The regression
+   injects three database failures, recovers without restart, completes, and
+   observes exactly one provider submission.
+5. Download retry scheduling now honors the classified `retryable` flag even
+   when an encrypted pending-output envelope exists. HTTP 400/404/422 and
+   permanent MIME, size, or content failures terminate; transient 5xx failures
+   retry only artifact persistence and do not regenerate.
+6. Legacy Base64 compatibility conversion preflights artifact metadata before
+   reading bytes. The documented bounds are 16 MiB per image and 64 MiB per
+   result, with stable `legacy_result_too_large`; task attachment APIs remain the
+   path for larger batches. Boundary regressions prove oversized metadata causes
+   zero attachment reads and aggregate limits are enforced.
+7. IPC and backend `images.tasks.list` normalize the default to 20 and clamp the
+   maximum to 100, fetch `effectiveLimit + 1`, return at most the effective
+   limit, and emit `nextCursor` only when the extra row proves another page.
+   Default, clamped, equal-timestamp composite-cursor, and exact-end behavior are
+   covered.
+8. Model-level Profile selectors no longer offer or persist the sentinel
+   `custom` value. They include the actual provider/catalog Profile ID and retain
+   an existing actual model Profile ID.
+9. `docs/apis/ai.md` now documents UtilityProcess backend `tasks.onEvent` as a
+   supported callback-ID bridge, including delivery, process-disconnect recovery,
+   and callback/subscription cleanup semantics. It also documents Profile-aware
+   legacy sizing, pagination, cancellation reconciliation, Base64 limits, and
+   the stable oversize error.
+
+### Final-wave TDD evidence
+
+The following regressions were observed failing against the prior
+implementation before their production fixes:
+
+- Gemini SDK regression: injected input received no `maxRetries`.
+- Gemini legacy sizing: ratio Profile validation rejected the legacy
+  `exactSize`.
+- In-flight sync cancellation: state became terminal `cancelled`, preventing the
+  late result from completing.
+- In-flight async cancellation: the late accepted handle could not transition
+  the cancelled task to `submitted`.
+- Active queued retry: replacement submission was accepted.
+- Async-handle persistence: after three injected database failures the task
+  remained stuck in `submitting` until restart.
+- Permanent artifact failure: an HTTP 404 remained scheduled as
+  `downloading`.
+- Artifact classification: HTTP status and permanent MIME/size/content markers
+  were absent.
+
+The consolidated final focused matrix covered bootstrap/provider invocation,
+legacy normalization/facade compatibility, submission safety, cancellation and
+retry races, restart and worker recovery, artifact classification/persistence,
+task storage, final-review security regressions, IPC pagination,
+UtilityProcess callback bridging, and Profile UI contracts:
+
+- `74` tests passed, `0` failed.
+
+### Final required verification
+
+- `pnpm run typecheck`: passed.
+- `pnpm run lint`: passed with `0` errors and the same 3 pre-existing
+  `no-explicit-any` warnings.
+- `pnpm run test:unit`: passed, `790/790`.
+- `pnpm run bundle`: passed for renderer, main, preload, and workers. It emitted
+  only the existing `postcss.config.js` package-module-type performance warning.
+- `pnpm run check:api-docs`: passed strict and full coverage.
+- `git diff --check`: passed before the implementation commit and again during
+  the final audit.
+- Production static searches found no video image-platform surface, no removed
+  heuristic/billable protocol-probing path, and no stale documentation claiming
+  UtilityProcess backends must poll instead of using `onEvent`.
+
+### Corrected final conclusion
+
+After this remediation wave, all enumerated final-review hard constraints are
+implemented and covered by focused regressions, and the complete required
+verification set passes. No blocking code concern remains. The earlier
+conclusions were premature and are superseded by this section.
