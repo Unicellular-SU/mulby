@@ -14,7 +14,10 @@ import type {
   ApiResult
 } from './host-protocol'
 import { generateRequestId } from './host-protocol'
-import { createPluginAPI } from './api'
+import {
+  cleanupPluginImageTaskSubscriptions,
+  createPluginAPI
+} from './api'
 import { resolveNestedApiMethod } from './host-api-proxy'
 import { resolveDirectCommandExecutionPermission } from './command-execution-permissions'
 import { pluginInputMonitor } from './input-monitor'
@@ -1062,6 +1065,13 @@ export class PluginHostManager extends EventEmitter {
 
     // Phase 4: 清理消息总线订阅
     this.messageBus.cleanup(pluginName)
+
+    // 清理该插件创建的持久化图片任务事件订阅。
+    try {
+      cleanupPluginImageTaskSubscriptions(pluginName)
+    } catch {
+      // AI 图片平台可能尚未在测试或早期启动阶段完成配置。
+    }
 
     // 清理全局输入监听会话
     pluginInputMonitor.cleanupPlugin(pluginName)

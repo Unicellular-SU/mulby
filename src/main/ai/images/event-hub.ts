@@ -55,17 +55,6 @@ export class ImageEventHub {
     return this.subscribers.delete(id)
   }
 
-  unsubscribeOwner(owner: string): number {
-    let removed = 0
-    for (const [id, subscriber] of this.subscribers) {
-      if (subscriber.owner === owner) {
-        this.subscribers.delete(id)
-        removed += 1
-      }
-    }
-    return removed
-  }
-
   subscriberCount(): number {
     return this.subscribers.size
   }
