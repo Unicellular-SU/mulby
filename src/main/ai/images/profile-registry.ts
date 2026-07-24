@@ -252,7 +252,10 @@ function cloneProfile(source: AiImageProviderProfile): AiImageProviderProfile {
     statusMapping: source.statusMapping
       ? { ...source.statusMapping }
       : undefined,
-    errorRules: source.errorRules?.map((rule) => ({ ...rule }))
+    errorRules: source.errorRules?.map((rule) => ({ ...rule })),
+    allowedControlOrigins: source.allowedControlOrigins
+      ? [...source.allowedControlOrigins]
+      : undefined
   }
 }
 

@@ -10,6 +10,7 @@ import type { AiImageArtifact } from '../../../shared/types/ai'
 import type { ImageTaskStore } from './task-store'
 import {
   assertImageUrlAllowed,
+  fetchImageUrl,
   type ImageUrlGuardOptions
 } from './url-guard'
 
@@ -156,19 +157,28 @@ async function fetchWithRedirects(
   input: DownloadImageArtifactInput
 ): Promise<Response> {
   const fetchImpl =
-    input.fetchImpl ||
-    (async (url: string, init: RequestInit) => await fetch(url, init))
+    input.fetchImpl
   const guard = input.guard || assertImageUrlAllowed
   let currentUrl = input.url
 
   for (let redirectCount = 0; redirectCount <= 5; redirectCount += 1) {
     throwIfAborted(input.signal)
-    await guard(currentUrl, input.guardOptions)
-    const response = await fetchImpl(currentUrl, {
+    const requestInit: RequestInit = {
       method: 'GET',
       redirect: 'manual',
       signal: input.signal
-    })
+    }
+    let response: Response
+    if (fetchImpl) {
+      await guard(currentUrl, input.guardOptions)
+      response = await fetchImpl(currentUrl, requestInit)
+    } else {
+      response = await fetchImageUrl(
+        currentUrl,
+        requestInit,
+        input.guardOptions
+      )
+    }
     if (response.status < 300 || response.status >= 400) return response
     const location = response.headers.get('location')
     if (!location) throw new Error('Image redirect response has no location')

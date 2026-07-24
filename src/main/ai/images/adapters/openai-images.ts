@@ -26,6 +26,43 @@ function getPath(value: unknown, path?: string): unknown {
     .reduce<unknown>((current, key) => record(current)?.[key], value)
 }
 
+function safeProviderCode(body: unknown): string | undefined {
+  const candidates = [
+    getPath(body, 'error.code'),
+    getPath(body, 'data.error.code'),
+    getPath(body, 'code')
+  ]
+  const code = candidates.find((value) => typeof value === 'string')
+  return typeof code === 'string' &&
+    /^[A-Za-z0-9_.:-]{1,128}$/.test(code)
+    ? code
+    : undefined
+}
+
+function providerHttpError(
+  response: AdapterHttpResponse,
+  profile: AiImageProviderProfile,
+  label: string
+): Error {
+  const providerCode = safeProviderCode(response.body)
+  const rule = profile.errorRules?.find(
+    (candidate) =>
+      (candidate.status === undefined ||
+        candidate.status === response.status) &&
+      (candidate.providerCode === undefined ||
+        candidate.providerCode === providerCode)
+  )
+  return Object.assign(
+    new Error(`${label} returned HTTP ${response.status}`),
+    {
+      status: response.status,
+      providerCode,
+      imageErrorCode: rule?.code,
+      imageErrorRetryable: rule?.retryable
+    }
+  )
+}
+
 function outputFrom(value: unknown): AdapterImageOutput | undefined {
   if (typeof value === 'string') {
     if (/^https?:\/\//i.test(value)) return { url: value }
@@ -262,7 +299,7 @@ function parseSubmit(
   profile: AiImageProviderProfile
 ): AdapterSubmitResult {
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`Image provider returned HTTP ${response.status}`)
+    throw providerHttpError(response, profile, 'Image provider')
   }
   if (profile.response.lifecycle === 'async') {
     return { kind: 'async', handle: asyncHandle(response.body, profile) }
@@ -293,7 +330,7 @@ function parsePoll(
   handle: ProviderTaskHandle
 ): AdapterPollResult {
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`Image task poll returned HTTP ${response.status}`)
+    throw providerHttpError(response, profile, 'Image task poll')
   }
   const statusValue = getPath(response.body, profile.response.statusPath)
   const state =

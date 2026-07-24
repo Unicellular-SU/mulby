@@ -72,10 +72,31 @@ describe('image task restart recovery', () => {
     assert.equal(harness.store.listArtifacts(task.taskId).length, 1)
 
     const restarted = harness.restart()
+    await restarted.service.restore()
+    assert.equal(restarted.store.get(task.taskId)?.state, 'downloading')
     await restarted.worker.runUntilIdle()
 
     assert.equal(restarted.submitCalls, 0)
     assert.equal(restarted.store.get(task.taskId)?.state, 'completed')
     assert.equal(restarted.store.listArtifacts(task.taskId).length, 2)
+  })
+
+  it('blocks a corrupt queued task and continues restoring later tasks', async () => {
+    const harness = createImageTaskHarness({ autoRun: false })
+    const broken = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    const healthy = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    harness.db
+      .prepare(
+        'UPDATE ai_image_tasks SET request_encrypted = ? WHERE task_id = ?'
+      )
+      .run(Buffer.from('corrupt'), broken.taskId)
+
+    await assert.doesNotReject(() => harness.service.restore())
+    assert.equal(harness.store.get(broken.taskId)?.state, 'blocked')
+    assert.equal(harness.store.get(healthy.taskId)?.state, 'completed')
   })
 })

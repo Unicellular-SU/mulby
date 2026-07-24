@@ -6,6 +6,10 @@ import type {
   AiImageTaskState,
   AiImageValidationResult
 } from '../../shared/types/ai'
+import {
+  decodeImageTaskCursor,
+  encodeImageTaskCursor
+} from '../ai/images/task-store'
 import type { IpcCallerInfo } from '../services/ipc-caller-resolver'
 
 interface ImageOwnerContext {
@@ -24,6 +28,7 @@ interface ImageTaskApi {
     clientTag?: string
     limit?: number
     beforeCreatedAt?: number
+    beforeTaskId?: string
   }): AiImageTask[]
   cancel(
     taskId: string,
@@ -137,24 +142,24 @@ export function registerImageTaskHandlers(input: {
       } = {}
     ) => {
       const owner = ownerFor(event)
-      const parsedCursor = request.cursor
-        ? Number(request.cursor)
-        : undefined
+      const cursor = decodeImageTaskCursor(request.cursor)
       const tasks = input.getPlatform().tasks.list({
         ownerPluginId: owner.ownerPluginId,
         states: request.states,
         clientTag: request.clientTag,
         limit: request.limit,
-        beforeCreatedAt: Number.isFinite(parsedCursor)
-          ? parsedCursor
-          : undefined
+        beforeCreatedAt: cursor.beforeCreatedAt,
+        beforeTaskId: cursor.beforeTaskId
       })
       const last = tasks.at(-1)
       return {
         tasks,
         nextCursor:
           request.limit && tasks.length >= request.limit && last
-            ? String(Date.parse(last.createdAt))
+            ? encodeImageTaskCursor({
+                createdAt: Date.parse(last.createdAt),
+                taskId: last.taskId
+              })
             : undefined
       }
     }

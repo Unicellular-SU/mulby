@@ -133,6 +133,28 @@ export class LegacyImageFacade {
             ? '图片生成中...'
             : `图片生成中... ${Math.round(event.progress * 100)}%`
       })
+      return
+    }
+    if (event.type === 'state_changed') {
+      const messages: Partial<
+        Record<AiImageTask['state'], string>
+      > = {
+        queued: '图片任务已排队...',
+        preparing: '正在准备图片输入...',
+        submitting: '正在提交图片生成请求...',
+        submitted: '图片请求已提交...',
+        running: '图片生成中...',
+        downloading: '正在下载并保存生成图片...',
+        cancelling: '正在取消图片任务...'
+      }
+      const message = messages[event.state]
+      if (message) {
+        onChunk({
+          type: 'status',
+          stage: 'partial',
+          message
+        })
+      }
     }
   }
 

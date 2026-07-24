@@ -43,6 +43,35 @@ describe('legacy image facade', () => {
     assert.equal((chunks[1] as { type: string }).type, 'preview')
   })
 
+  it('maps persistent task state changes to legacy status chunks', async () => {
+    const harness = createLegacyImageFacadeHarness()
+    const chunks: unknown[] = []
+    const promise = harness.facade.generateStream(
+      { prompt: 'page', model: 'm' },
+      (chunk) => chunks.push(chunk),
+      'state-request'
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    harness.state('state-request', 'downloading')
+    harness.completeWith(
+      Buffer.from('final'),
+      'image/png',
+      'state-request'
+    )
+    await promise
+    assert.equal(
+      chunks.some(
+        (chunk) =>
+          (chunk as { type?: string; message?: string }).type ===
+            'status' &&
+          /下载|保存/.test(
+            (chunk as { message?: string }).message || ''
+          )
+      ),
+      true
+    )
+  })
+
   it('maps edit requestId to task cancellation', async () => {
     const harness = createLegacyImageFacadeHarness()
     const pending = harness.facade.edit({

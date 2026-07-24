@@ -81,4 +81,47 @@ describe('image task submission safety', () => {
     assert.equal(result.error?.code, 'input_upload_failed')
     assert.equal(harness.submitCalls, 0)
   })
+
+  it('rejects attachment MIME violations before upload or billable submit', async () => {
+    const harness = createImageTaskHarness({
+      uploadTransport: true,
+      attachmentMimeType: 'image/gif'
+    })
+    const task = await harness.service.submit(harness.editRequest, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(task.state, 'failed')
+    assert.equal(task.error?.code, 'invalid_request')
+    assert.equal(harness.submitCalls, 0)
+  })
+
+  it('rejects attachment byte-size violations before upload or billable submit', async () => {
+    const harness = createImageTaskHarness({
+      uploadTransport: true,
+      attachmentBytes: Buffer.alloc(11),
+      maxBytesPerImage: 10
+    })
+    const task = await harness.service.submit(harness.editRequest, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(task.state, 'failed')
+    assert.equal(task.error?.code, 'invalid_request')
+    assert.equal(harness.submitCalls, 0)
+  })
+
+  it('preserves a nested proven pre-dispatch code as failed and unbilled', async () => {
+    const harness = createImageTaskHarness()
+    harness.onSubmit = () => {
+      throw Object.assign(new TypeError('fetch failed'), {
+        cause: { code: 'ECONNREFUSED' }
+      })
+    }
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(task.state, 'failed')
+    assert.equal(task.billed, 'no')
+    assert.equal(task.error?.code, 'provider_unavailable')
+    assert.equal(task.error?.providerCode, 'ECONNREFUSED')
+  })
 })

@@ -36,6 +36,10 @@ import type {
   AiPromiseLike
 } from '../../shared/types/ai'
 import type { CommandExecutionProfile } from '../../shared/types/settings'
+import {
+  decodeImageTaskCursor,
+  encodeImageTaskCursor
+} from '../ai/images/task-store'
 import { commandRunnerService } from '../services/command-runner'
 import {
   getPluginCommandDirectoryAccessRoots,
@@ -798,17 +802,14 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
               cursor?: string
             } = {}
           ) => {
-            const beforeCreatedAt = input.cursor
-              ? Number(input.cursor)
-              : undefined
+            const cursor = decodeImageTaskCursor(input.cursor)
             const tasks = getImagePlatform().tasks.list({
               ownerPluginId: pluginName,
               states: input.states,
               clientTag: input.clientTag,
               limit: input.limit,
-              beforeCreatedAt: Number.isFinite(beforeCreatedAt)
-                ? beforeCreatedAt
-                : undefined
+              beforeCreatedAt: cursor.beforeCreatedAt,
+              beforeTaskId: cursor.beforeTaskId
             })
             const last = tasks.at(-1)
             return {
@@ -817,7 +818,10 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
                 input.limit &&
                 tasks.length >= input.limit &&
                 last
-                  ? String(Date.parse(last.createdAt))
+                  ? encodeImageTaskCursor({
+                      createdAt: Date.parse(last.createdAt),
+                      taskId: last.taskId
+                    })
                   : undefined
             }
           },

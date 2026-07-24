@@ -8,7 +8,10 @@ import type {
   AiProviderConfig,
   AiSettings
 } from '../../../shared/types/ai'
-import { getRotatedApiKey } from '../../../shared/ai/apiKeyPool'
+import {
+  getRotatedApiKey,
+  splitApiKeyString
+} from '../../../shared/ai/apiKeyPool'
 import { resolveProviderBaseURL } from '../../../shared/ai/providerDefaults'
 import type { AttachmentStoreLike } from '../attachments'
 import { createProviderRuntime, resolveImageModelKey } from '../providerRuntime'
@@ -40,7 +43,14 @@ import {
   type ImageSqliteLike
 } from './task-store'
 import { ImageTaskWorker } from './task-worker'
-import { assertImageUrlAllowed } from './url-guard'
+import {
+  assertImageUrlAllowed,
+  fetchImageUrl
+} from './url-guard'
+import type {
+  ImageProfileCatalog,
+  SignedImageProfileCatalogUpdate
+} from './catalog-service'
 
 interface ProviderRuntimeResolution {
   providerType: string
@@ -65,6 +75,12 @@ export interface CreateImagePlatformOptions {
   secretCodec: ImageSecretCodec
   artifactRoot: () => string
   fetchImpl?: FetchLike
+  catalogService?: {
+    load(): Promise<ImageProfileCatalog | undefined>
+    installSignedUpdate?(
+      update: SignedImageProfileCatalogUpdate
+    ): Promise<ImageProfileCatalog>
+  }
   generateImageImpl?: (input: {
     model: unknown
     prompt: unknown
@@ -78,6 +94,10 @@ export interface ImagePlatform {
   store: ImageTaskStore
   tasks: ImageTaskService
   worker: ImageTaskWorker
+  start(): Promise<void>
+  installSignedCatalogUpdate?(
+    update: SignedImageProfileCatalogUpdate
+  ): Promise<ImageProfileCatalog>
   describe(input: {
     providerId?: string
     model?: string
@@ -135,13 +155,61 @@ function requestHeaders(
   }
 }
 
+function configuredRequestOrigins(
+  execution: ResolvedImageExecution
+): Set<string> {
+  const origins = new Set<string>()
+  const add = (value?: string) => {
+    if (!value) return
+    try {
+      origins.add(
+        new URL(
+          value,
+          execution.provider.baseURL
+            ? `${execution.provider.baseURL.replace(/\/+$/, '')}/`
+            : undefined
+        ).origin
+      )
+    } catch {
+      // Invalid declarative endpoints fail later when their plan is resolved.
+    }
+  }
+  add(execution.provider.baseURL)
+  for (const endpoint of Object.values(
+    execution.profile.profile.endpoints
+  )) {
+    add(endpoint)
+  }
+  for (const origin of
+    execution.profile.profile.allowedControlOrigins || []) {
+    add(origin)
+  }
+  return origins
+}
+
+function assertTrustedRequestOrigin(
+  value: string,
+  execution: ResolvedImageExecution
+): void {
+  const origin = new URL(value).origin
+  if (!configuredRequestOrigins(execution).has(origin)) {
+    throw Object.assign(
+      new Error(
+        'Image provider task-control URL origin is not declaratively trusted'
+      ),
+      { code: 'untrusted_origin', dispatched: false }
+    )
+  }
+}
+
 async function parseResponseBody(
   response: Response,
-  responseMode: 'json' | 'sse'
+  responseMode: 'json' | 'sse',
+  onSseData?: (value: unknown) => void
 ): Promise<unknown> {
-  const text = await response.text()
-  if (!text.trim()) return {}
   if (responseMode === 'json') {
+    const text = await response.text()
+    if (!text.trim()) return {}
     try {
       return JSON.parse(text)
     } catch {
@@ -151,25 +219,49 @@ async function parseResponseBody(
       )
     }
   }
-  return text
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith('data:'))
-    .map((line) => line.slice(5).trim())
-    .filter((line) => line && line !== '[DONE]')
-    .map((line) => {
-      try {
-        return JSON.parse(line) as unknown
-      } catch {
-        return undefined
-      }
-    })
-    .filter((value) => value !== undefined)
+  if (!response.body) return []
+  const events: unknown[] = []
+  const decoder = new TextDecoder()
+  let pending = ''
+  const consume = (frame: string) => {
+    const data = frame
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart())
+      .join('\n')
+      .trim()
+    if (!data || data === '[DONE]') return
+    try {
+      const parsed = JSON.parse(data) as unknown
+      events.push(parsed)
+      onSseData?.(parsed)
+    } catch {
+      // Ignore malformed provider frames while keeping the stream alive.
+    }
+  }
+  for await (const chunk of response.body as unknown as AsyncIterable<
+    Uint8Array
+  >) {
+    pending += decoder.decode(chunk, { stream: true })
+    let boundary = /\r?\n\r?\n/.exec(pending)
+    while (boundary) {
+      consume(pending.slice(0, boundary.index))
+      pending = pending.slice(
+        boundary.index + boundary[0].length
+      )
+      boundary = /\r?\n\r?\n/.exec(pending)
+    }
+  }
+  pending += decoder.decode()
+  if (pending.trim()) consume(pending)
+  return events
 }
 
 async function executeHttpPlan(input: {
   plan: AdapterHttpPlan | Extract<AdapterSubmitPlan, { kind: 'http' }>
   execution: ResolvedImageExecution
-  fetchImpl: FetchLike
+  fetchImpl?: FetchLike
+  onSseData?: (value: unknown) => void
 }): Promise<AdapterHttpResponse> {
   const initialUrl = resolvePlanUrl(
     input.plan.url,
@@ -179,11 +271,12 @@ async function executeHttpPlan(input: {
   let currentUrl = initialUrl
 
   for (let redirectCount = 0; redirectCount <= 5; redirectCount += 1) {
-    await assertImageUrlAllowed(currentUrl, {
+    const guardOptions = {
       allowInsecureLocalhost:
         input.execution.allowInsecureLocalhost,
       providerOrigin: input.execution.provider.baseURL
-    })
+    }
+    assertTrustedRequestOrigin(currentUrl, input.execution)
     if (new URL(currentUrl).origin !== initialOrigin) {
       throw new Error(
         'Image provider redirect changed origin; credentials were not forwarded'
@@ -192,7 +285,7 @@ async function executeHttpPlan(input: {
 
     let response: Response
     try {
-      response = await input.fetchImpl(currentUrl, {
+      const requestInit: RequestInit = {
         method: input.plan.method,
         headers: requestHeaders(input.plan, input.execution),
         body:
@@ -200,16 +293,21 @@ async function executeHttpPlan(input: {
             ? undefined
             : input.plan.body,
         redirect: 'manual'
-      })
+      }
+      if (input.fetchImpl) {
+        await assertImageUrlAllowed(currentUrl, guardOptions)
+        response = await input.fetchImpl(currentUrl, requestInit)
+      } else {
+        response = await fetchImageUrl(
+          currentUrl,
+          requestInit,
+          guardOptions
+        )
+      }
     } catch (error) {
-      throw Object.assign(
-        error instanceof Error
-          ? error
-          : new Error(String(error)),
-        {
-          dispatched: input.plan.method !== 'GET'
-        }
-      )
+      throw error instanceof Error
+        ? error
+        : new Error(String(error))
     }
 
     if (response.status < 300 || response.status >= 400) {
@@ -218,7 +316,8 @@ async function executeHttpPlan(input: {
         headers: response.headers,
         body: await parseResponseBody(
           response,
-          input.plan.responseMode
+          input.plan.responseMode,
+          input.onSseData
         )
       }
     }
@@ -248,8 +347,7 @@ async function executeHttpPlan(input: {
 function parseSseSubmit(
   adapter: AiImageAdapter,
   response: AdapterHttpResponse,
-  execution: ResolvedImageExecution,
-  onEvent: (event: AdapterStreamEvent) => void
+  execution: ResolvedImageExecution
 ): AdapterSubmitResult {
   const events = Array.isArray(response.body) ? response.body : []
   let completed: AdapterSubmitResult | undefined
@@ -258,7 +356,6 @@ function parseSseSubmit(
       events[index],
       execution.profile.profile
     )
-    if (parsed) onEvent(parsed)
     if (parsed?.type === 'completed') {
       completed = { kind: 'completed', outputs: parsed.outputs }
     }
@@ -301,9 +398,7 @@ export function createImagePlatform(
     createOpenAiImagesAdapter(),
     createGeminiImagesAdapter()
   ])
-  const fetchImpl: FetchLike =
-    options.fetchImpl ||
-    (async (url, init) => await fetch(url, init))
+  const fetchImpl = options.fetchImpl
 
   const resolveExecution = async (
     request: AiImageRequest,
@@ -314,6 +409,7 @@ export function createImagePlatform(
       adapterId: string
       adapterVersion: string
       profileSnapshot: AiImageProviderProfile
+      credentialGeneration: string
     },
     providerIdOverride?: string
   ): Promise<ResolvedImageExecution> => {
@@ -338,14 +434,42 @@ export function createImagePlatform(
       provider: configured,
       baseURL: configured.baseURL
     })
-    const selectedKey = getRotatedApiKey(
-      configured.apiKey,
-      buildApiKeyScope({
-        providerId: String(configured.id),
-        providerType: runtime.providerType,
-        baseURL: resolvedBaseURL
-      })
-    )
+    const configuredKeys = splitApiKeyString(configured.apiKey)
+    let selectedKey: string | undefined
+    if (pinned) {
+      if (pinned.credentialGeneration === 'no-credential') {
+        selectedKey = undefined
+      } else if (
+        pinned.credentialGeneration === 'legacy-unpinned'
+      ) {
+        if (configuredKeys.length > 1) {
+          throw new Error(
+            'Legacy image task credential cannot be selected safely from a rotated key pool'
+          )
+        }
+        selectedKey = configuredKeys[0]
+      } else {
+        selectedKey = configuredKeys.find(
+          (key) =>
+            createHash('sha256').update(key).digest('hex') ===
+            pinned.credentialGeneration
+        )
+        if (!selectedKey) {
+          throw new Error(
+            'Pinned image task credential generation is no longer configured'
+          )
+        }
+      }
+    } else {
+      selectedKey = getRotatedApiKey(
+        configured.apiKey,
+        buildApiKeyScope({
+          providerId: String(configured.id),
+          providerType: runtime.providerType,
+          baseURL: resolvedBaseURL
+        })
+      )
+    }
     const provider: AiProviderConfig = {
       ...configured,
       type: configured.type || runtime.providerType,
@@ -398,44 +522,49 @@ export function createImagePlatform(
   ): Promise<AdapterSubmitResult> => {
     const adapter = context.execution.adapter
     if (plan.kind === 'http') {
+      const publishStreamEvent = (event: AdapterStreamEvent) => {
+        if (event.type === 'progress') {
+          const progress =
+            event.progress !== undefined && event.progress > 1
+              ? event.progress / 100
+              : event.progress
+          store.publishEvent(context.taskId, {
+            type: 'progress',
+            progress
+          })
+          return
+        }
+        if (event.type === 'preview' && event.output.base64) {
+          store.publishEvent(context.taskId, {
+            type: 'preview',
+            preview: {
+              image: `data:${event.output.mimeType || 'image/png'};base64,${event.output.base64}`,
+              index: event.index,
+              mimeType: event.output.mimeType || 'image/png'
+            }
+          })
+        }
+      }
       const response = await executeHttpPlan({
         plan,
         execution: context.execution,
-        fetchImpl
+        fetchImpl,
+        onSseData:
+          plan.responseMode === 'sse'
+            ? (value) => {
+                const event = adapter.parseStreamEvent?.(
+                  value,
+                  context.execution.profile.profile
+                )
+                if (event) publishStreamEvent(event)
+              }
+            : undefined
       })
       if (plan.responseMode === 'sse') {
         return parseSseSubmit(
           adapter,
           response,
-          context.execution,
-          (event) => {
-            if (event.type === 'progress') {
-              const progress =
-                event.progress !== undefined &&
-                event.progress > 1
-                  ? event.progress / 100
-                  : event.progress
-              store.publishEvent(context.taskId, {
-                type: 'progress',
-                progress
-              })
-              return
-            }
-            if (
-              event.type === 'preview' &&
-              event.output.base64
-            ) {
-              store.publishEvent(context.taskId, {
-                type: 'preview',
-                preview: {
-                  image: `data:${event.output.mimeType || 'image/png'};base64,${event.output.base64}`,
-                  index: event.index,
-                  mimeType:
-                    event.output.mimeType || 'image/png'
-                }
-              })
-            }
-          }
+          context.execution
         )
       }
       return adapter.parseSubmit(
@@ -672,5 +801,27 @@ export function createImagePlatform(
     }
   }
 
-  return { store, tasks, worker, describe, validate }
+  const start = async (): Promise<void> => {
+    await options.catalogService?.load()
+    await worker.start()
+  }
+  const installSignedCatalogUpdate =
+    options.catalogService?.installSignedUpdate
+      ? async (
+          update: SignedImageProfileCatalogUpdate
+        ): Promise<ImageProfileCatalog> =>
+          await options.catalogService?.installSignedUpdate?.(
+            update
+          ) as ImageProfileCatalog
+      : undefined
+
+  return {
+    store,
+    tasks,
+    worker,
+    start,
+    installSignedCatalogUpdate,
+    describe,
+    validate
+  }
 }

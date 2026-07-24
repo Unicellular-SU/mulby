@@ -21,7 +21,9 @@ function statusCode(error: unknown): number | undefined {
 function providerCode(error: unknown): string | undefined {
   const value = errorRecord(error)
   const code = value.providerCode ?? value.code
-  return typeof code === 'string' ? code : undefined
+  if (typeof code === 'string') return code
+  const cause = value.cause
+  return cause && cause !== error ? providerCode(cause) : undefined
 }
 
 function stableMessage(code: AiImageTaskErrorCode): string {
@@ -89,6 +91,33 @@ export function classifyImageError(
   const status = statusCode(error)
   const rawCode = providerCode(error)
   const dispatched = input.dispatched ?? isAmbiguousDispatchError(error)
+  const value = errorRecord(error)
+  const mappedCode =
+    typeof value.imageErrorCode === 'string'
+      ? (value.imageErrorCode as AiImageTaskErrorCode)
+      : undefined
+
+  if (mappedCode) {
+    return {
+      code: mappedCode,
+      phase: input.phase,
+      message: stableMessage(mappedCode),
+      retryable: value.imageErrorRetryable === true,
+      billed: status && status < 500 ? 'no' : 'unknown',
+      providerCode: rawCode,
+      httpStatus: status
+    }
+  }
+
+  if (rawCode === 'invalid_request') {
+    return {
+      code: 'invalid_request',
+      phase: input.phase,
+      message: stableMessage('invalid_request'),
+      retryable: false,
+      billed: 'no'
+    }
+  }
 
   if (input.phase === 'submit' && !status) {
     if (!dispatched && rawCode && PROVEN_PRE_DISPATCH_CODES.has(rawCode)) {

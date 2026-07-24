@@ -87,6 +87,7 @@ export interface ImageTaskServiceDependencies {
       adapterId: string
       adapterVersion: string
       profileSnapshot: AiImageProviderProfile
+      credentialGeneration: string
     }
   ) => ResolvedImageExecution | Promise<ResolvedImageExecution>
   executeSubmit: (
@@ -262,8 +263,12 @@ export class ImageTaskService {
       ),
       adapterId: execution.adapter.id,
       adapterVersion: execution.adapter.version,
+      credentialGeneration:
+        execution.credentialGeneration || 'no-credential',
       requestEncrypted: this.deps.codec.encrypt(JSON.stringify(normalized)),
       requestSummaryJson: JSON.stringify(requestSummary(normalized)),
+      attachmentIds:
+        normalized.inputs?.map((item) => item.attachmentId) || [],
       retryOf: options.retryOf
     })
     const task = this.get(taskId, owner)
@@ -303,7 +308,8 @@ export class ImageTaskService {
       profileVersion: record.profileVersion,
       adapterId: record.adapterId,
       adapterVersion: record.adapterVersion,
-      profileSnapshot: pinnedProfile
+      profileSnapshot: pinnedProfile,
+      credentialGeneration: record.credentialGeneration
     })
     if (
       String(execution.provider.id) !== record.providerId ||
@@ -372,10 +378,41 @@ export class ImageTaskService {
       if (!attachment) {
         throw new Error(`Attachment not found: ${imageInput.attachmentId}`)
       }
+      const acceptedMimeTypes =
+        input.execution.profile.capabilities.input.acceptedMimeTypes.map(
+          (value) => value.toLowerCase()
+        )
+      const mimeType = attachment.mimeType.toLowerCase()
+      if (!acceptedMimeTypes.includes(mimeType)) {
+        throw Object.assign(
+          new Error(
+            'Attachment MIME type is not accepted by the pinned image profile'
+          ),
+          { code: 'invalid_request' }
+        )
+      }
+      const maxBytes =
+        input.execution.profile.capabilities.input.maxBytesPerImage
+      if (maxBytes !== undefined && attachment.size > maxBytes) {
+        throw Object.assign(
+          new Error(
+            'Attachment exceeds the pinned image profile byte limit'
+          ),
+          { code: 'invalid_request' }
+        )
+      }
       const content = await this.deps.attachmentStore.read(
         imageInput.attachmentId,
         input.owner
       )
+      if (maxBytes !== undefined && content.byteLength > maxBytes) {
+        throw Object.assign(
+          new Error(
+            'Attachment exceeds the pinned image profile byte limit'
+          ),
+          { code: 'invalid_request' }
+        )
+      }
       prepared.push({
         attachmentId: imageInput.attachmentId,
         role: imageInput.role,
@@ -749,12 +786,46 @@ export class ImageTaskService {
       outcome = this.normalizeLifecycleResult(
         await this.deps.pollTask({ taskId, handle, execution })
       )
-    } catch {
+    } catch (error) {
+      const code =
+        error && typeof error === 'object'
+          ? (error as { code?: unknown }).code
+          : undefined
+      if (code === 'untrusted_origin') {
+        this.deps.store.transition(taskId, [record.state], {
+          state: 'blocked',
+          billed: record.billed,
+          nextPollAt: null,
+          errorJson: JSON.stringify({
+            code: 'poll_failed',
+            phase: 'poll',
+            message:
+              'Image provider task-control URL origin is not trusted',
+            retryable: false,
+            billed: record.billed
+          } satisfies AiImageTaskError)
+        })
+        return
+      }
+      const classified = classifyImageError(error, {
+        phase: 'poll'
+      })
+      if (!classified.retryable) {
+        this.deps.store.transition(taskId, [record.state], {
+          state: 'failed',
+          billed: classified.billed,
+          nextPollAt: null,
+          errorJson: JSON.stringify(classified),
+          completedAt: this.now()
+        })
+        return
+      }
       const attempt = record.pollAttempt + 1
       this.deps.store.transition(taskId, [record.state], {
         state: record.state,
         nextPollAt: this.now() + this.pollDelay(attempt),
-        pollAttempt: attempt
+        pollAttempt: attempt,
+        errorJson: JSON.stringify(classified)
       })
       return
     }
@@ -931,6 +1002,7 @@ export class ImageTaskService {
     clientTag?: string
     limit?: number
     beforeCreatedAt?: number
+    beforeTaskId?: string
   }): AiImageTask[] {
     return this.deps.store.list(input).map((record) => this.toPublicTask(record))
   }
@@ -1232,36 +1304,62 @@ export class ImageTaskService {
       }
     }
     for (const record of this.deps.store.listRecoverable()) {
-      if (
-        record.submitStartedAt &&
-        !record.providerTaskIdEncrypted &&
-        record.state !== 'unknown' &&
-        record.state !== 'blocked'
-      ) {
-        this.deps.store.transition(record.taskId, [record.state], {
-          state: 'unknown',
-          billed: 'unknown',
-          errorJson: JSON.stringify({
-            code: 'submit_ambiguous',
-            phase: 'submit',
-            message:
-              'Image submission may have reached the provider; automatic resubmission is disabled',
-            retryable: true,
-            billed: 'unknown'
-          } satisfies AiImageTaskError)
-        })
-      } else if (
-        !record.submitStartedAt &&
-        (record.state === 'queued' ||
-          record.state === 'preparing' ||
-          record.state === 'submitting')
-      ) {
-        if (record.state !== 'queued') {
+      try {
+        if (
+          record.submitStartedAt &&
+          !record.providerTaskIdEncrypted &&
+          (record.state === 'queued' ||
+            record.state === 'preparing' ||
+            record.state === 'submitting')
+        ) {
           this.deps.store.transition(record.taskId, [record.state], {
-            state: 'queued'
+            state: 'unknown',
+            billed: 'unknown',
+            errorJson: JSON.stringify({
+              code: 'submit_ambiguous',
+              phase: 'submit',
+              message:
+                'Image submission may have reached the provider; automatic resubmission is disabled',
+              retryable: true,
+              billed: 'unknown'
+            } satisfies AiImageTaskError)
+          })
+        } else if (
+          !record.submitStartedAt &&
+          (record.state === 'queued' ||
+            record.state === 'preparing' ||
+            record.state === 'submitting')
+        ) {
+          if (record.state !== 'queued') {
+            this.deps.store.transition(record.taskId, [record.state], {
+              state: 'queued'
+            })
+          }
+          await this.runSubmission(record.taskId)
+        }
+      } catch {
+        const current = this.deps.store.get(record.taskId)
+        if (current && !TERMINAL_STATES.has(current.state)) {
+          this.deps.store.transition(record.taskId, [current.state], {
+            state: 'blocked',
+            nextPollAt: null,
+            errorJson: JSON.stringify({
+              code: 'internal_error',
+              phase:
+                current.state === 'downloading'
+                  ? 'download'
+                  : current.state === 'submitted' ||
+                      current.state === 'running' ||
+                      current.state === 'cancelling'
+                    ? 'poll'
+                    : 'prepare',
+              message:
+                'Image task recovery is blocked until its pinned secure configuration is available',
+              retryable: true,
+              billed: current.billed
+            } satisfies AiImageTaskError)
           })
         }
-        await this.runSubmission(record.taskId)
       }
     }
   }

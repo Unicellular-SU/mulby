@@ -71,6 +71,29 @@ export class ImageTaskWorker {
     this.locks.add(record.taskId)
     try {
       await this.options.service.processPendingTask(record.taskId)
+    } catch {
+      const current = this.options.store.get(record.taskId)
+      if (current && WORKER_STATES.has(current.state)) {
+        const phase =
+          current.state === 'downloading' ? 'download' : 'poll'
+        this.options.store.transition(
+          current.taskId,
+          [current.state],
+          {
+            state: 'blocked',
+            billed: current.billed,
+            nextPollAt: null,
+            errorJson: JSON.stringify({
+              code: 'internal_error',
+              phase,
+              message:
+                'Image task processing is blocked until its pinned secure configuration is available',
+              retryable: true,
+              billed: current.billed
+            })
+          }
+        )
+      }
     } finally {
       this.locks.delete(record.taskId)
     }
@@ -85,18 +108,21 @@ export class ImageTaskWorker {
       }
     } finally {
       this.running = false
+      if (this.started) {
+        const next = this.options.store
+          .listRecoverable()
+          .filter((record) => WORKER_STATES.has(record.state))
+          .reduce<number | undefined>((earliest, record) => {
+            const candidate = record.nextPollAt ?? this.now()
+            return earliest === undefined
+              ? candidate
+              : Math.min(earliest, candidate)
+          }, undefined)
+        if (next !== undefined) {
+          this.wake(Math.max(0, next - this.now()))
+        }
+      }
     }
-    if (!this.started) return
-    const next = this.options.store
-      .listRecoverable()
-      .filter((record) => WORKER_STATES.has(record.state))
-      .reduce<number | undefined>((earliest, record) => {
-        const candidate = record.nextPollAt ?? this.now()
-        return earliest === undefined
-          ? candidate
-          : Math.min(earliest, candidate)
-      }, undefined)
-    if (next !== undefined) this.wake(Math.max(0, next - this.now()))
   }
 
   async runUntilIdle(maxIterations = 100): Promise<void> {

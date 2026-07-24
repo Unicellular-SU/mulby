@@ -97,4 +97,66 @@ describe('AI image task IPC ownership', () => {
       { taskId: 'b-task', owner: 'b' }
     )
   })
+
+  it('uses an opaque composite cursor so equal-millisecond tasks are not skipped', async () => {
+    const handlers = new Map<
+      string,
+      (
+        event: { sender: FakeSender },
+        input: unknown
+      ) => unknown | Promise<unknown>
+    >()
+    const listedInputs: Array<Record<string, unknown>> = []
+    const createdAt = new Date(1_000).toISOString()
+    const allTasks = [
+      { taskId: 'task-b', createdAt },
+      { taskId: 'task-a', createdAt }
+    ]
+    registerImageTaskHandlers({
+      ipc: {
+        handle(channel, handler) {
+          handlers.set(channel, handler)
+        }
+      },
+      resolveCaller: () => ({ source: 'plugin', pluginId: 'a' }),
+      getPlatform: () => ({
+        describe: async () => ({ providerId: 'p' }) as never,
+        validate: async () => ({ valid: true }) as never,
+        worker: { wake: () => undefined },
+        tasks: {
+          submit: async () => ({}) as never,
+          get: () => null,
+          list(input: Record<string, unknown>) {
+            listedInputs.push(input)
+            return input.beforeTaskId ? [allTasks[1]] : [allTasks[0]]
+          },
+          cancel: async () => ({}) as never,
+          retry: async () => ({}) as never,
+          subscribe: () => ({
+            subscriptionId: 'sub',
+            snapshots: []
+          }),
+          unsubscribe: () => undefined
+        }
+      } as never)
+    })
+    const list = handlers.get('ai:images:tasks:list')
+    assert.ok(list)
+    const first = (await list(
+      { sender: sender() },
+      { limit: 1 }
+    )) as { tasks: typeof allTasks; nextCursor?: string }
+    assert.ok(first.nextCursor)
+    assert.equal(Number.isFinite(Number(first.nextCursor)), false)
+    const second = (await list(
+      { sender: sender() },
+      { limit: 1, cursor: first.nextCursor }
+    )) as { tasks: typeof allTasks }
+    assert.deepEqual(
+      second.tasks.map((task) => task.taskId),
+      ['task-a']
+    )
+    assert.equal(listedInputs[1].beforeCreatedAt, 1_000)
+    assert.equal(listedInputs[1].beforeTaskId, 'task-b')
+  })
 })

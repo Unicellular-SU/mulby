@@ -36,9 +36,17 @@ describe('ImageTaskStore', () => {
     )
     assert.equal(store.get('preview-task')?.revision, 1)
     assert.equal(store.listEvents('preview-task').length, 1)
+    assert.doesNotMatch(
+      store.listEvents('preview-task')[0].payloadJson,
+      /data:image|cHJldmlldw==/
+    )
     assert.equal(
       (seen[0] as { type: string }).type,
       'preview'
+    )
+    assert.equal(
+      (seen[0] as { preview: { image: string } }).preview.image,
+      'data:image/png;base64,cHJldmlldw=='
     )
   })
 
@@ -144,6 +152,46 @@ describe('ImageTaskStore', () => {
     })
     assert.equal(store.get('t4')?.revision, 1)
     assert.equal(store.listEvents('t4')[0]?.type, 'artifact_ready')
+  })
+
+  it('rejects a task input attachment owned by another plugin', () => {
+    const db = new DatabaseSync(':memory:')
+    const store = new ImageTaskStore(db, { now: () => 400 })
+    db.prepare(
+      `INSERT INTO ai_attachments (
+        attachment_id, owner_plugin_id, relative_path, mime_type, size,
+        sha256, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'foreign-input',
+      'plugin-b',
+      'foreign-input',
+      'image/png',
+      3,
+      'hash',
+      400
+    )
+
+    assert.throws(
+      () =>
+        store.insert({
+          taskId: 't5',
+          ownerPluginId: 'plugin-a',
+          operation: 'edit',
+          model: 'm',
+          providerId: 'p',
+          profileId: 'openai-images',
+          profileVersion: '1',
+          adapterId: 'openai-images',
+          adapterVersion: '1',
+          profileSnapshotEncrypted: Buffer.from('profile'),
+          requestEncrypted: Buffer.from('request'),
+          requestSummaryJson: '{}',
+          attachmentIds: ['foreign-input']
+        }),
+      /owned by the image task owner/
+    )
+    assert.equal(store.get('t5'), null)
   })
 
   it('fails closed when Electron secure storage is unavailable', () => {

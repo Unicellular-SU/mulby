@@ -1,5 +1,8 @@
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
+import { Readable } from 'node:stream'
 
 export interface ImageUrlGuardOptions {
   allowInsecureLocalhost?: boolean
@@ -7,6 +10,20 @@ export interface ImageUrlGuardOptions {
   lookup?: (
     hostname: string
   ) => Promise<Array<{ address: string; family: number }>>
+}
+
+export interface ValidatedImageUrl {
+  url: URL
+  addresses: Array<{ address: string; family: number }>
+}
+
+export interface ImageUrlFetchOptions extends ImageUrlGuardOptions {
+  request?: (input: {
+    address: string
+    family: number
+    url: URL
+    init: RequestInit
+  }) => Promise<Response>
 }
 
 function normalizeHostname(hostname: string): string {
@@ -90,10 +107,10 @@ function isMatchingLocalProvider(
   )
 }
 
-export async function assertImageUrlAllowed(
+export async function validateImageUrl(
   value: string,
   options: ImageUrlGuardOptions = {}
-): Promise<void> {
+): Promise<ValidatedImageUrl> {
   let url: URL
   try {
     url = new URL(value)
@@ -128,4 +145,142 @@ export async function assertImageUrlAllowed(
   if (url.protocol !== 'https:' && !localExemption) {
     throw new Error('Image result URL must use HTTPS')
   }
+  return { url, addresses }
+}
+
+export async function assertImageUrlAllowed(
+  value: string,
+  options: ImageUrlGuardOptions = {}
+): Promise<void> {
+  await validateImageUrl(value, options)
+}
+
+async function requestPinnedAddress(input: {
+  address: string
+  family: number
+  url: URL
+  init: RequestInit
+}): Promise<Response> {
+  const requestValue = new Request(input.url, input.init)
+  const headers = Object.fromEntries(requestValue.headers.entries())
+  headers.host = input.url.host
+  let dispatched = false
+
+  return await new Promise<Response>((resolve, reject) => {
+    const request = (
+      input.url.protocol === 'https:' ? httpsRequest : httpRequest
+    )(
+      {
+        protocol: input.url.protocol,
+        hostname: input.address,
+        family: input.family,
+        port:
+          input.url.port ||
+          (input.url.protocol === 'https:' ? 443 : 80),
+        method: requestValue.method,
+        path: `${input.url.pathname}${input.url.search}`,
+        headers,
+        ...(input.url.protocol === 'https:'
+          ? {
+              servername: input.url.hostname,
+              rejectUnauthorized: true
+            }
+          : {})
+      },
+      (response) => {
+        const responseHeaders = new Headers()
+        for (const [name, value] of Object.entries(response.headers)) {
+          if (Array.isArray(value)) {
+            for (const item of value) responseHeaders.append(name, item)
+          } else if (value !== undefined) {
+            responseHeaders.set(name, String(value))
+          }
+        }
+        const hasBody =
+          requestValue.method !== 'HEAD' &&
+          response.statusCode !== 204 &&
+          response.statusCode !== 304
+        resolve(
+          new Response(
+            hasBody
+              ? (Readable.toWeb(response) as ReadableStream<Uint8Array>)
+              : undefined,
+            {
+              status: response.statusCode || 500,
+              statusText: response.statusMessage,
+              headers: responseHeaders
+            }
+          )
+        )
+      }
+    )
+    request.once('socket', (socket) => {
+      const event =
+        input.url.protocol === 'https:' ? 'secureConnect' : 'connect'
+      socket.once(event, () => {
+        dispatched = true
+      })
+    })
+    request.once('error', (error) => {
+      reject(
+        Object.assign(error, {
+          dispatched,
+          code: (error as NodeJS.ErrnoException).code
+        })
+      )
+    })
+    if (input.init.signal) {
+      const abort = () => {
+        request.destroy(
+          Object.assign(new Error('Image HTTP request aborted'), {
+            name: 'AbortError',
+            code: 'ABORT_ERR',
+            dispatched
+          })
+        )
+      }
+      if (input.init.signal.aborted) {
+        abort()
+        return
+      }
+      input.init.signal.addEventListener('abort', abort, { once: true })
+      request.once('close', () =>
+        input.init.signal?.removeEventListener('abort', abort)
+      )
+    }
+    void (async () => {
+      try {
+        if (requestValue.body) {
+          for await (const chunk of requestValue.body as unknown as AsyncIterable<
+            Uint8Array
+          >) {
+            request.write(Buffer.from(chunk))
+          }
+        }
+        request.end()
+      } catch (error) {
+        request.destroy(
+          error instanceof Error ? error : new Error(String(error))
+        )
+      }
+    })()
+  })
+}
+
+export async function fetchImageUrl(
+  value: string,
+  init: RequestInit,
+  options: ImageUrlFetchOptions = {}
+): Promise<Response> {
+  const validated = await validateImageUrl(value, options)
+  const target = validated.addresses[0]
+  if (!target) {
+    throw new Error('Image result URL hostname did not resolve')
+  }
+  return await (options.request || requestPinnedAddress)({
+    address: target.address,
+    family: target.family,
+    url: validated.url,
+    init
+  })
 }

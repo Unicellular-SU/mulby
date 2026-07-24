@@ -19,6 +19,7 @@ import {
   createPluginAPI
 } from './api'
 import { resolveNestedApiMethod } from './host-api-proxy'
+import { bindImageTaskEventDelivery } from './image-task-event-bridge'
 import { resolveDirectCommandExecutionPermission } from './command-execution-permissions'
 import { pluginInputMonitor } from './input-monitor'
 import { unregisterMainPushHandlers, registerMainPushHandler, registerMainPushSelectHandler } from './dynamic-features'
@@ -67,6 +68,7 @@ interface PluginHost {
   destroyReason?: string
   cachedApi?: ReturnType<typeof createPluginAPI>  // 缓存 API 实例，避免每次请求重建
   messageHandlers: Map<string, (message: PluginMessage) => void | Promise<void>>
+  imageTaskEventUnsubscribers: Map<string, () => void>
   pendingRequests: Map<string, {
     resolve: (value: unknown) => void
     reject: (error: Error) => void
@@ -375,6 +377,7 @@ export class PluginHostManager extends EventEmitter {
         idleTimer: null,
         idleTimeoutMs,
         messageHandlers: new Map(),
+        imageTaskEventUnsubscribers: new Map(),
         pendingRequests: new Map()
       }
 
@@ -684,6 +687,56 @@ export class PluginHostManager extends EventEmitter {
         )
       }
       const pluginApi = host.cachedApi
+      if (
+        api === 'ai.images.tasks.onEvent' &&
+        args[0] === '__image_task_event_on__'
+      ) {
+        const handlerId = String(args[1] || '')
+        if (!handlerId) {
+          throw new Error('Missing image task event handler id')
+        }
+        host.imageTaskEventUnsubscribers.get(handlerId)?.()
+        const unsubscribe = bindImageTaskEventDelivery(
+          pluginApi.ai.images.tasks.onEvent,
+          handlerId,
+          (delivery) => {
+            void this.sendRequest(plugin.id, {
+              id: generateRequestId(),
+              type: 'deliverImageTaskEvent',
+              payload: delivery
+            }).catch((error) => {
+              log.warn(
+                `[HostManager] Failed to deliver image task event to ${plugin.id}:`,
+                error
+              )
+            })
+          }
+        )
+        host.imageTaskEventUnsubscribers.set(
+          handlerId,
+          unsubscribe
+        )
+        host.process.postMessage({
+          id: message.id,
+          success: true,
+          data: undefined
+        } as ApiResult)
+        return
+      }
+      if (
+        api === 'ai.images.tasks.onEvent' &&
+        args[0] === '__image_task_event_off__'
+      ) {
+        const handlerId = String(args[1] || '')
+        host.imageTaskEventUnsubscribers.get(handlerId)?.()
+        host.imageTaskEventUnsubscribers.delete(handlerId)
+        host.process.postMessage({
+          id: message.id,
+          success: true,
+          data: undefined
+        } as ApiResult)
+        return
+      }
       // 逐段嵌套解析（替代固定两段解构）；两级路径的解析结果与旧行为完全一致。
       // 与现状一致：不绑定 this（createPluginAPI 全为闭包）。
       const apiMethod = resolveNestedApiMethod(pluginApi as unknown as Record<string, unknown>, api)
@@ -1053,6 +1106,10 @@ export class PluginHostManager extends EventEmitter {
 
     this.residentPins.delete(pluginName)
     host.messageHandlers.clear()
+    for (const unsubscribe of host.imageTaskEventUnsubscribers.values()) {
+      unsubscribe()
+    }
+    host.imageTaskEventUnsubscribers.clear()
 
     // 清理 idle timer（防止 host 销毁后 timer 仍悬挂触发）
     if (host.idleTimer) {

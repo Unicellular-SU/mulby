@@ -792,7 +792,7 @@ app.whenReady().then(async () => {
     return
   }
 
-  await imagePlatform.worker.start().catch((error) => {
+  await imagePlatform.start().catch((error) => {
     log.error(
       '[AI Images] Failed to restore persistent image tasks:',
       error

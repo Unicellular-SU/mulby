@@ -40,8 +40,22 @@ class XorTestCodec implements ImageSecretCodec {
   }
 }
 
+interface HarnessOptions {
+  asyncSubmit?: boolean
+  uploadTransport?: boolean
+  autoRun?: boolean
+  cancellable?: boolean
+  failPersistOutputOnceAt?: number
+  attachmentMimeType?: string
+  attachmentSize?: number
+  attachmentBytes?: Buffer
+  maxBytesPerImage?: number
+}
+
 class HarnessAttachmentStore implements AttachmentStoreLike {
   private readonly remote = new Map<string, RemoteAttachmentRef>()
+
+  constructor(private readonly options: HarnessOptions = {}) {}
 
   async upload(): Promise<AiAttachmentRef> {
     throw new Error('Harness attachment upload is not implemented')
@@ -50,8 +64,11 @@ class HarnessAttachmentStore implements AttachmentStoreLike {
   get(attachmentId: string): AiAttachmentRef | null {
     return {
       attachmentId,
-      mimeType: 'image/png',
-      size: 1,
+      mimeType: this.options.attachmentMimeType || 'image/png',
+      size:
+        this.options.attachmentSize ??
+        this.options.attachmentBytes?.length ??
+        1,
       filename: `${attachmentId}.png`
     }
   }
@@ -61,7 +78,7 @@ class HarnessAttachmentStore implements AttachmentStoreLike {
   }
 
   async read(): Promise<Buffer> {
-    return Buffer.from([1])
+    return this.options.attachmentBytes || Buffer.from([1])
   }
 
   async delete(): Promise<void> {}
@@ -91,14 +108,6 @@ class HarnessAttachmentStore implements AttachmentStoreLike {
       }
     )
   }
-}
-
-interface HarnessOptions {
-  asyncSubmit?: boolean
-  uploadTransport?: boolean
-  autoRun?: boolean
-  cancellable?: boolean
-  failPersistOutputOnceAt?: number
 }
 
 interface HarnessShared {
@@ -139,7 +148,7 @@ function buildHarness(
     existing || {
       db: new DatabaseSync(':memory:'),
       codec: new XorTestCodec(),
-      attachmentStore: new HarnessAttachmentStore(),
+      attachmentStore: new HarnessAttachmentStore(options),
       taskCounter: { value: 0 },
       artifactCounter: { value: 0 },
       persistAttemptCounter: { value: 0 },
@@ -147,6 +156,23 @@ function buildHarness(
     }
   const { db, codec, attachmentStore } = shared
   const store = new ImageTaskStore(db)
+  db.prepare(
+    `INSERT OR IGNORE INTO ai_attachments (
+      attachment_id, owner_plugin_id, relative_path, mime_type, size,
+      filename, sha256, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    'source-1',
+    'plugin-a',
+    'source-1',
+    options.attachmentMimeType || 'image/png',
+    options.attachmentSize ??
+      options.attachmentBytes?.length ??
+      1,
+    'source-1.png',
+    'source-hash',
+    Date.now()
+  )
   const taskId = `task-${shared.taskCounter.value + 1}`
   const request: AiImageRequest = {
     operation: 'generate',
@@ -212,6 +238,9 @@ function buildHarness(
         : 'openai-images'
   )
   if (options.uploadTransport) profile.request.editTransport = 'uploads'
+  if (options.maxBytesPerImage !== undefined) {
+    profile.capabilities.input.maxBytesPerImage = options.maxBytesPerImage
+  }
   if (options.cancellable) {
     profile.capabilities.lifecycle.cancellable = true
     profile.endpoints.cancel =

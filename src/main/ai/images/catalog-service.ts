@@ -58,7 +58,8 @@ const PROFILE_FIELDS = new Set([
   'request',
   'response',
   'statusMapping',
-  'errorRules'
+  'errorRules',
+  'allowedControlOrigins'
 ])
 const ENDPOINT_FIELDS = new Set([
   'generate',
@@ -474,6 +475,26 @@ function validateProfile(value: unknown): JsonObject {
   if (profile.errorRules !== undefined) {
     validateErrorRules(profile.errorRules)
   }
+  if (profile.allowedControlOrigins !== undefined) {
+    stringArray(
+      profile.allowedControlOrigins,
+      'allowedControlOrigins'
+    )
+    for (const origin of profile.allowedControlOrigins as string[]) {
+      let parsed: URL
+      try {
+        parsed = new URL(origin)
+      } catch {
+        throw new Error('allowedControlOrigins must contain valid origins')
+      }
+      if (
+        parsed.origin !== origin.replace(/\/$/, '') ||
+        (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+      ) {
+        throw new Error('allowedControlOrigins must contain HTTP(S) origins')
+      }
+    }
+  }
   return profile
 }
 
@@ -592,7 +613,12 @@ function normalizeProfile(raw: JsonObject): AiImageProviderProfile {
             AiImageProviderProfile['errorRules']
           >
         ).map((rule) => ({ ...rule }))
-      : base.errorRules?.map((rule) => ({ ...rule }))
+      : base.errorRules?.map((rule) => ({ ...rule })),
+    allowedControlOrigins: raw.allowedControlOrigins
+      ? [...(raw.allowedControlOrigins as string[])]
+      : base.allowedControlOrigins
+        ? [...base.allowedControlOrigins]
+        : undefined
   }
 }
 

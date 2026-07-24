@@ -5,6 +5,7 @@
 
 import type { InputAttachment, PluginToolProgress } from '../../shared/types/plugin'
 import type { PluginMessage } from '../../shared/types/plugin'
+import type { AiImageTaskEvent } from '../../shared/types/ai'
 
 // ============ 消息类型 ============
 
@@ -18,6 +19,7 @@ export type HostRequestType =
   | 'callMainPush'      // 查询 MainPush 结果
   | 'callMainPushSelect' // MainPush 项选中
   | 'deliverPluginMessage' // 向 Worker 内的 messaging.on 回调投递插件消息
+  | 'deliverImageTaskEvent' // 向 Worker 内的 images.tasks.onEvent 回调投递事件
   | 'terminate'   // 终止插件
 
 /** Worker -> 主进程的响应类型 */
@@ -117,13 +119,21 @@ export interface DeliverPluginMessageRequest extends HostRequestBase {
   }
 }
 
+export interface DeliverImageTaskEventRequest extends HostRequestBase {
+  type: 'deliverImageTaskEvent'
+  payload: {
+    handlerId: string
+    event: AiImageTaskEvent
+  }
+}
+
 /** 终止请求 */
 export interface TerminateRequest extends HostRequestBase {
   type: 'terminate'
   payload: null
 }
 
-export type HostRequest = InitRequest | RunRequest | CallHookRequest | CallTaskCallbackRequest | CallHostMethodRequest | CallMainPushRequest | CallMainPushSelectRequest | DeliverPluginMessageRequest | TerminateRequest
+export type HostRequest = InitRequest | RunRequest | CallHookRequest | CallTaskCallbackRequest | CallHostMethodRequest | CallMainPushRequest | CallMainPushSelectRequest | DeliverPluginMessageRequest | DeliverImageTaskEventRequest | TerminateRequest
 
 // ============ 响应消息 ============
 

@@ -46,6 +46,7 @@ export interface AiImageProviderProfile {
   response: AiImageResponseExtraction
   statusMapping?: Record<string, AiImageTaskState>
   errorRules?: AiImageErrorRule[]
+  allowedControlOrigins?: string[]
 }
 
 export interface ResolvedImageProfile {

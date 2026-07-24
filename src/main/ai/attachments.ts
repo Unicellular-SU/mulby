@@ -222,6 +222,23 @@ export class AttachmentStore implements AttachmentStoreLike {
     return target
   }
 
+  private atomic<T>(operation: () => T): T {
+    if (this.db.transaction) {
+      return this.db.transaction(
+        operation as (...args: never[]) => T
+      )()
+    }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const value = operation()
+      this.db.exec('COMMIT')
+      return value
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   private findRow(
     attachmentId: string,
     owner: AttachmentOwnerContext = { ownerPluginId: '__app__' }
@@ -455,17 +472,85 @@ export class AttachmentStore implements AttachmentStoreLike {
     const row = this.findRow(attachmentId, owner)
     if (!row) return
     const targetPath = this.resolveStoredPath(row.relativePath)
-    const result =
-      owner.ownerPluginId === '__app__'
-        ? this.db
-            .prepare('DELETE FROM ai_attachments WHERE attachment_id = ?')
-            .run(attachmentId)
-        : this.db
-            .prepare(
-              'DELETE FROM ai_attachments WHERE attachment_id = ? AND owner_plugin_id = ?'
-            )
-            .run(attachmentId, owner.ownerPluginId)
-    if (Number(result.changes || 0) === 1) {
+    const deleted = this.atomic(() => {
+      const ownerClause =
+        owner.ownerPluginId === '__app__'
+          ? ''
+          : ' AND attachment.owner_plugin_id = ?'
+      const ownerParams =
+        owner.ownerPluginId === '__app__'
+          ? []
+          : [owner.ownerPluginId]
+      const artifact = this.db
+        .prepare(
+          `SELECT artifact.artifact_id
+           FROM ai_image_artifacts AS artifact
+           INNER JOIN ai_attachments AS attachment
+             ON attachment.attachment_id = artifact.attachment_id
+           WHERE artifact.attachment_id = ?${ownerClause}
+           LIMIT 1`
+        )
+        .get(attachmentId, ...ownerParams)
+      if (artifact) {
+        throw new Error(
+          'Attachment is referenced by a generated image artifact'
+        )
+      }
+      const activeTask = this.db
+        .prepare(
+          `SELECT task.task_id
+           FROM ai_image_task_inputs AS input
+           INNER JOIN ai_image_tasks AS task
+             ON task.task_id = input.task_id
+           INNER JOIN ai_attachments AS attachment
+             ON attachment.attachment_id = input.attachment_id
+           WHERE input.attachment_id = ?
+             AND task.state NOT IN ('completed', 'failed', 'cancelled')
+             ${ownerClause}
+           LIMIT 1`
+        )
+        .get(attachmentId, ...ownerParams)
+      if (activeTask) {
+        throw new Error(
+          'Attachment is referenced by an active image task'
+        )
+      }
+      this.db
+        .prepare(
+          `DELETE FROM ai_image_task_inputs
+           WHERE attachment_id = ?
+             AND task_id IN (
+               SELECT task.task_id
+               FROM ai_image_tasks AS task
+               WHERE task.state IN ('completed', 'failed', 'cancelled')
+                 ${
+                   owner.ownerPluginId === '__app__'
+                     ? ''
+                     : 'AND task.owner_plugin_id = ?'
+                 }
+             )`
+        )
+        .run(
+          attachmentId,
+          ...(owner.ownerPluginId === '__app__'
+            ? []
+            : [owner.ownerPluginId])
+        )
+      const result =
+        owner.ownerPluginId === '__app__'
+          ? this.db
+              .prepare(
+                'DELETE FROM ai_attachments WHERE attachment_id = ?'
+              )
+              .run(attachmentId)
+          : this.db
+              .prepare(
+                'DELETE FROM ai_attachments WHERE attachment_id = ? AND owner_plugin_id = ?'
+              )
+              .run(attachmentId, owner.ownerPluginId)
+      return Number(result.changes || 0) === 1
+    })
+    if (deleted) {
       await fs.unlink(targetPath).catch(() => undefined)
     }
   }

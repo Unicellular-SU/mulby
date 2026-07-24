@@ -37,13 +37,16 @@ export interface ImageTaskInsert {
   profileSnapshotEncrypted: Buffer
   adapterId: string
   adapterVersion: string
+  credentialGeneration?: string
   requestEncrypted: Buffer
   requestSummaryJson: string
+  attachmentIds?: string[]
   billed?: 'yes' | 'no' | 'unknown'
   retryOf?: string
 }
 
 export interface ImageTaskRecord extends ImageTaskInsert {
+  credentialGeneration: string
   state: AiImageTaskState
   revision: number
   progress?: number
@@ -93,6 +96,50 @@ export interface ImageArtifactRecord extends AiImageArtifact {
   relativePath: string
 }
 
+export interface ImageTaskCursor {
+  beforeCreatedAt?: number
+  beforeTaskId?: string
+}
+
+export function decodeImageTaskCursor(
+  cursor?: string
+): ImageTaskCursor {
+  if (!cursor) return {}
+  const legacy = Number(cursor)
+  if (Number.isFinite(legacy)) {
+    return { beforeCreatedAt: legacy }
+  }
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(cursor, 'base64url').toString('utf8')
+    ) as { createdAt?: unknown; taskId?: unknown }
+    const createdAt = Number(parsed.createdAt)
+    if (
+      !Number.isFinite(createdAt) ||
+      typeof parsed.taskId !== 'string' ||
+      !parsed.taskId
+    ) {
+      return {}
+    }
+    return {
+      beforeCreatedAt: createdAt,
+      beforeTaskId: parsed.taskId
+    }
+  } catch {
+    return {}
+  }
+}
+
+export function encodeImageTaskCursor(input: {
+  createdAt: number
+  taskId: string
+}): string {
+  return Buffer.from(
+    JSON.stringify(input),
+    'utf8'
+  ).toString('base64url')
+}
+
 export const IMAGE_TASK_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS ai_image_tasks (
     task_id TEXT PRIMARY KEY,
@@ -106,6 +153,7 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     profile_snapshot_encrypted BLOB NOT NULL,
     adapter_id TEXT NOT NULL,
     adapter_version TEXT NOT NULL,
+    credential_generation TEXT NOT NULL DEFAULT 'legacy-unpinned',
     request_encrypted BLOB NOT NULL,
     request_summary_json TEXT NOT NULL,
     state TEXT NOT NULL,
@@ -157,6 +205,14 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     sha256 TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     FOREIGN KEY(task_id) REFERENCES ai_image_tasks(task_id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS ai_image_task_inputs (
+    task_id TEXT NOT NULL,
+    attachment_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, attachment_id),
+    FOREIGN KEY(task_id) REFERENCES ai_image_tasks(task_id) ON DELETE CASCADE,
+    FOREIGN KEY(attachment_id) REFERENCES ai_attachments(attachment_id) ON DELETE RESTRICT
   );
 
   CREATE TABLE IF NOT EXISTS ai_attachments (
@@ -248,6 +304,11 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
     ),
     adapterId: String(row.adapter_id),
     adapterVersion: String(row.adapter_version),
+    credentialGeneration:
+      row.credential_generation === null ||
+      row.credential_generation === undefined
+        ? 'legacy-unpinned'
+        : String(row.credential_generation),
     requestEncrypted: Buffer.from(row.request_encrypted as Uint8Array),
     requestSummaryJson: String(row.request_summary_json),
     state: String(row.state) as AiImageTaskState,
@@ -309,6 +370,17 @@ export class ImageTaskStore {
     this.now = options.now || Date.now
     this.db.exec('PRAGMA foreign_keys = ON')
     this.db.exec(IMAGE_TASK_SCHEMA_SQL)
+    const columns = this.db
+      .prepare('PRAGMA table_info(ai_image_tasks)')
+      .all()
+      .map((value) =>
+        String((value as Record<string, unknown>).name)
+      )
+    if (!columns.includes('credential_generation')) {
+      this.db.exec(
+        "ALTER TABLE ai_image_tasks ADD COLUMN credential_generation TEXT NOT NULL DEFAULT 'legacy-unpinned'"
+      )
+    }
   }
 
   setEventListener(
@@ -338,34 +410,56 @@ export class ImageTaskStore {
 
   insert(input: ImageTaskInsert): ImageTaskRecord {
     const now = this.now()
-    this.db
-      .prepare(
-        `INSERT INTO ai_image_tasks (
-          task_id, owner_plugin_id, client_tag, operation, model, provider_id,
-          profile_id, profile_version, profile_snapshot_encrypted,
-          adapter_id, adapter_version, request_encrypted, request_summary_json,
-          state, revision, poll_attempt, billed, retry_of, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, 0, ?, ?, ?, ?)`
+    this.atomic(() => {
+      this.db
+        .prepare(
+          `INSERT INTO ai_image_tasks (
+            task_id, owner_plugin_id, client_tag, operation, model, provider_id,
+            profile_id, profile_version, profile_snapshot_encrypted,
+            adapter_id, adapter_version, credential_generation,
+            request_encrypted, request_summary_json, state, revision,
+            poll_attempt, billed, retry_of, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, 0, ?, ?, ?, ?)`
+        )
+        .run(
+          input.taskId,
+          input.ownerPluginId,
+          input.clientTag ?? null,
+          input.operation,
+          input.model,
+          input.providerId,
+          input.profileId,
+          input.profileVersion,
+          input.profileSnapshotEncrypted,
+          input.adapterId,
+          input.adapterVersion,
+          input.credentialGeneration || 'legacy-unpinned',
+          input.requestEncrypted,
+          input.requestSummaryJson,
+          input.billed || 'no',
+          input.retryOf ?? null,
+          now,
+          now
       )
-      .run(
-        input.taskId,
-        input.ownerPluginId,
-        input.clientTag ?? null,
-        input.operation,
-        input.model,
-        input.providerId,
-        input.profileId,
-        input.profileVersion,
-        input.profileSnapshotEncrypted,
-        input.adapterId,
-        input.adapterVersion,
-        input.requestEncrypted,
-        input.requestSummaryJson,
-        input.billed || 'no',
-        input.retryOf ?? null,
-        now,
-        now
+      const insertInput = this.db.prepare(
+        `INSERT INTO ai_image_task_inputs (task_id, attachment_id)
+         SELECT ?, attachment_id
+         FROM ai_attachments
+         WHERE attachment_id = ? AND owner_plugin_id = ?`
       )
+      for (const attachmentId of new Set(input.attachmentIds || [])) {
+        const result = insertInput.run(
+          input.taskId,
+          attachmentId,
+          input.ownerPluginId
+        )
+        if (Number(result.changes || 0) !== 1) {
+          throw new Error(
+            'Image task input attachment must be owned by the image task owner'
+          )
+        }
+      }
+    })
     const created = this.get(input.taskId)
     if (!created) throw new Error(`Failed to persist image task: ${input.taskId}`)
     return created
@@ -395,6 +489,7 @@ export class ImageTaskStore {
     clientTag?: string
     limit?: number
     beforeCreatedAt?: number
+    beforeTaskId?: string
   }): ImageTaskRecord[] {
     const clauses: string[] = []
     const params: unknown[] = []
@@ -410,7 +505,19 @@ export class ImageTaskStore {
       clauses.push('client_tag = ?')
       params.push(input.clientTag)
     }
-    if (input.beforeCreatedAt !== undefined) {
+    if (
+      input.beforeCreatedAt !== undefined &&
+      input.beforeTaskId !== undefined
+    ) {
+      clauses.push(
+        '(created_at < ? OR (created_at = ? AND task_id < ?))'
+      )
+      params.push(
+        input.beforeCreatedAt,
+        input.beforeCreatedAt,
+        input.beforeTaskId
+      )
+    } else if (input.beforeCreatedAt !== undefined) {
       clauses.push('created_at < ?')
       params.push(input.beforeCreatedAt)
     }
@@ -595,7 +702,15 @@ export class ImageTaskStore {
         ...(input.progress !== undefined
           ? { progress: input.progress }
           : {}),
-        ...(input.preview ? { preview: input.preview } : {}),
+        ...(input.preview
+          ? {
+              preview: {
+                index: input.preview.index,
+                mimeType: input.preview.mimeType,
+                available: Boolean(input.preview.image)
+              }
+            }
+          : {}),
         ...(input.error ? { error: input.error } : {})
       }
       this.db

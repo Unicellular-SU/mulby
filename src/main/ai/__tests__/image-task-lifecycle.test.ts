@@ -21,6 +21,37 @@ describe('image task lifecycle', () => {
     assert.equal(harness.store.get(task.taskId)?.state, 'completed')
   })
 
+  it('fails a polled task deterministically on a non-retryable provider 4xx', async () => {
+    const harness = createImageTaskHarness({ asyncSubmit: true })
+    harness.pollResults.push(
+      Object.assign(new Error('task rejected'), {
+        status: 400,
+        providerCode: 'invalid_task'
+      })
+    )
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    await harness.worker.runUntilIdle()
+
+    const failed = harness.store.get(task.taskId)
+    assert.equal(failed?.state, 'failed')
+    assert.equal(failed?.billed, 'no')
+    assert.deepEqual(
+      JSON.parse(failed?.errorJson || '{}'),
+      {
+        code: 'provider_rejected',
+        phase: 'poll',
+        message: 'Image provider rejected the request',
+        retryable: false,
+        billed: 'no',
+        providerCode: 'invalid_task',
+        httpStatus: 400
+      }
+    )
+  })
+
   it('records local-only cancellation when the provider cannot cancel', async () => {
     const harness = createImageTaskHarness({ asyncSubmit: true })
     const task = await harness.service.submit(harness.request, {

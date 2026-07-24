@@ -212,6 +212,22 @@ export function createLegacyImageFacadeHarness() {
         preview: { image },
         timestamp: Date.now()
       })
+    },
+    state(requestId: string, state: AiImageTask['state']) {
+      const current = tasks.get(requestId)
+      const revision = (current?.revision || 0) + 1
+      if (current) {
+        current.revision = revision
+        current.state = state
+      }
+      publish(requestId, {
+        eventId: `state-${requestId}-${revision}`,
+        taskId: requestId,
+        revision,
+        type: 'state_changed',
+        state,
+        timestamp: Date.now()
+      })
     }
   }
 }
