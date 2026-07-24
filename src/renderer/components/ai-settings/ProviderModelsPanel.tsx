@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type {
   AiEndpointType,
   AiModel,
@@ -15,6 +16,7 @@ import {
   modelImageProfileOptions,
   normalizeModelImageProfileId,
   parseEndpointTypes,
+  updateModelImageProfileDraft,
   useAvailableImageProfileIds
 } from './shared'
 import ProviderModelsHeader from './ProviderModelsHeader'
@@ -48,6 +50,63 @@ interface ProviderModelsPanelProps {
   handleUpdateModelParams: (modelId: string, patch: Partial<AiModelParameters>) => void
   onToggleModelParam: (modelId: string, key: 'temperatureEnabled' | 'topPEnabled') => void
   onToggleModelMaxTokens: (modelId: string) => void
+}
+
+interface ModelImageProfileInputProps {
+  inputClass: string
+  listId: string
+  value?: string
+  profileIds: string[]
+  onCommit: (profileId: string | undefined) => void
+}
+
+function ModelImageProfileInput({
+  inputClass,
+  listId,
+  value,
+  profileIds,
+  onCommit
+}: ModelImageProfileInputProps) {
+  const [draft, setDraft] = useState(value || '')
+
+  useEffect(() => {
+    setDraft(value || '')
+  }, [value])
+
+  const commit = () => {
+    const profileId = normalizeModelImageProfileId(draft)
+    setDraft(profileId || '')
+    onCommit(profileId)
+  }
+
+  return (
+    <>
+      <input
+        className={inputClass}
+        list={listId}
+        placeholder="继承 Provider 或输入 Profile ID"
+        value={draft}
+        onChange={(event) =>
+          setDraft((currentValue) =>
+            updateModelImageProfileDraft(
+              currentValue,
+              event.target.value
+            )
+          )
+        }
+        onBlur={commit}
+      />
+      <datalist id={listId}>
+        {profileIds.map((profileId) => (
+          <option
+            key={profileId}
+            value={profileId}
+            label={imageProfileOptionLabel(profileId)}
+          />
+        ))}
+      </datalist>
+    </>
+  )
 }
 
 export default function ProviderModelsPanel({
@@ -196,36 +255,25 @@ export default function ProviderModelsPanel({
                 </div>
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] text-slate-500 dark:text-slate-400">图片协议覆盖</label>
-                  <input
-                    className={inputClass}
-                    list={`model-image-profile-options-${index}`}
-                    placeholder="继承 Provider 或输入 Profile ID"
+                  <ModelImageProfileInput
+                    inputClass={inputClass}
+                    listId={`model-image-profile-options-${index}`}
                     value={model.images?.profileId || ''}
-                    onChange={(e) => {
+                    profileIds={modelImageProfileOptions(
+                      selectedProvider,
+                      model.images?.profileId,
+                      listAvailableProfileIds
+                    )}
+                    onCommit={(profileId) => {
                       const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
                       handleUpdateModel(actualIndex, {
                         images: {
                           ...model.images,
-                          profileId: normalizeModelImageProfileId(
-                            e.target.value
-                          )
+                          profileId
                         }
                       })
                     }}
                   />
-                  <datalist id={`model-image-profile-options-${index}`}>
-                    {modelImageProfileOptions(
-                      selectedProvider,
-                      model.images?.profileId,
-                      listAvailableProfileIds
-                    ).map((profileId) => (
-                      <option
-                        key={profileId}
-                        value={profileId}
-                        label={imageProfileOptionLabel(profileId)}
-                      />
-                    ))}
-                  </datalist>
                 </div>
                 {selectedProviderSupportsEndpointRouting && (
                   <div className="flex flex-col gap-1">

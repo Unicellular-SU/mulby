@@ -134,4 +134,44 @@ describe('AI image settings UI contract', () => {
     assert.match(models, /<input/)
     assert.match(modals, /<input/)
   })
+
+  it('preserves every incremental character while typing a Profile ID through the custom prefix', () => {
+    const updateModelImageProfileDraft = (
+      imageSettings as unknown as {
+        updateModelImageProfileDraft?: (
+          currentValue: string,
+          rawInput: string
+        ) => string
+      }
+    ).updateModelImageProfileDraft
+    assert.equal(typeof updateModelImageProfileDraft, 'function')
+
+    let controlledValue = ''
+    for (const character of 'custom-manga-v2') {
+      const browserValue = `${controlledValue}${character}`
+      controlledValue =
+        updateModelImageProfileDraft?.(
+          controlledValue,
+          browserValue
+        ) || ''
+    }
+
+    assert.equal(controlledValue, 'custom-manga-v2')
+    assert.equal(
+      imageSettings.normalizeModelImageProfileId(controlledValue),
+      'custom-manga-v2'
+    )
+    assert.equal(
+      imageSettings.normalizeModelImageProfileId('custom'),
+      undefined
+    )
+    assert.match(
+      source('ProviderModelsPanel.tsx'),
+      /updateModelImageProfileDraft/
+    )
+    assert.match(
+      source('AiSettingsModals.tsx'),
+      /updateModelImageProfileDraft/
+    )
+  })
 })

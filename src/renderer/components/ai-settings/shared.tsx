@@ -78,6 +78,13 @@ export function normalizeModelImageProfileId(
     : undefined
 }
 
+export function updateModelImageProfileDraft(
+  _currentValue: string,
+  rawInput: string
+): string {
+  return rawInput
+}
+
 export function useAvailableImageProfileIds(): string[] {
   const [profileIds, setProfileIds] = useState<string[]>([])
   useEffect(() => {

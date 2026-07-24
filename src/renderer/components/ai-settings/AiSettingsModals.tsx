@@ -1,4 +1,9 @@
-import type { Dispatch, SetStateAction } from 'react'
+import {
+  useEffect,
+  useState,
+  type Dispatch,
+  type SetStateAction
+} from 'react'
 import type {
   AiEndpointType,
   AiModel,
@@ -32,6 +37,7 @@ import {
   isCapabilityAuto,
   modelImageProfileOptions,
   normalizeModelImageProfileId,
+  updateModelImageProfileDraft,
   useAvailableImageProfileIds,
   type ApiKeyTestStatus,
   type ProviderModelOption
@@ -408,7 +414,7 @@ interface AddModelModalProps {
   newModelNeedsEndpointType: boolean
   inferredCapabilities: Record<string, Set<AiModelType>>
   onClose: () => void
-  onAddModel: () => void
+  onAddModel: (imageProfileDraft: string) => void
   onNewModelProviderIndexChange: (index: number) => void
   setNewModel: Dispatch<SetStateAction<AiModel>>
   updateNewModelCapability: (type: AiModelType, enabled: boolean) => void
@@ -430,7 +436,29 @@ export function AddModelModal({
   getProviderKey
 }: AddModelModalProps) {
   const listAvailableProfileIds = useAvailableImageProfileIds()
+  const [imageProfileDraft, setImageProfileDraft] = useState(
+    newModel.images?.profileId || ''
+  )
+
+  useEffect(() => {
+    setImageProfileDraft(newModel.images?.profileId || '')
+  }, [show, newModel.images?.profileId])
+
   if (!show) return null
+
+  const commitImageProfileDraft = () => {
+    const profileId = normalizeModelImageProfileId(
+      imageProfileDraft
+    )
+    setImageProfileDraft(profileId || '')
+    setNewModel((prev) => ({
+      ...prev,
+      images: {
+        ...prev.images,
+        profileId
+      }
+    }))
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
@@ -510,21 +538,21 @@ export function AddModelModal({
               className={classNames.inputClass}
               list="new-model-image-profile-options"
               placeholder="继承 Provider 或输入 Profile ID"
-              value={newModel.images?.profileId || ''}
-              onChange={(e) => setNewModel((prev) => ({
-                ...prev,
-                images: {
-                  ...prev.images,
-                  profileId: normalizeModelImageProfileId(
-                    e.target.value
+              value={imageProfileDraft}
+              onChange={(event) =>
+                setImageProfileDraft((currentValue) =>
+                  updateModelImageProfileDraft(
+                    currentValue,
+                    event.target.value
                   )
-                }
-              }))}
+                )
+              }
+              onBlur={commitImageProfileDraft}
             />
             <datalist id="new-model-image-profile-options">
               {modelImageProfileOptions(
                 aiDraft?.providers?.[newModelProviderIndex],
-                newModel.images?.profileId,
+                imageProfileDraft,
                 listAvailableProfileIds
               ).map((profileId) => (
                 <option
@@ -576,7 +604,12 @@ export function AddModelModal({
 
         <div className="mt-5 flex items-center justify-end gap-2">
           <button className={classNames.pillClass} onClick={onClose}>取消</button>
-          <button className={classNames.primaryPillClass} onClick={onAddModel}>添加模型</button>
+          <button
+            className={classNames.primaryPillClass}
+            onClick={() => onAddModel(imageProfileDraft)}
+          >
+            添加模型
+          </button>
         </div>
       </div>
     </div>
