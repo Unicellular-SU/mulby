@@ -303,3 +303,73 @@ After this remediation wave, all enumerated final-review hard constraints are
 implemented and covered by focused regressions, and the complete required
 verification set passes. No blocking code concern remains. The earlier
 conclusions were premature and are superseded by this section.
+
+## Final re-review remediation
+
+This section records the remaining Important and Minor findings from the final
+re-review.
+
+- Implementation commit:
+  `b3a89643444f5786df82265156c3a77b4bd2e0c0`
+- Implementation subject:
+  `fix(ai-images): close remaining review gaps`
+
+### Re-review requirement coverage
+
+1. URL validation and redirect-policy failures now use one shared typed
+   permanent download error carrying `imageErrorCode: "download_failed"` and
+   `imageErrorRetryable: false`. The existing central classifier consumes
+   those markers, so tasks fail deterministically without `nextPollAt`.
+2. Invalid schemes, credential-bearing URLs, private/reserved/loopback
+   destinations, insecure non-local HTTP, missing or malformed redirect
+   locations, redirect-limit exhaustion, and the unreachable redirect fallback
+   all use the permanent marker. Transient DNS/network errors remain unmarked
+   and retryable.
+3. Model create and edit UI now use editable Profile ID inputs with datalist
+   suggestions, preserving arbitrary real catalog IDs across save/reload and
+   allowing a later change to a different real ID.
+4. Suggestions contain built-ins plus only the system's currently verified
+   catalog Profile IDs. The read-only IPC surface is restricted to the Mulby
+   system UI; plugin callers are rejected, and no catalog mutation surface was
+   exposed.
+5. The old model-level `custom` sentinel is excluded from suggestions and
+   normalized to an unset override instead of being persisted as a Profile ID.
+   The public API documentation records the system-only suggestion contract.
+
+### Re-review TDD evidence
+
+The URL task-level regressions were observed red before production changes:
+unsafe URL failures and redirect-policy failures remained in `downloading`
+with retry scheduling. The transient DNS case was already retryable and
+remained so.
+
+The Profile regression matrix was also observed red before implementation:
+the verified catalog listing function, system-only IPC handler, preload method,
+and model Profile normalizer/edit flow were absent.
+
+After implementation, the consolidated focused matrix covering URL guarding,
+artifact redirects, task lifecycle, Profile registry, IPC, preload, and model
+settings passed `38/38`.
+
+### Re-review required verification
+
+- `pnpm run typecheck`: passed.
+- `pnpm run lint`: passed with `0` errors and the same 3 pre-existing
+  `no-explicit-any` warnings.
+- `pnpm run test:unit`: passed, `796/796`.
+- Literal `pnpm run bundle`: passed for renderer, main, preload, and workers;
+  it emitted only the existing package-module-type/plugin-timing warnings.
+- `pnpm run check:api-docs`: passed strict and full coverage.
+- `git diff --check`: passed before the implementation commit.
+- Production static search found no video image-platform surface and no
+  heuristic/billable protocol probing.
+
+### Re-review self-review and conclusion
+
+- Permanent URL-policy failures cannot enter the artifact retry loop, while
+  transient transport failures retain the prior retry behavior.
+- Profile suggestions are read-only and system-owned; exposing suggestions did
+  not expose signed catalog installation or update.
+- Arbitrary model Profile IDs remain editable and reloadable, and the sentinel
+  `custom` is not a persisted model override.
+- No blocking code concern remains.
