@@ -63,7 +63,8 @@ export const BUILTIN_IMAGE_PROFILES: Record<string, AiImageProviderProfile> = {
     capabilities: capabilities(['generate', 'edit', 'inpaint', 'variation']),
     endpoints: {
       generate: '/images/generations',
-      edit: '/images/edits'
+      edit: '/images/edits',
+      variation: '/images/variations'
     },
     request: {
       sizeMode: 'exact',

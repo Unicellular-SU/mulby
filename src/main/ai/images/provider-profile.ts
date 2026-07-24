@@ -7,6 +7,7 @@ import type {
 export interface AiImageEndpointSet {
   generate?: string
   edit?: string
+  variation?: string
   upload?: string
   poll?: string
   cancel?: string
