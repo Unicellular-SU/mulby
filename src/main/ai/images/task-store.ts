@@ -195,6 +195,11 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     FOREIGN KEY(task_id) REFERENCES ai_image_tasks(task_id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS ai_image_store_migrations (
+    migration_id TEXT PRIMARY KEY,
+    completed_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS ai_image_artifacts (
     artifact_id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL,
@@ -358,10 +363,35 @@ function eventTypeFor(patch: ImageTaskTransitionPatch): AiImageTaskEvent['type']
   return patch.progress !== undefined ? 'progress' : 'state_changed'
 }
 
+const IMAGE_TASK_STATES = new Set<AiImageTaskState>([
+  'queued',
+  'preparing',
+  'submitting',
+  'submitted',
+  'running',
+  'cancelling',
+  'downloading',
+  'completed',
+  'failed',
+  'cancelled',
+  'blocked',
+  'unknown'
+])
+const PREVIEW_PAYLOAD_SANITIZATION_MIGRATION =
+  'preview-payload-sanitization-v2'
+
 function sanitizedPreviewPayload(value: string): string {
+  let payload: Record<string, unknown> = {}
   let preview: Record<string, unknown> = {}
   try {
-    const payload = JSON.parse(value) as Record<string, unknown>
+    const parsed = JSON.parse(value) as unknown
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+    ) {
+      payload = parsed as Record<string, unknown>
+    }
     if (
       payload.preview &&
       typeof payload.preview === 'object' &&
@@ -371,6 +401,21 @@ function sanitizedPreviewPayload(value: string): string {
     }
   } catch {
     // Malformed historical payloads are replaced with fail-closed metadata.
+  }
+  const safePayload: Record<string, unknown> = {}
+  if (
+    typeof payload.state === 'string' &&
+    IMAGE_TASK_STATES.has(payload.state as AiImageTaskState)
+  ) {
+    safePayload.state = payload.state
+  }
+  if (
+    typeof payload.progress === 'number' &&
+    Number.isFinite(payload.progress) &&
+    payload.progress >= 0 &&
+    payload.progress <= 1
+  ) {
+    safePayload.progress = payload.progress
   }
   const safePreview: Record<string, unknown> = {}
   if (
@@ -400,7 +445,8 @@ function sanitizedPreviewPayload(value: string): string {
     typeof preview.image === 'string' ||
     typeof preview.base64 === 'string' ||
     typeof preview.data === 'string'
-  return JSON.stringify({ preview: safePreview })
+  safePayload.preview = safePreview
+  return JSON.stringify(safePayload)
 }
 
 export class ImageTaskStore {
@@ -463,25 +509,57 @@ export class ImageTaskStore {
   }
 
   private sanitizeHistoricalPreviewEvents(): void {
-    const rows = this.db
+    const migrationCompleted = this.db
       .prepare(
+        `SELECT migration_id
+         FROM ai_image_store_migrations
+         WHERE migration_id = ?`
+      )
+      .get(PREVIEW_PAYLOAD_SANITIZATION_MIGRATION)
+    if (migrationCompleted) return
+    this.atomic(() => {
+      const completedInsideTransaction = this.db
+        .prepare(
+          `SELECT migration_id
+           FROM ai_image_store_migrations
+           WHERE migration_id = ?`
+        )
+        .get(PREVIEW_PAYLOAD_SANITIZATION_MIGRATION)
+      if (completedInsideTransaction) return
+      const next = this.db.prepare(
         `SELECT event_id, payload_json
          FROM ai_image_task_events
-         WHERE type = 'preview'`
+         WHERE type = 'preview'
+           AND (? IS NULL OR event_id > ?)
+         ORDER BY event_id ASC
+         LIMIT 1`
       )
-      .all() as Array<Record<string, unknown>>
-    if (rows.length === 0) return
-    this.atomic(() => {
       const update = this.db.prepare(
         `UPDATE ai_image_task_events
          SET payload_json = ?
          WHERE event_id = ? AND payload_json <> ?`
       )
-      for (const row of rows) {
+      let cursor: string | null = null
+      while (true) {
+        const row = next.get(cursor, cursor) as
+          | Record<string, unknown>
+          | undefined
+        if (!row) break
         const previous = String(row.payload_json)
         const sanitized = sanitizedPreviewPayload(previous)
-        update.run(sanitized, String(row.event_id), sanitized)
+        cursor = String(row.event_id)
+        update.run(sanitized, cursor, sanitized)
       }
+      this.db
+        .prepare(
+          `INSERT INTO ai_image_store_migrations (
+            migration_id, completed_at
+          ) VALUES (?, ?)`
+        )
+        .run(
+          PREVIEW_PAYLOAD_SANITIZATION_MIGRATION,
+          this.now()
+        )
     })
   }
 

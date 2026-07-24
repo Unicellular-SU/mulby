@@ -2,7 +2,91 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { ElectronImageSecretCodec } from '../images/secret-codec'
-import { ImageTaskStore } from '../images/task-store'
+import {
+  IMAGE_TASK_SCHEMA_SQL,
+  ImageTaskStore,
+  type ImageSqliteLike
+} from '../images/task-store'
+
+function insertLegacyPreviewFixture(
+  db: DatabaseSync,
+  count = 1
+): void {
+  db.exec(IMAGE_TASK_SCHEMA_SQL)
+  db.prepare(
+    `INSERT INTO ai_image_tasks (
+      task_id, owner_plugin_id, operation, model, provider_id,
+      profile_id, profile_version, profile_snapshot_encrypted,
+      adapter_id, adapter_version, request_encrypted,
+      request_summary_json, state, billed, created_at, updated_at
+    ) VALUES (
+      'legacy-preview-task', 'plugin-a', 'generate', 'm', 'p',
+      'openai-images', '1', ?, 'openai-images', '1', ?,
+      '{}', 'running', 'unknown', 60, 60
+    )`
+  ).run(Buffer.from('profile'), Buffer.from('request'))
+  const insertEvent = db.prepare(
+    `INSERT INTO ai_image_task_events (
+      event_id, task_id, revision, type, payload_json, created_at
+    ) VALUES (?, 'legacy-preview-task', ?, 'preview', ?, ?)`
+  )
+  for (let index = 0; index < count; index += 1) {
+    insertEvent.run(
+      `legacy-preview-event-${index}`,
+      index + 1,
+      JSON.stringify({
+        state: 'running',
+        preview: {
+          image: `data:image/png;base64,${'A'.repeat(4096)}`,
+          base64: 'unsafe-base64',
+          data: 'unsafe-data',
+          index,
+          mimeType: 'image/png'
+        }
+      }),
+      60 + index
+    )
+  }
+}
+
+function trackPreviewMigrationReads(db: DatabaseSync): {
+  db: ImageSqliteLike
+  previewAllCalls: () => number
+  previewRowReads: () => number
+} {
+  let previewAllCalls = 0
+  let previewRowReads = 0
+  const isPreviewMigrationRead = (sql: string) =>
+    sql.includes('FROM ai_image_task_events') &&
+    sql.includes("type = 'preview'")
+  const tracked = {
+    exec: (sql: string) => db.exec(sql),
+    prepare: (sql: string) => {
+      const statement = db.prepare(sql)
+      return {
+        run: (...args: unknown[]) =>
+          statement.run(...(args as never[])),
+        get: (...args: unknown[]) => {
+          if (isPreviewMigrationRead(sql)) {
+            previewRowReads += 1
+          }
+          return statement.get(...(args as never[]))
+        },
+        all: (...args: unknown[]) => {
+          if (isPreviewMigrationRead(sql)) {
+            previewAllCalls += 1
+          }
+          return statement.all(...(args as never[]))
+        }
+      }
+    }
+  } as unknown as ImageSqliteLike
+  return {
+    db: tracked,
+    previewAllCalls: () => previewAllCalls,
+    previewRowReads: () => previewRowReads
+  }
+}
 
 describe('ImageTaskStore', () => {
   it('persists transient preview events with a monotonic task revision', () => {
@@ -50,53 +134,21 @@ describe('ImageTaskStore', () => {
     )
   })
 
-  it('idempotently sanitizes historical preview payload plaintext on startup', () => {
+  it('preserves safe replay state while sanitizing historical preview plaintext', () => {
     const db = new DatabaseSync(':memory:')
-    const store = new ImageTaskStore(db, { now: () => 60 })
-    store.insert({
-      taskId: 'legacy-preview-task',
-      ownerPluginId: 'plugin-a',
-      operation: 'generate',
-      model: 'm',
-      providerId: 'p',
-      profileId: 'openai-images',
-      profileVersion: '1',
-      adapterId: 'openai-images',
-      adapterVersion: '1',
-      profileSnapshotEncrypted: Buffer.from('profile'),
-      requestEncrypted: Buffer.from('request'),
-      requestSummaryJson: '{}'
-    })
-    db.prepare(
-      `INSERT INTO ai_image_task_events (
-        event_id, task_id, revision, type, payload_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(
-      'legacy-preview-event',
-      'legacy-preview-task',
-      1,
-      'preview',
-      JSON.stringify({
-        state: 'running',
-        preview: {
-          image: 'data:image/png;base64,c2VjcmV0LXByZXZpZXc=',
-          index: 2,
-          mimeType: 'image/png'
-        }
-      }),
-      60
-    )
+    insertLegacyPreviewFixture(db)
 
     const migrated = new ImageTaskStore(db)
     const firstPayload =
       migrated.listEvents('legacy-preview-task')[0].payloadJson
     assert.doesNotMatch(
       firstPayload,
-      /data:image|c2VjcmV0LXByZXZpZXc=/
+      /data:image|unsafe-base64|unsafe-data/
     )
     assert.deepEqual(JSON.parse(firstPayload), {
+      state: 'running',
       preview: {
-        index: 2,
+        index: 0,
         mimeType: 'image/png',
         available: true
       }
@@ -106,6 +158,25 @@ describe('ImageTaskStore', () => {
     assert.equal(
       migratedAgain.listEvents('legacy-preview-task')[0].payloadJson,
       firstPayload
+    )
+  })
+
+  it('migrates historical preview payloads one row at a time and never rescans after completion', () => {
+    const db = new DatabaseSync(':memory:')
+    insertLegacyPreviewFixture(db, 3)
+    const tracked = trackPreviewMigrationReads(db)
+
+    new ImageTaskStore(tracked.db)
+
+    assert.equal(tracked.previewAllCalls(), 0)
+    assert.equal(tracked.previewRowReads(), 4)
+    const readsAfterMigration = tracked.previewRowReads()
+
+    new ImageTaskStore(tracked.db)
+
+    assert.equal(
+      tracked.previewRowReads(),
+      readsAfterMigration
     )
   })
 
