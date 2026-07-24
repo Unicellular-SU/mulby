@@ -145,3 +145,53 @@ HostManager-to-worker callback path.
 - Signed catalog activation remains deliberately fail-closed until release
   configuration supplies `MULBY_IMAGE_PROFILE_CATALOG_PUBLIC_KEY_PEM` at build
   or runtime.
+
+## Preview migration re-review fixes
+
+- Implementation commit: `f6e6ad2a3418e3044a3de6d95f7f2f3b22b67043`
+- Implementation subject: `fix(ai-images): bound preview payload migration`
+
+### Requirement coverage
+
+1. Historical preview sanitization now reconstructs a strict safe payload:
+   valid task `state`, finite normalized `progress`, and bounded preview
+   metadata/reference fields. Inline `image`, `base64`, `data`, data URIs, and
+   all other unrecognized fields are discarded.
+2. The sanitizer preserves `state: "running"` for replay while still deriving
+   only the non-sensitive `available` flag from removed inline preview bytes.
+3. Preview cleanup is a versioned one-time migration recorded in
+   `ai_image_store_migrations`.
+4. The first migration uses a stable `event_id` cursor and `LIMIT 1`/`get()` in
+   one transaction. At most one historical payload is materialized at a time,
+   avoiding a full-table base64 memory peak; later store construction performs
+   only the O(1) migration-marker check and does not rescan preview events.
+
+### TDD evidence
+
+Both regressions were observed red before production changes:
+
+- Safe replay test failed because the migrated payload omitted
+  `state: "running"`.
+- Bounded migration test recorded one preview `.all()` call instead of zero,
+  proving the full table was loaded.
+
+After implementation, the store-focused suite passed `9/9`. The consolidated
+focused suite covering store, legacy input migration, attachments, restore,
+and final-review security regressions passed `29/29`.
+
+### Required verification
+
+- `pnpm run typecheck`: passed.
+- `pnpm run lint`: passed with `0` errors and the same 3 pre-existing
+  `no-explicit-any` warnings.
+- `pnpm run test:unit`: passed, `777/777`.
+- `pnpm run bundle`: passed for renderer, main, preload, and workers; only the
+  existing package-module-type/plugin-timing warnings were emitted.
+- `pnpm run check:api-docs`: passed strict and full coverage.
+- `git diff --check`: passed.
+- Static audit found no preview migration `.all()` path, video surface, or
+  heuristic/billable protocol probing.
+
+### Concerns
+
+- No blocking code concern remains.
