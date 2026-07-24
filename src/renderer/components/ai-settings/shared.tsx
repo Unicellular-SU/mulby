@@ -55,6 +55,44 @@ export const IMAGE_EDIT_TRANSPORT_LABELS: Record<AiImageEditTransport, string> =
   uploads: '先上传图床（uploads）'
 }
 
+export type AiImageEnginePreset = 'openai-standard' | 'openai-task' | 'gemini' | 'custom'
+
+export const IMAGE_ENGINE_PRESET_OPTIONS: AiImageEnginePreset[] = [
+  'openai-standard',
+  'openai-task',
+  'gemini',
+  'custom'
+]
+
+export const IMAGE_ENGINE_PRESET_LABELS: Record<AiImageEnginePreset, string> = {
+  'openai-standard': 'OpenAI 标准（同步）',
+  'openai-task': 'OpenAI 兼容·任务制',
+  gemini: 'Gemini 协议',
+  custom: '自定义'
+}
+
+/** 由供应商现有字段反推引擎预设：与某预设完全匹配则返回该预设，否则 'custom' */
+export function resolveImageEnginePreset(provider: Partial<AiProviderConfig>): AiImageEnginePreset {
+  if (provider.imageSizeFormat === 'pixels' && provider.imageEditTransport === 'multipart') return 'openai-standard'
+  if (provider.imageSizeFormat === 'ratio' && provider.imageEditTransport === 'uploads') return 'openai-task'
+  if (provider.imageSizeFormat === 'ratio' && provider.imageEditTransport === undefined) return 'gemini'
+  return 'custom'
+}
+
+/** 预设 → 字段批量写入（纯 UI 快捷方式，不加新配置字段）；'custom' 不改任何字段 */
+export function imageEnginePresetPatch(preset: AiImageEnginePreset): Partial<AiProviderConfig> {
+  switch (preset) {
+    case 'openai-standard':
+      return { imageSizeFormat: 'pixels', imageEditTransport: 'multipart' }
+    case 'openai-task':
+      return { imageSizeFormat: 'ratio', imageEditTransport: 'uploads' }
+    case 'gemini':
+      return { imageSizeFormat: 'ratio', imageEditTransport: undefined }
+    default:
+      return {}
+  }
+}
+
 export const DEFAULT_TEMPERATURE = 0.7
 export const DEFAULT_TOP_P = 1
 export const DEFAULT_CONTEXT_WINDOW = 8

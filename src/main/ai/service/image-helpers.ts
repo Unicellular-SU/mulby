@@ -11,6 +11,13 @@ import {
 
 export type ImageExecutionStrategy = 'stream-sse' | 'sync-json' | 'async-job' | 'sdk-direct'
 
+/**
+ * 策略能力缓存 TTL：7 天。任务制这类结构性事实不会分钟级变化，拉长 TTL 避免
+ * 任务制网关上 stream-sse 周期性重新探测（每次探测 POST 都会创建计费任务）；
+ * 保留 TTL 作为网关行为变化后的自愈出口。
+ */
+export const IMAGE_STRATEGY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
 export interface ImageStrategyCapabilityState {
   streamSupported?: boolean
   syncSupported?: boolean
@@ -46,8 +53,7 @@ export function getImageStrategyOrder(
   cacheKey: string
 ): ImageExecutionStrategy[] {
   const state = imageStrategyCapabilities.get(cacheKey)
-  const cacheTtlMs = 10 * 60 * 1000
-  if (state && Date.now() - state.updatedAt > cacheTtlMs) {
+  if (state && Date.now() - state.updatedAt > IMAGE_STRATEGY_CACHE_TTL_MS) {
     imageStrategyCapabilities.delete(cacheKey)
   }
 

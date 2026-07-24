@@ -215,18 +215,18 @@ describe('task-based gateway strategy learning', () => {
     modelId: 'gpt-image-1'
   })
 
-  it('marks stream-sse and sdk-direct unsupported when the SSE probe returns a task JSON', async () => {
+  it('recovers the task returned to the SSE probe by polling it, and marks stream-sse / sdk-direct unsupported', async () => {
     const capabilities = new Map<string, ImageStrategyCapabilityState>()
     const mock = mockGateway((req) => {
       if (req.method === 'POST' && req.url.endsWith('/images/generations')) {
         const body = typeof req.body === 'string' ? JSON.parse(req.body) as { stream?: unknown } : {}
-        // SSE 探测也直返任务 JSON（200 但非 SSE 流）
+        // SSE 探测直返任务 JSON（200 但非 SSE 流）；非 stream 的二次 POST 返回另一颗任务
         return new Response(JSON.stringify({
           id: body.stream === true ? 'tsk_sse' : 'tsk_1',
           status: 'pending'
         }), { status: 200 })
       }
-      if (req.url.endsWith('/async-result/tsk_1')) {
+      if (req.url.endsWith('/async-result/tsk_sse') || req.url.endsWith('/async-result/tsk_1')) {
         return new Response(JSON.stringify({ status: 'completed', data: [{ b64_json: 'aW1n' }] }), { status: 200 })
       }
       if (req.url.endsWith('/async/images/generations')) {
@@ -235,9 +235,12 @@ describe('task-based gateway strategy learning', () => {
       throw new Error(`unexpected fetch: ${req.url}`)
     })
     try {
-      // 第一次调用：stream 探测识别任务 JSON → 标记；sync-json 任务制轮询出图
+      // 第一次调用：stream 探测识别任务 JSON → 标记 + 直接轮询消费该任务出图（不发生第二次 POST）
       const first = await generateImageWithProgress(createProgressInput(capabilities))
       assert.deepEqual(first.images, ['aW1n'])
+      const generationPosts = mock.seen.filter((req) => req.method === 'POST' && req.url.endsWith('/images/generations'))
+      assert.equal(generationPosts.length, 1, 'the probe task must be consumed by polling, not by a second POST')
+      assert.ok(mock.seen.some((req) => req.url.endsWith('/async-result/tsk_sse')))
 
       const state = capabilities.get(cacheKey)
       assert.equal(state?.streamSupported, false)

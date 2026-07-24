@@ -8,6 +8,8 @@ import {
   DEFAULT_TOP_P,
   IMAGE_EDIT_TRANSPORT_LABELS,
   IMAGE_EDIT_TRANSPORT_OPTIONS,
+  IMAGE_ENGINE_PRESET_LABELS,
+  IMAGE_ENGINE_PRESET_OPTIONS,
   IMAGE_SIZE_FORMAT_LABELS,
   IMAGE_SIZE_FORMAT_OPTIONS,
   PROVIDER_TYPE_LABELS,
@@ -15,8 +17,11 @@ import {
   formatNumber,
   formatStopSequences,
   getProviderTypeOptions,
+  imageEnginePresetPatch,
   parseOptionalNumber,
-  parseStopSequences
+  parseStopSequences,
+  resolveImageEnginePreset,
+  type AiImageEnginePreset
 } from './shared'
 
 interface ProviderConfigPanelProps {
@@ -195,6 +200,19 @@ export default function ProviderConfigPanel({
       )}
       <details className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
         <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">高级（兼容性）</summary>
+        <div className="mt-3 flex flex-col gap-1">
+          <label className="text-[11px] text-slate-500 dark:text-slate-400">图像引擎预设</label>
+          <UnifiedSelect
+            value={resolveImageEnginePreset(selectedProvider)}
+            onChange={(e) => onUpdateSelectedProvider(imageEnginePresetPatch(e.target.value as AiImageEnginePreset))}
+          >
+            {IMAGE_ENGINE_PRESET_OPTIONS.map((preset) => (
+              <option key={preset} value={preset}>
+                {IMAGE_ENGINE_PRESET_LABELS[preset]}
+              </option>
+            ))}
+          </UnifiedSelect>
+        </div>
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1">
             <label className="text-[11px] text-slate-500 dark:text-slate-400">图像尺寸格式</label>

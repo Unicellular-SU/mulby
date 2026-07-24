@@ -237,6 +237,24 @@ export async function generateImageWithProgress(input: ImagePipelineContext & {
           modelId,
           prompt
         })
+        if (streamed && 'task' in streamed) {
+          // 探测回收：任务制网关把任务直返给 SSE 探测，直接轮询消费它，不再重复 POST 创建新任务
+          if (transport) {
+            const polled = await pollAsyncImageTask({
+              taskId: streamed.task.taskId,
+              taskStatus: streamed.task.taskStatus,
+              transport,
+              abortSignal: input.abortSignal,
+              onChunk: input.onChunk,
+              n: input.n
+            })
+            markImageStrategySupportedHelper(input.imageStrategyCapabilities, cacheKey, 'sync-json', 'async-job')
+            markImageStrategySupportedHelper(input.imageStrategyCapabilities, cacheKey, 'async-job')
+            return { images: polled.images }
+          }
+          markImageStrategyUnsupportedHelper(input.imageStrategyCapabilities, cacheKey, 'stream-sse')
+          continue
+        }
         if (streamed && streamed.images.length > 0) {
           markImageStrategySupportedHelper(input.imageStrategyCapabilities, cacheKey, 'stream-sse')
           return { images: streamed.images }
@@ -746,7 +764,7 @@ async function streamOpenAIImageGeneration(input: ImagePipelineContext & {
   providerConfig?: AiProviderConfig
   abortSignal?: AbortSignal
   onChunk?: (chunk: AiImageGenerateProgressChunk) => void
-}): Promise<{ images: string[] } | null> {
+}): Promise<{ images: string[] } | { task: ImageCompatTaskDescriptor } | null> {
   if (!input.modelId || !input.prompt) return null
 
   const transport = resolveImageCompatTransportHelper({
@@ -880,7 +898,8 @@ async function streamOpenAIImageGeneration(input: ImagePipelineContext & {
         return null
       }
       // 任务制网关会把任务 JSON 直返给 SSE 探测（200 但非 SSE 流）：同步 schema 与 SSE
-      // 对该网关永不成立且每次探测都计费，标记后让后续调用跳过 stream-sse / sdk-direct
+      // 对该网关永不成立且每次探测都计费，标记后让后续调用跳过 stream-sse / sdk-direct；
+      // 同时把任务描述符交给调用方轮询消费，回收这颗已创建的计费任务
       const taskProbe = extractImageResponsePayload(payload)
       if (isImageCompatTaskResult(taskProbe)) {
         const cacheKey = getImageStrategyCacheKeyHelper({
@@ -889,7 +908,7 @@ async function streamOpenAIImageGeneration(input: ImagePipelineContext & {
           modelId: input.modelId
         })
         markTaskBasedGatewayStrategies(input.imageStrategyCapabilities, cacheKey)
-        return null
+        return { task: { taskId: taskProbe.taskId, taskStatus: taskProbe.taskStatus } }
       }
       const parsed = extractOpenAIImageStreamPayload(payload)
       finalRaw.push(...parsed.finals)

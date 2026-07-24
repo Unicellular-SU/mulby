@@ -52,6 +52,11 @@ import {
   generateImageWithDecodeFallback as generateImageWithDecodeFallbackHelper,
   generateImageWithProgress as generateImageWithProgressHelper
 } from './service/image-pipeline'
+import { createPersistedImageStrategyCapabilities } from './service/image-strategy-persistence'
+import {
+  readImageStrategyCapabilitiesFromStore,
+  writeImageStrategyCapabilitiesToStore
+} from './service/image-strategy-store'
 import {
   executeEditImageOrchestration,
   executeGenerateImagesOrchestration,
@@ -104,19 +109,13 @@ interface StreamCallbacks {
   onError?: (error: Error) => void
 }
 
-interface ImageStrategyCapabilityState {
-  streamSupported?: boolean
-  syncSupported?: boolean
-  asyncSupported?: boolean
-  directSupported?: boolean
-  preferredStrategy?: 'stream-sse' | 'sync-json' | 'async-job' | 'sdk-direct'
-  updatedAt: number
-}
-
 export class AiService {
   private controllers = new Map<string, AbortController>()
   private requestMcpCallIds = new Map<string, Set<string>>()
-  private imageStrategyCapabilities = new Map<string, ImageStrategyCapabilityState>()
+  private imageStrategyCapabilities = createPersistedImageStrategyCapabilities({
+    read: readImageStrategyCapabilitiesFromStore,
+    write: writeImageStrategyCapabilitiesToStore
+  })
   /** 会话级参考图上传 URL 缓存（uploads 传输）：attachmentId → 图床 URL，避免同批参考图重复上传 */
   private imageEditUploadUrlCache = new Map<string, string>()
   private toolExecutor?: (input: {
