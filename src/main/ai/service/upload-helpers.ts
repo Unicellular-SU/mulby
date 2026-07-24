@@ -1,4 +1,5 @@
 import type { AiProviderConfig } from '../../../shared/types/ai'
+import { createHash } from 'node:crypto'
 import { getRotatedApiKey, hasApiKey } from '../../../shared/ai/apiKeyPool'
 import { attachmentStore } from '../attachments'
 import { FileServiceManager } from '../fileServices/FileServiceManager'
@@ -28,26 +29,35 @@ export async function uploadAttachmentToProviderInternal(
     })
     return null
   }
-  const cached = attachmentStore.getRemote(input.attachmentId, {
+  const requestApiKey = getRotatedApiKey(
+    providerConfig.apiKey,
+    buildApiKeyScope({
+      providerId: String(providerConfig.id),
+      providerType: getProviderType(providerConfig),
+      baseURL: providerConfig.baseURL
+    })
+  )
+  if (!requestApiKey) return null
+  const remoteScope = {
     providerId: String(providerConfig.id),
+    profileId:
+      providerConfig.images?.profileId ||
+      `file-service:${getProviderType(providerConfig)}`,
+    profileVersion: providerConfig.images?.profileVersion || '1',
+    uploadEndpoint: providerConfig.baseURL.replace(/\/+$/, ''),
+    credentialGeneration: createHash('sha256')
+      .update(requestApiKey)
+      .digest('hex'),
     purpose: input.purpose
+  }
+  const cached = attachmentStore.getRemote(input.attachmentId, {
+    ...remoteScope
   })
   if (cached?.fileId) {
     return { fileId: cached.fileId, uri: cached.uri }
   }
 
   try {
-    const requestApiKey = getRotatedApiKey(
-      providerConfig.apiKey,
-      buildApiKeyScope({
-        providerId: String(providerConfig.id),
-        providerType: getProviderType(providerConfig),
-        baseURL: providerConfig.baseURL
-      })
-    )
-    if (!requestApiKey) {
-      return null
-    }
     const providerWithRequestKey: AiProviderConfig = {
       ...providerConfig,
       apiKey: requestApiKey
@@ -61,12 +71,20 @@ export async function uploadAttachmentToProviderInternal(
       purpose: input.purpose
     })
     if (result?.fileId) {
-      attachmentStore.setRemote(input.attachmentId, {
-        providerId: String(providerConfig.id),
-        fileId: result.fileId,
-        purpose: input.purpose,
-        uri: result.uri
-      })
+      try {
+        attachmentStore.setRemote(input.attachmentId, {
+          ...remoteScope,
+          fileId: result.fileId,
+          uri: result.uri,
+          expiresAt: Date.now() + 60 * 60 * 1000
+        })
+      } catch (error) {
+        log.warn('[AI] uploadAttachmentToProvider:cache_fail', {
+          providerId: providerConfig.id,
+          attachmentId: input.attachmentId,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      }
       return { fileId: result.fileId, uri: result.uri }
     }
   } catch (err) {

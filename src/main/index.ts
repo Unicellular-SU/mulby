@@ -1,6 +1,6 @@
 // 必须最先 import：在任何依赖 userData 的模块（如 ./db）加载前，完成验证模式的 userData 隔离
 import { IS_VERIFY_MCP, IS_VERIFY_MODE, VERIFY_PLUGIN_DIR } from './verify/verify-bootstrap'
-import { app, BrowserWindow, globalShortcut, crashReporter, dialog } from 'electron'
+import { app, BrowserWindow, globalShortcut, crashReporter, dialog, safeStorage } from 'electron'
 import { registerAllHandlers } from './ipc'
 import { setAiCapabilityPolicyResolver, setAiToolExecutor, setAiPluginToolResolver, setAiSkillActivationScopeManager } from './ai'
 import { aiMcpService, isMcpToolName } from './ai/mcp'
@@ -70,8 +70,20 @@ import {
   recordCrashBreadcrumb
 } from './services/crash-breadcrumbs'
 import log from 'electron-log'
+import db from './db'
+import {
+  AttachmentStore,
+  configureAttachmentStore
+} from './ai/attachments'
+import { ElectronImageSecretCodec } from './ai/images/secret-codec'
 
 patchConsoleWithTimestamp()
+configureAttachmentStore(
+  new AttachmentStore({
+    db,
+    secretCodec: new ElectronImageSecretCodec(safeStorage)
+  })
+)
 
 const APP_DISPLAY_NAME = 'Mulby'
 const isDev = !app.isPackaged
