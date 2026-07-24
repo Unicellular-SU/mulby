@@ -129,4 +129,55 @@ describe('image artifact storage', () => {
     )
     assert.deepEqual(await readdir(join(root, 'temp')), [])
   })
+
+  it('marks HTTP 404, MIME, size, and invalid content failures permanent', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mulby-artifact-permanent-'))
+    const db = new DatabaseSync(':memory:')
+    const tasks = new ImageTaskStore(db)
+    insertTask(tasks)
+    const attachments = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments')
+    })
+    const responses = [
+      new Response(null, { status: 404 }),
+      new Response('not an image', {
+        headers: { 'content-type': 'text/plain' }
+      }),
+      new Response(PNG_1X1, {
+        headers: {
+          'content-type': 'image/png',
+          'content-length': String(PNG_1X1.length)
+        }
+      }),
+      new Response('not an image', {
+        headers: { 'content-type': 'image/png' }
+      })
+    ]
+    const errors: Array<Record<string, unknown>> = []
+    for (const maxBytes of [undefined, undefined, 1, undefined]) {
+      try {
+        await downloadImageArtifact({
+          taskId: 'task-1',
+          ownerPluginId: 'plugin-a',
+          url: 'https://images.example/final.png',
+          attachmentStore: attachments,
+          taskStore: tasks,
+          tempDir: join(root, 'temp'),
+          maxBytes,
+          guard: async () => undefined,
+          fetchImpl: async () => responses.shift() as Response
+        })
+      } catch (error) {
+        errors.push(error as Record<string, unknown>)
+      }
+    }
+
+    assert.equal(errors.length, 4)
+    assert.equal(errors[0].statusCode, 404)
+    for (const error of errors.slice(1)) {
+      assert.equal(error.imageErrorCode, 'download_failed')
+      assert.equal(error.imageErrorRetryable, false)
+    }
+  })
 })

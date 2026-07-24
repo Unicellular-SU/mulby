@@ -19,7 +19,11 @@ import {
 export interface LegacyImageTaskApi {
   create(
     request: AiImageRequest,
-    owner: AttachmentOwnerContext
+    owner: AttachmentOwnerContext,
+    options?: {
+      legacySize?: string
+      legacyAspectRatio?: string
+    }
   ): Promise<AiImageTask>
   runSubmission(taskId: string): Promise<void>
   get(
@@ -55,6 +59,40 @@ interface LegacyImageFacadeOptions {
 type LegacyImageResult = {
   images: string[]
   tokens: AiTokenBreakdown
+}
+
+export const LEGACY_IMAGE_BASE64_MAX_BYTES_PER_IMAGE =
+  16 * 1024 * 1024
+export const LEGACY_IMAGE_BASE64_MAX_TOTAL_BYTES =
+  64 * 1024 * 1024
+
+function legacyResultTooLarge(task: AiImageTask): Error {
+  return Object.assign(
+    new Error(
+      'Legacy Base64 image result exceeds the compatibility size limit'
+    ),
+    {
+      code: 'legacy_result_too_large',
+      taskId: task.taskId,
+      retryable: false,
+      billed: task.billed
+    }
+  )
+}
+
+export function assertLegacyImageResultFitsBase64Limits(
+  task: AiImageTask
+): void {
+  let totalBytes = 0
+  for (const artifact of task.artifacts) {
+    totalBytes += artifact.size
+    if (
+      artifact.size > LEGACY_IMAGE_BASE64_MAX_BYTES_PER_IMAGE ||
+      totalBytes > LEGACY_IMAGE_BASE64_MAX_TOTAL_BYTES
+    ) {
+      throw legacyResultTooLarge(task)
+    }
+  }
 }
 
 const SETTLED_STATES = new Set<AiImageTask['state']>([
@@ -163,12 +201,22 @@ export class LegacyImageFacade {
     owner: AttachmentOwnerContext
   ): Promise<LegacyImageResult> {
     if (task.state !== 'completed') throw imageTaskError(task)
+    assertLegacyImageResultFitsBase64Limits(task)
     const images: string[] = []
+    let actualTotalBytes = 0
     for (const artifact of task.artifacts) {
       const content = await this.options.attachments.read(
         artifact.attachmentId,
         owner
       )
+      actualTotalBytes += content.byteLength
+      if (
+        content.byteLength >
+          LEGACY_IMAGE_BASE64_MAX_BYTES_PER_IMAGE ||
+        actualTotalBytes > LEGACY_IMAGE_BASE64_MAX_TOTAL_BYTES
+      ) {
+        throw legacyResultTooLarge(task)
+      }
       images.push(content.toString('base64'))
     }
     if (images.length === 0) {
@@ -193,6 +241,8 @@ export class LegacyImageFacade {
 
   private async execute(input: {
     request: AiImageRequest
+    legacySize?: string
+    legacyAspectRatio?: string
     requestId?: string
     owner?: AttachmentOwnerContext
     onChunk?: (chunk: AiImageGenerateProgressChunk) => void
@@ -207,7 +257,10 @@ export class LegacyImageFacade {
     const request = input.requestId
       ? { ...input.request, clientTag: input.requestId }
       : input.request
-    const created = await this.options.tasks.create(request, owner)
+    const created = await this.options.tasks.create(request, owner, {
+      legacySize: input.legacySize,
+      legacyAspectRatio: input.legacyAspectRatio
+    })
     if (input.requestId) {
       this.requestTasks.set(input.requestId, {
         taskId: created.taskId,
@@ -297,6 +350,8 @@ export class LegacyImageFacade {
   ): Promise<LegacyImageResult> {
     return await this.execute({
       request: normalizeLegacyGenerateInput(input),
+      legacySize: input.size,
+      legacyAspectRatio: input.aspectRatio,
       owner
     })
   }
@@ -309,6 +364,8 @@ export class LegacyImageFacade {
   ): Promise<LegacyImageResult> {
     return await this.execute({
       request: normalizeLegacyGenerateInput(input),
+      legacySize: input.size,
+      legacyAspectRatio: input.aspectRatio,
       requestId,
       owner,
       onChunk
@@ -321,6 +378,8 @@ export class LegacyImageFacade {
   ): Promise<LegacyImageResult> {
     return await this.execute({
       request: normalizeLegacyEditInput(input),
+      legacySize: input.size,
+      legacyAspectRatio: input.aspectRatio,
       requestId: input.requestId,
       owner
     })

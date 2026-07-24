@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createLegacyImageFacadeHarness } from './helpers/image-legacy-harness'
+import {
+  LEGACY_IMAGE_BASE64_MAX_BYTES_PER_IMAGE,
+  LEGACY_IMAGE_BASE64_MAX_TOTAL_BYTES,
+  assertLegacyImageResultFitsBase64Limits
+} from '../images/legacy-facade'
 
 describe('legacy image facade', () => {
   it('returns Base64 images and legacy tokens from completed artifacts', async () => {
@@ -82,5 +87,58 @@ describe('legacy image facade', () => {
     })
     await harness.facade.abort('edit-1')
     await assert.rejects(pending, /cancel/i)
+  })
+
+  it('rejects an oversized legacy result before reading attachment bytes', async () => {
+    const harness = createLegacyImageFacadeHarness()
+    harness.completeWithDeclaredSize(
+      Buffer.from('not-read'),
+      'image/png',
+      LEGACY_IMAGE_BASE64_MAX_BYTES_PER_IMAGE + 1
+    )
+
+    await assert.rejects(
+      () =>
+        harness.facade.generate({
+          prompt: 'page',
+          model: 'm'
+        }),
+      (error: unknown) =>
+        (error as { code?: string }).code ===
+        'legacy_result_too_large'
+    )
+    assert.equal(harness.attachmentReads, 0)
+  })
+
+  it('enforces the documented aggregate legacy Base64 limit', () => {
+    const now = new Date().toISOString()
+    assert.throws(
+      () =>
+        assertLegacyImageResultFitsBase64Limits({
+          taskId: 'large-batch',
+          request: {
+            operation: 'generate',
+            model: 'm',
+            inputCount: 0
+          },
+          state: 'completed',
+          revision: 1,
+          billed: 'yes',
+          artifacts: Array.from({ length: 5 }, (_, index) => ({
+            artifactId: `artifact-${index}`,
+            attachmentId: `attachment-${index}`,
+            mimeType: 'image/png',
+            size: LEGACY_IMAGE_BASE64_MAX_TOTAL_BYTES / 4,
+            sha256: `hash-${index}`,
+            createdAt: now
+          })),
+          createdAt: now,
+          updatedAt: now,
+          completedAt: now
+        }),
+      (error: unknown) =>
+        (error as { code?: string }).code ===
+        'legacy_result_too_large'
+    )
   })
 })

@@ -3,6 +3,86 @@ import { describe, it } from 'node:test'
 import { createImageTaskHarness } from './helpers/image-task-harness'
 
 describe('image task lifecycle', () => {
+  it('keeps an in-flight sync submission reconcilable after local cancellation', async () => {
+    const harness = createImageTaskHarness()
+    let resolveSubmit:
+      | ((value: {
+          kind: 'completed'
+          outputs: Array<{ base64: string; mimeType: string }>
+        }) => void)
+      | undefined
+    harness.onSubmit = () =>
+      new Promise((resolve) => {
+        resolveSubmit = resolve
+      })
+    const created = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    const submission = harness.service.runSubmission(created.taskId)
+    while (harness.store.get(created.taskId)?.state !== 'submitting') {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+
+    const cancelled = await harness.service.cancel(created.taskId, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(cancelled.state, 'submitting')
+    assert.equal(cancelled.billed, 'unknown')
+    assert.equal(cancelled.cancellation?.remoteMayContinue, true)
+    await assert.rejects(
+      () =>
+        harness.service.retry(
+          { taskId: created.taskId },
+          { ownerPluginId: 'plugin-a' }
+        ),
+      /active/
+    )
+
+    resolveSubmit?.({
+      kind: 'completed',
+      outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+    })
+    await submission
+    assert.equal(harness.store.get(created.taskId)?.state, 'completed')
+    assert.equal(harness.submitCalls, 1)
+  })
+
+  it('persists a late async handle after in-flight local cancellation', async () => {
+    const harness = createImageTaskHarness({ asyncSubmit: true })
+    let resolveSubmit:
+      | ((value: {
+          kind: 'async'
+          handle: typeof harness.asyncHandle
+        }) => void)
+      | undefined
+    harness.onSubmit = () =>
+      new Promise((resolve) => {
+        resolveSubmit = resolve
+      })
+    const created = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    const submission = harness.service.runSubmission(created.taskId)
+    while (harness.store.get(created.taskId)?.state !== 'submitting') {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+
+    await harness.service.cancel(created.taskId, {
+      ownerPluginId: 'plugin-a'
+    })
+    resolveSubmit?.({
+      kind: 'async',
+      handle: harness.asyncHandle
+    })
+    await submission
+
+    assert.equal(harness.store.get(created.taskId)?.state, 'submitted')
+    assert.ok(
+      harness.store.get(created.taskId)?.providerTaskIdEncrypted
+    )
+    assert.equal(harness.submitCalls, 1)
+  })
+
   it('retries poll GET without resubmitting generation', async () => {
     const harness = createImageTaskHarness({ asyncSubmit: true })
     harness.pollResults.push(
@@ -50,6 +130,42 @@ describe('image task lifecycle', () => {
         httpStatus: 400
       }
     )
+  })
+
+  it('terminates a permanent artifact failure instead of scheduling forever', async () => {
+    const harness = createImageTaskHarness()
+    harness.persistOutputErrors.push(
+      Object.assign(new Error('missing artifact'), { statusCode: 404 })
+    )
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    assert.equal(task.state, 'failed')
+    assert.equal(task.error?.retryable, false)
+    assert.equal(task.error?.httpStatus, 404)
+    await harness.worker.runUntilIdle()
+    assert.equal(harness.store.get(task.taskId)?.state, 'failed')
+  })
+
+  it('retries a transient artifact failure and completes without resubmitting', async () => {
+    const harness = createImageTaskHarness()
+    harness.persistOutputErrors.push(
+      Object.assign(new Error('artifact gateway unavailable'), {
+        statusCode: 503
+      })
+    )
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(task.state, 'downloading')
+
+    await harness.worker.runUntilIdle()
+
+    assert.equal(harness.store.get(task.taskId)?.state, 'completed')
+    assert.equal(harness.submitCalls, 1)
   })
 
   it('records local-only cancellation when the provider cannot cancel', async () => {
@@ -162,5 +278,21 @@ describe('image task lifecycle', () => {
     assert.equal(retried.createdNewTask, true)
     assert.notEqual(retried.task.taskId, task.taskId)
     assert.equal(harness.submitCalls, 2)
+  })
+
+  it('rejects replacement retries while a task is still queued', async () => {
+    const harness = createImageTaskHarness()
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    await assert.rejects(
+      () =>
+        harness.service.retry(
+          { taskId: task.taskId },
+          { ownerPluginId: 'plugin-a' }
+        ),
+      /active/
+    )
+    assert.equal(harness.submitCalls, 0)
   })
 })

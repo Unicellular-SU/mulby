@@ -87,6 +87,7 @@ export interface CreateImagePlatformOptions {
     size?: string
     aspectRatio?: string
     n?: number
+    maxRetries: number
   }) => Promise<unknown>
 }
 
@@ -604,6 +605,7 @@ export function createImagePlatform(
         size?: string
         aspectRatio?: string
         n?: number
+        maxRetries: number
       }) =>
         await (generateImage as unknown as (
           value: typeof input
@@ -615,7 +617,8 @@ export function createImagePlatform(
         prompt: plan.prompt,
         size: plan.size,
         aspectRatio: plan.aspectRatio,
-        n: plan.count
+        n: plan.count,
+        maxRetries: 0
       })
     } catch (error) {
       throw Object.assign(

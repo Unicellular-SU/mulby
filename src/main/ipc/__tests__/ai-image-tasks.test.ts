@@ -128,7 +128,7 @@ describe('AI image task IPC ownership', () => {
           get: () => null,
           list(input: Record<string, unknown>) {
             listedInputs.push(input)
-            return input.beforeTaskId ? [allTasks[1]] : [allTasks[0]]
+            return input.beforeTaskId ? [allTasks[1]] : allTasks
           },
           cancel: async () => ({}) as never,
           retry: async () => ({}) as never,
@@ -158,5 +158,81 @@ describe('AI image task IPC ownership', () => {
     )
     assert.equal(listedInputs[1].beforeCreatedAt, 1_000)
     assert.equal(listedInputs[1].beforeTaskId, 'task-b')
+  })
+
+  it('normalizes limits and only emits a cursor when an extra row exists', async () => {
+    const handlers = new Map<
+      string,
+      (
+        event: { sender: FakeSender },
+        input: unknown
+      ) => unknown | Promise<unknown>
+    >()
+    const requestedLimits: number[] = []
+    let returnedCount = 0
+    registerImageTaskHandlers({
+      ipc: {
+        handle(channel, handler) {
+          handlers.set(channel, handler)
+        }
+      },
+      resolveCaller: () => ({ source: 'plugin', pluginId: 'a' }),
+      getPlatform: () =>
+        ({
+          describe: async () => ({}),
+          validate: async () => ({ valid: true }),
+          worker: { wake: () => undefined },
+          tasks: {
+            submit: async () => ({}),
+            get: () => null,
+            list(input: { limit: number }) {
+              requestedLimits.push(input.limit)
+              const createdAt = new Date(1_000).toISOString()
+              return Array.from(
+                { length: returnedCount },
+                (_, index) => ({
+                  taskId: `task-${String(index).padStart(3, '0')}`,
+                  createdAt
+                })
+              )
+            },
+            cancel: async () => ({}),
+            retry: async () => ({}),
+            subscribe: () => ({
+              subscriptionId: 'sub',
+              snapshots: []
+            }),
+            unsubscribe: () => undefined
+          }
+        }) as never
+    })
+    const list = handlers.get('ai:images:tasks:list')
+    assert.ok(list)
+
+    returnedCount = 21
+    const defaultPage = (await list(
+      { sender: sender() },
+      {}
+    )) as { tasks: unknown[]; nextCursor?: string }
+    assert.equal(requestedLimits.at(-1), 21)
+    assert.equal(defaultPage.tasks.length, 20)
+    assert.ok(defaultPage.nextCursor)
+
+    returnedCount = 101
+    const clampedPage = (await list(
+      { sender: sender() },
+      { limit: 1_000 }
+    )) as { tasks: unknown[]; nextCursor?: string }
+    assert.equal(requestedLimits.at(-1), 101)
+    assert.equal(clampedPage.tasks.length, 100)
+    assert.ok(clampedPage.nextCursor)
+
+    returnedCount = 20
+    const exactEnd = (await list(
+      { sender: sender() },
+      {}
+    )) as { tasks: unknown[]; nextCursor?: string }
+    assert.equal(exactEnd.tasks.length, 20)
+    assert.equal(exactEnd.nextCursor, undefined)
   })
 })

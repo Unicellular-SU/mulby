@@ -23,6 +23,53 @@ const codec = {
 }
 
 describe('image platform bootstrap', () => {
+  it('disables SDK retries for Gemini image submission', async () => {
+    const provider = {
+      id: 'gemini',
+      type: 'gemini',
+      enabled: true,
+      apiKey: 'host-secret',
+      images: { profileId: 'gemini-images' }
+    }
+    const settings = {
+      providers: [provider],
+      models: []
+    } as AiSettings
+    let providerCalls = 0
+    let receivedMaxRetries: number | undefined
+    const platform = createImagePlatform({
+      db: new DatabaseSync(':memory:'),
+      attachmentStore: {} as never,
+      getSettings: () => settings,
+      resolveProviderRuntime: () => ({
+        providerType: 'gemini',
+        providerConfig: provider
+      }),
+      secretCodec: codec,
+      artifactRoot: () => '/tmp/mulby-image-sdk-retry-test',
+      generateImageImpl: async (input) => {
+        providerCalls += 1
+        receivedMaxRetries = input.maxRetries
+        throw new Error('ambiguous upstream timeout')
+      }
+    })
+
+    const task = await platform.tasks.submit(
+      {
+        operation: 'generate',
+        model: 'gemini:gemini-2.5-flash-image',
+        prompt: 'draw',
+        output: { aspectRatio: '3:2', count: 1 }
+      },
+      { ownerPluginId: 'plugin-a' }
+    )
+
+    assert.equal(providerCalls, 1)
+    assert.equal(receivedMaxRetries, 0)
+    assert.equal(task.state, 'unknown')
+    assert.equal(task.billed, 'unknown')
+  })
+
   it('resolves provider and model profiles without probing the provider', async () => {
     const settings = {
       providers: [
@@ -224,6 +271,80 @@ describe('image platform bootstrap', () => {
       inputTokens: 0,
       outputTokens: 0
     })
+  })
+
+  it('maps legacy manga sizes to Gemini ratios for generate and edit', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mulby-image-gemini-legacy-'))
+    const db = new DatabaseSync(':memory:')
+    const provider = {
+      id: 'gemini',
+      type: 'gemini',
+      enabled: true,
+      apiKey: 'host-secret',
+      images: { profileId: 'gemini-images' }
+    }
+    const settings = { providers: [provider], models: [] } as AiSettings
+    const attachmentStore = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      secretCodec: codec
+    })
+    const calls: Array<{
+      size?: string
+      aspectRatio?: string
+      prompt: unknown
+    }> = []
+    const platform = createImagePlatform({
+      db,
+      attachmentStore,
+      getSettings: () => settings,
+      resolveProviderRuntime: () => ({
+        providerType: 'gemini',
+        providerConfig: provider
+      }),
+      secretCodec: codec,
+      artifactRoot: () => join(root, 'artifacts'),
+      generateImageImpl: async (input) => {
+        calls.push(input)
+        return { images: [ONE_PIXEL_PNG] }
+      }
+    })
+    const facade = new LegacyImageFacade({
+      tasks: platform.tasks,
+      attachments: attachmentStore,
+      worker: platform.worker
+    })
+    const source = await attachmentStore.upload(
+      {
+        buffer: Buffer.from(ONE_PIXEL_PNG, 'base64').buffer,
+        mimeType: 'image/png'
+      },
+      { ownerPluginId: '__app__' }
+    )
+
+    await facade.generate({
+      model: 'gemini:gemini-2.5-flash-image',
+      prompt: 'manga panel',
+      size: '1536x1024'
+    })
+    await facade.edit({
+      model: 'gemini:gemini-2.5-flash-image',
+      prompt: 'ink the panel',
+      imageAttachmentId: source.attachmentId,
+      size: '1024x1024'
+    })
+
+    assert.deepEqual(
+      calls.map(({ size, aspectRatio }) => ({ size, aspectRatio })),
+      [
+        { size: undefined, aspectRatio: '3:2' },
+        { size: undefined, aspectRatio: '1:1' }
+      ]
+    )
+    assert.equal(
+      typeof (calls[1].prompt as { images?: unknown[] }).images?.[0],
+      'object'
+    )
   })
 
   it('restores a task from its pinned profile snapshot after the catalog version changes', async () => {

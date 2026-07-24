@@ -7,8 +7,9 @@ import type {
   AiImageValidationResult
 } from '../../shared/types/ai'
 import {
+  buildImageTaskPage,
   decodeImageTaskCursor,
-  encodeImageTaskCursor
+  normalizeImageTaskListLimit
 } from '../ai/images/task-store'
 import type { IpcCallerInfo } from '../services/ipc-caller-resolver'
 
@@ -143,25 +144,16 @@ export function registerImageTaskHandlers(input: {
     ) => {
       const owner = ownerFor(event)
       const cursor = decodeImageTaskCursor(request.cursor)
-      const tasks = input.getPlatform().tasks.list({
+      const effectiveLimit = normalizeImageTaskListLimit(request.limit)
+      const fetched = input.getPlatform().tasks.list({
         ownerPluginId: owner.ownerPluginId,
         states: request.states,
         clientTag: request.clientTag,
-        limit: request.limit,
+        limit: effectiveLimit + 1,
         beforeCreatedAt: cursor.beforeCreatedAt,
         beforeTaskId: cursor.beforeTaskId
       })
-      const last = tasks.at(-1)
-      return {
-        tasks,
-        nextCursor:
-          request.limit && tasks.length >= request.limit && last
-            ? encodeImageTaskCursor({
-                createdAt: Date.parse(last.createdAt),
-                taskId: last.taskId
-              })
-            : undefined
-      }
+      return buildImageTaskPage(fetched, effectiveLimit)
     }
   )
 

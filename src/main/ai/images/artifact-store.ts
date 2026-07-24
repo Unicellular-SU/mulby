@@ -21,6 +21,13 @@ const ALLOWED_MIME_TYPES = new Set([
 ])
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024
 
+function permanentDownloadError(message: string): Error {
+  return Object.assign(new Error(message), {
+    imageErrorCode: 'download_failed',
+    imageErrorRetryable: false
+  })
+}
+
 export type ImageArtifactWriteResult = AiImageArtifact
 
 export interface ImageArtifactDependencies {
@@ -77,14 +84,25 @@ async function inspectImage(
   input: string | Buffer,
   declaredMimeType?: string
 ): Promise<{ mimeType: string; width?: number; height?: number }> {
-  const metadata = await sharp(input).metadata()
+  let metadata: Awaited<ReturnType<ReturnType<typeof sharp>['metadata']>>
+  try {
+    metadata = await sharp(input).metadata()
+  } catch {
+    throw permanentDownloadError(
+      'Image artifact content is not a valid supported image'
+    )
+  }
   const mimeType = mimeTypeForFormat(metadata.format)
   if (!mimeType || !ALLOWED_MIME_TYPES.has(mimeType)) {
-    throw new Error('Image artifact must be PNG, JPEG, or WebP')
+    throw permanentDownloadError(
+      'Image artifact must be PNG, JPEG, or WebP'
+    )
   }
   const declared = normalizeMimeType(declaredMimeType)
   if (declared && (!ALLOWED_MIME_TYPES.has(declared) || declared !== mimeType)) {
-    throw new Error('Image artifact content does not match its MIME type')
+    throw permanentDownloadError(
+      'Image artifact content does not match its MIME type'
+    )
   }
   return {
     mimeType,
@@ -198,9 +216,14 @@ export async function downloadImageArtifact(
   throwIfAborted(input.signal)
   const response = await fetchWithRedirects(input)
   if (!response.ok) {
-    throw new Error(`Image artifact download returned HTTP ${response.status}`)
+    throw Object.assign(
+      new Error(`Image artifact download returned HTTP ${response.status}`),
+      { statusCode: response.status }
+    )
   }
-  if (!response.body) throw new Error('Image artifact response has no body')
+  if (!response.body) {
+    throw permanentDownloadError('Image artifact response has no body')
+  }
 
   const declaredMimeType = normalizeMimeType(
     response.headers.get('content-type')
@@ -209,12 +232,16 @@ export async function downloadImageArtifact(
     declaredMimeType &&
     !ALLOWED_MIME_TYPES.has(declaredMimeType)
   ) {
-    throw new Error('Image artifact response has an unsupported MIME type')
+    throw permanentDownloadError(
+      'Image artifact response has an unsupported MIME type'
+    )
   }
   const maxBytes = input.maxBytes || DEFAULT_MAX_BYTES
   const contentLength = Number(response.headers.get('content-length') || 0)
   if (contentLength > maxBytes) {
-    throw new Error('Image artifact exceeds the maximum allowed size')
+    throw permanentDownloadError(
+      'Image artifact exceeds the maximum allowed size'
+    )
   }
 
   const temporaryPath = join(
@@ -233,7 +260,9 @@ export async function downloadImageArtifact(
         const bytes = Buffer.from(chunk)
         size += bytes.length
         if (size > maxBytes) {
-          throw new Error('Image artifact exceeds the maximum allowed size')
+          throw permanentDownloadError(
+            'Image artifact exceeds the maximum allowed size'
+          )
         }
         hash.update(bytes)
         await file.write(bytes)
@@ -270,10 +299,14 @@ export async function persistInlineImageArtifact(
   const encoded = dataUri?.[2] || input.base64
   const content = Buffer.from(encoded.replace(/\s+/g, ''), 'base64')
   if (content.length === 0 && encoded.length > 0) {
-    throw new Error('Image artifact contains invalid Base64 data')
+    throw permanentDownloadError(
+      'Image artifact contains invalid Base64 data'
+    )
   }
   if (content.length > (input.maxBytes || DEFAULT_MAX_BYTES)) {
-    throw new Error('Image artifact exceeds the maximum allowed size')
+    throw permanentDownloadError(
+      'Image artifact exceeds the maximum allowed size'
+    )
   }
   const metadata = await inspectImage(content, declaredMimeType)
   const arrayBuffer = content.buffer.slice(

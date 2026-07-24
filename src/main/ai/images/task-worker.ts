@@ -103,23 +103,28 @@ export class ImageTaskWorker {
     if (this.running) return
     this.running = true
     try {
+      await this.options.service.retryPendingHandlePersistence()
       for (const record of this.processable(false)) {
         await this.process(record)
       }
     } finally {
       this.running = false
       if (this.started) {
-        const next = this.options.store
-          .listRecoverable()
-          .filter((record) => WORKER_STATES.has(record.state))
-          .reduce<number | undefined>((earliest, record) => {
-            const candidate = record.nextPollAt ?? this.now()
-            return earliest === undefined
-              ? candidate
-              : Math.min(earliest, candidate)
-          }, undefined)
-        if (next !== undefined) {
-          this.wake(Math.max(0, next - this.now()))
+        if (this.options.service.hasPendingHandlePersistence()) {
+          this.wake(250)
+        } else {
+          const next = this.options.store
+            .listRecoverable()
+            .filter((record) => WORKER_STATES.has(record.state))
+            .reduce<number | undefined>((earliest, record) => {
+              const candidate = record.nextPollAt ?? this.now()
+              return earliest === undefined
+                ? candidate
+                : Math.min(earliest, candidate)
+            }, undefined)
+          if (next !== undefined) {
+            this.wake(Math.max(0, next - this.now()))
+          }
         }
       }
     }
@@ -127,8 +132,15 @@ export class ImageTaskWorker {
 
   async runUntilIdle(maxIterations = 100): Promise<void> {
     for (let iteration = 0; iteration < maxIterations; iteration += 1) {
+      await this.options.service.retryPendingHandlePersistence()
       const records = this.processable(true)
-      if (records.length === 0) return
+      if (
+        records.length === 0 &&
+        !this.options.service.hasPendingHandlePersistence()
+      ) {
+        return
+      }
+      if (records.length === 0) continue
       const before = records.map(
         (record) =>
           `${record.taskId}:${record.state}:${record.revision}:${record.pollAttempt}`

@@ -251,13 +251,36 @@ export class ImageTaskService {
   async create(
     input: AiImageRequest,
     owner: AttachmentOwnerContext,
-    options: { retryOf?: string } = {}
+    options: {
+      retryOf?: string
+      legacySize?: string
+      legacyAspectRatio?: string
+    } = {}
   ): Promise<AiImageTask> {
     if (!this.deps.codec.isAvailable()) {
       throw new Error('Image secure storage unavailable')
     }
-    const request = normalizeImageRequest(input)
+    let request = normalizeImageRequest(input)
     const execution = await this.deps.resolveExecution(request)
+    if (
+      options.legacySize &&
+      !options.legacyAspectRatio &&
+      execution.profile.capabilities.output.sizeMode === 'ratio' &&
+      request.output?.exactSize
+    ) {
+      const { width, height } = request.output.exactSize
+      const gcd = (left: number, right: number): number =>
+        right === 0 ? left : gcd(right, left % right)
+      const divisor = gcd(width, height)
+      request = {
+        ...request,
+        output: {
+          ...request.output,
+          exactSize: undefined,
+          aspectRatio: `${width / divisor}:${height / divisor}`
+        }
+      }
+    }
     if (execution.profile.requiresConfirmation) {
       throw new Error('Image provider profile requires user confirmation')
     }
@@ -588,6 +611,24 @@ export class ImageTaskService {
     return false
   }
 
+  hasPendingHandlePersistence(): boolean {
+    return this.pendingHandles.size > 0
+  }
+
+  async retryPendingHandlePersistence(): Promise<void> {
+    for (const [taskId, pending] of [...this.pendingHandles]) {
+      try {
+        await this.persistAsyncHandle(
+          taskId,
+          pending.handle,
+          pending.execution
+        )
+      } catch {
+        // Keep the accepted handle in memory for the worker's next wake.
+      }
+    }
+  }
+
   private readHandle(record: ImageTaskRecord): ProviderTaskHandle | null {
     if (
       !record.providerTaskIdEncrypted ||
@@ -706,7 +747,7 @@ export class ImageTaskService {
       })
     } catch (error) {
       const classified = classifyImageError(error, { phase: 'download' })
-      if (pendingOutputsEncrypted) {
+      if (classified.retryable && pendingOutputsEncrypted) {
         this.deps.store.transition(record.taskId, ['downloading'], {
           state: 'downloading',
           billed: 'yes',
@@ -1145,6 +1186,23 @@ export class ImageTaskService {
     }
     const requestedAt = new Date(this.now()).toISOString()
     const handle = this.readHandle(record)
+    if (
+      (record.state === 'queued' ||
+        record.state === 'preparing' ||
+        record.state === 'submitting') &&
+      record.submitStartedAt
+    ) {
+      this.deps.store.transition(taskId, [record.state], {
+        state: record.state,
+        billed: 'unknown',
+        cancellationJson: JSON.stringify({
+          scope: 'local',
+          remoteMayContinue: true,
+          requestedAt
+        })
+      })
+      return this.get(taskId, owner) as AiImageTask
+    }
 
     if (
       record.state === 'queued' ||
@@ -1246,6 +1304,16 @@ export class ImageTaskService {
     if (!record) throw new Error(`Image task not found: ${input.taskId}`)
 
     if (
+      record.state === 'queued' ||
+      record.state === 'preparing' ||
+      record.state === 'submitting'
+    ) {
+      throw new Error(
+        'Cannot replace an active image task while submission is in progress'
+      )
+    }
+
+    if (
       record.state === 'downloading' &&
       (record.resultUrlEncrypted ||
         this.deps.store.listArtifacts(record.taskId).length > 0)
@@ -1315,17 +1383,7 @@ export class ImageTaskService {
   }
 
   async restore(): Promise<void> {
-    for (const [taskId, pending] of this.pendingHandles) {
-      try {
-        await this.persistAsyncHandle(
-          taskId,
-          pending.handle,
-          pending.execution
-        )
-      } catch {
-        // Retain in-memory handle and try again on the next restore/wake.
-      }
-    }
+    await this.retryPendingHandlePersistence()
     for (const record of this.deps.store.listRecoverable()) {
       try {
         if (!record.inputLinksMigrated) {

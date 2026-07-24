@@ -102,6 +102,38 @@ export interface ImageTaskCursor {
   beforeTaskId?: string
 }
 
+export const IMAGE_TASK_LIST_DEFAULT_LIMIT = 20
+export const IMAGE_TASK_LIST_MAX_LIMIT = 100
+
+export function normalizeImageTaskListLimit(limit?: number): number {
+  if (!Number.isFinite(limit)) return IMAGE_TASK_LIST_DEFAULT_LIMIT
+  return Math.max(
+    1,
+    Math.min(IMAGE_TASK_LIST_MAX_LIMIT, Math.floor(limit as number))
+  )
+}
+
+export function buildImageTaskPage<
+  T extends { taskId: string; createdAt: string }
+>(
+  fetched: T[],
+  effectiveLimit: number
+): { tasks: T[]; nextCursor?: string } {
+  const hasNextPage = fetched.length > effectiveLimit
+  const tasks = fetched.slice(0, effectiveLimit)
+  const last = tasks.at(-1)
+  return {
+    tasks,
+    nextCursor:
+      hasNextPage && last
+        ? encodeImageTaskCursor({
+            createdAt: Date.parse(last.createdAt),
+            taskId: last.taskId
+          })
+        : undefined
+  }
+}
+
 export function decodeImageTaskCursor(
   cursor?: string
 ): ImageTaskCursor {
@@ -730,7 +762,15 @@ export class ImageTaskStore {
       clauses.push('created_at < ?')
       params.push(input.beforeCreatedAt)
     }
-    params.push(Math.max(1, Math.min(100, input.limit || 20)))
+    params.push(
+      Math.max(
+        1,
+        Math.min(
+          IMAGE_TASK_LIST_MAX_LIMIT + 1,
+          input.limit || IMAGE_TASK_LIST_DEFAULT_LIMIT
+        )
+      )
+    )
     return this.db
       .prepare(
         `SELECT * FROM ai_image_tasks

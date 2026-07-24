@@ -902,9 +902,9 @@ const result = await ai.images.generate({
 });
 ```
 
-**兼容说明**：`generate`、`generateStream`、`edit` 和 `ai.abort(requestId)` 的签名与返回结构保持不变，但内部统一创建持久化图片任务。最终图片完成并写入受控附件目录后才转换为旧接口需要的 Base64；稳定错误额外携带 `code`、`taskId`、`retryable` 和 `billed`。
+**兼容说明**：`generate`、`generateStream`、`edit` 和 `ai.abort(requestId)` 的签名与返回结构保持不变，但内部统一创建持久化图片任务。最终图片完成并写入受控附件目录后才转换为旧接口需要的 Base64；稳定错误额外携带 `code`、`taskId`、`retryable` 和 `billed`。旧接口转换前会先检查制品元数据，单图上限为 16 MiB、一次结果合计上限为 64 MiB；超限不会读取附件内容，并以稳定错误码 `legacy_result_too_large` 拒绝。大图或大批量结果应改用 `images.tasks` 返回的附件引用，避免 Base64 的额外内存开销。
 
-**尺寸控制**：插件仍可传 `size`（如 `'1024x1536'`）和 `aspectRatio`（如 `'2:3'`）。显式 `aspectRatio` 优先；否则宿主从 `size` 归约比例。最终使用精确像素、宽高比、分辨率还是省略尺寸，由已选图片 Profile 的能力决定。
+**尺寸控制**：插件仍可传 `size`（如 `'1024x1536'`）和 `aspectRatio`（如 `'2:3'`）。显式 `aspectRatio` 优先；否则精确尺寸 Profile 保留 `size`，宽高比 Profile 将 `size` 约分为比例（例如 `1536x1024` → `3:2`、`1024x1024` → `1:1`）。最终使用精确像素、宽高比、分辨率还是省略尺寸，由已选图片 Profile 的能力决定。
 
 **图片协议**：AI 设置中的 Provider 使用显式 Profile（OpenAI Images、Azure OpenAI Images、Gemini Images、OpenAI 兼容同步、异步任务制、Multipart 或自定义声明式协议），模型可覆盖 Profile/能力。解析优先级为模型覆盖 → Provider 覆盖 → 已验签目录/内置 Profile → 旧配置迁移。旧 `imageSizeFormat`、`imageEditTransport`、`imageUploadsURL` 仍会惰性迁移并双写。
 
@@ -1091,6 +1091,8 @@ console.log(task.taskId, task.state);
 
 `list({ states?, clientTag?, limit?, cursor? })` 分页恢复当前插件拥有的任务列表。
 
+`limit` 默认 `20`、最大 `100`。宿主内部读取 `limit + 1` 行，仅在额外一行证明还有下一页时返回 `nextCursor`；返回的 `tasks` 始终不超过归一化后的 `limit`。
+
 ### images.tasks.cancel(input)
 [Renderer] [Backend]
 
@@ -1114,7 +1116,7 @@ console.log(task.taskId, task.state);
 ### images.tasks.onEvent(listener)
 [Renderer] [Backend]
 
-Renderer 用 `onEvent(listener)` 接收已订阅任务的实时事件，返回本地监听清理函数。该方法在插件后端 API 上保留相同形状，但 utilityProcess 的函数回调不能穿过 postMessage 边界，后端应使用 `get/list` 轮询。
+Renderer 和插件后端都可用 `onEvent(listener)` 接收已订阅任务的实时事件，并获得本地监听清理函数。UtilityProcess 后端通过 worker 内的 callback ID 注册表和宿主 `deliverImageTaskEvent` 消息桥接回调；函数本身不会序列化穿过 `postMessage`。事件按既有任务 `revision` 语义交付。调用返回的清理函数只移除对应后端回调；后端退出时宿主清理该后端创建的监听和订阅，不影响 Renderer 或其他 owner 的监听。
 
 Renderer 的恢复用法：
 
@@ -1140,7 +1142,7 @@ await ai.images.tasks.unsubscribe({
 off();
 ```
 
-> 插件后端运行在隔离 utilityProcess 时，函数回调不能穿过 postMessage 边界，因此用 `submit/get/list` 轮询恢复；`onEvent` 主要用于 Renderer。任务本身仍是持久化的。
+> 插件后端运行在隔离 UtilityProcess 时，`onEvent` 由 callback bridge 支持。进程断开期间的恢复仍应使用持久化的 `get/list` 快照与 `sinceRevision` 重新订阅，不能把进程内回调当作持久状态。
 
 ### 状态、事件、错误与恢复语义
 
@@ -1160,6 +1162,7 @@ off();
 - 已保存厂商任务 ID 的异步任务继续轮询同一个远端任务；
 - 已提交但是否到达厂商不明确的任务进入 `unknown`，绝不自动重发；
 - 下载失败只重试下载，不重新生成；
+- 提交已开始但尚无远端终态证明时，本地取消会标记 `billed=unknown`，并保留可协调的提交状态，使迟到的同步结果或异步句柄仍可落库；
 - 取消和完成竞态按远端最终状态收敛。
 
 `retry()` 不会修改原任务。需要安全重试时会创建带 `retryOf` 的新任务；若原请求可能已经计费，调用方必须传 `confirmBillableRisk: true`。错误结构包含稳定的 `code`、阶段 `phase`、`retryable`、`billed: 'yes' | 'no' | 'unknown'`、可选厂商错误码和 HTTP 状态。

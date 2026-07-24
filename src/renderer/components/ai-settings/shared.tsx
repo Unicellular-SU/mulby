@@ -44,6 +44,36 @@ export const IMAGE_PROFILE_OPTIONS = [
 export type AiImageProfileOption =
   (typeof IMAGE_PROFILE_OPTIONS)[number]
 
+export function modelImageProfileOptions(
+  provider: Partial<AiProviderConfig> | undefined,
+  currentProfileId?: string
+): string[] {
+  const options: string[] = IMAGE_PROFILE_OPTIONS.filter(
+    (profileId) => profileId !== 'custom'
+  )
+  for (const profileId of [
+    provider?.images?.profileId,
+    currentProfileId
+  ]) {
+    if (
+      profileId &&
+      profileId !== 'custom' &&
+      !options.includes(profileId)
+    ) {
+      options.push(profileId)
+    }
+  }
+  return options
+}
+
+export function imageProfileOptionLabel(profileId: string): string {
+  return (
+    IMAGE_PROFILE_LABELS[
+      profileId as keyof typeof IMAGE_PROFILE_LABELS
+    ] || profileId
+  )
+}
+
 export const IMAGE_PROFILE_LABELS: Record<
   AiImageProfileOption,
   string

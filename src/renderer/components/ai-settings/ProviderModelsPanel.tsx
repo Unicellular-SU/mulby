@@ -10,9 +10,9 @@ import type { ProviderValidationResult } from '../../../shared/ai/providerValida
 import UnifiedSelect from '../UnifiedSelect'
 import {
   ENDPOINT_TYPE_OPTIONS,
-  IMAGE_PROFILE_LABELS,
-  IMAGE_PROFILE_OPTIONS,
   formatEndpointTypes,
+  imageProfileOptionLabel,
+  modelImageProfileOptions,
   parseEndpointTypes
 } from './shared'
 import ProviderModelsHeader from './ProviderModelsHeader'
@@ -206,9 +206,12 @@ export default function ProviderModelsPanel({
                     }}
                   >
                     <option value="">继承 Provider 图片协议</option>
-                    {IMAGE_PROFILE_OPTIONS.map((profileId) => (
+                    {modelImageProfileOptions(
+                      selectedProvider,
+                      model.images?.profileId
+                    ).map((profileId) => (
                       <option key={profileId} value={profileId}>
-                        {IMAGE_PROFILE_LABELS[profileId]}
+                        {imageProfileOptionLabel(profileId)}
                       </option>
                     ))}
                   </UnifiedSelect>

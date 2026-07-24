@@ -133,6 +133,7 @@ export interface ImageTaskHarness {
   cancelCalls: number
   pollResults: Array<ImageTaskLifecycleResult | Error>
   cancelResults: Array<ImageTaskLifecycleResult | Error>
+  persistOutputErrors: Error[]
   onSubmit: () => AdapterSubmitResult | Promise<AdapterSubmitResult>
   onUpload: () => ImageInputUploadResult | Promise<ImageInputUploadResult>
   asyncHandle: ProviderTaskHandle
@@ -199,6 +200,7 @@ function buildHarness(
     cancelCalls: 0,
     pollResults: [] as Array<ImageTaskLifecycleResult | Error>,
     cancelResults: [] as Array<ImageTaskLifecycleResult | Error>,
+    persistOutputErrors: [] as Error[],
     asyncHandle: {
       providerTaskId: 'provider-task-1',
       statusUrl: 'https://gateway.example/tasks/provider-task-1',
@@ -304,6 +306,8 @@ function buildHarness(
         | ImageInputUploadResult
         | Promise<ImageInputUploadResult>)(),
     persistOutput: async ({ taskId: persistedTaskId, ownerPluginId }) => {
+      const persistError = controls.persistOutputErrors.shift()
+      if (persistError) throw persistError
       shared.persistAttemptCounter.value += 1
       const persistAttempt = shared.persistAttemptCounter.value
       if (
@@ -367,6 +371,7 @@ function buildHarness(
     },
     pollResults: controls.pollResults,
     cancelResults: controls.cancelResults,
+    persistOutputErrors: controls.persistOutputErrors,
     get onSubmit() {
       return controls.onSubmit as () =>
         | AdapterSubmitResult

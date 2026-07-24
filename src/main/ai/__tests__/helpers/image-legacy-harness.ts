@@ -45,9 +45,10 @@ export function createLegacyImageFacadeHarness() {
   >()
   const queuedEvents = new Map<string, AiImageTaskEvent[]>()
   let nextCompletion:
-    | { content: Buffer; mimeType: string }
+    | { content: Buffer; mimeType: string; declaredSize?: number }
     | undefined
   let counter = 0
+  let attachmentReads = 0
 
   const publish = (taskId: string, event: AiImageTaskEvent) => {
     let delivered = false
@@ -66,11 +67,12 @@ export function createLegacyImageFacadeHarness() {
   const complete = (
     taskId: string,
     content: Buffer,
-    mimeType: string
+    mimeType: string,
+    declaredSize = content.length
   ) => {
     const current = tasks.get(taskId)
     if (!current) {
-      nextCompletion = { content, mimeType }
+      nextCompletion = { content, mimeType, declaredSize }
       return
     }
     const attachmentId = `attachment-${taskId}`
@@ -82,7 +84,7 @@ export function createLegacyImageFacadeHarness() {
         artifactId: `artifact-${taskId}`,
         attachmentId,
         mimeType,
-        size: content.length,
+        size: declaredSize,
         sha256: 'hash',
         createdAt: new Date().toISOString()
       }
@@ -120,7 +122,12 @@ export function createLegacyImageFacadeHarness() {
       if (nextCompletion) {
         const value = nextCompletion
         nextCompletion = undefined
-        complete(taskId, value.content, value.mimeType)
+        complete(
+          taskId,
+          value.content,
+          value.mimeType,
+          value.declaredSize
+        )
       }
     },
     get(taskId) {
@@ -177,6 +184,7 @@ export function createLegacyImageFacadeHarness() {
     tasks: taskApi,
     attachments: {
       async read(attachmentId) {
+        attachmentReads += 1
         const content = contents.get(attachmentId)
         if (!content) throw new Error(`Attachment not found: ${attachmentId}`)
         return content
@@ -198,6 +206,16 @@ export function createLegacyImageFacadeHarness() {
       } else {
         nextCompletion = { content, mimeType }
       }
+    },
+    completeWithDeclaredSize(
+      content: Buffer,
+      mimeType: string,
+      declaredSize: number
+    ) {
+      nextCompletion = { content, mimeType, declaredSize }
+    },
+    get attachmentReads() {
+      return attachmentReads
     },
     preview(requestId: string, image: string) {
       const current = tasks.get(requestId)

@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { getImageProfileSummary } from '../components/ai-settings/shared'
+import {
+  getImageProfileSummary,
+  modelImageProfileOptions
+} from '../components/ai-settings/shared'
 
 const rendererRoot = join(process.cwd(), 'src/renderer/components/ai-settings')
 
@@ -81,5 +84,21 @@ describe('AI image settings UI contract', () => {
     const modals = source('AiSettingsModals.tsx')
     assert.match(models, /图片协议覆盖/)
     assert.match(modals, /图片协议覆盖/)
+  })
+
+  it('uses actual catalog profile IDs for model-level custom overrides', () => {
+    const options = modelImageProfileOptions(
+      {
+        id: 'gateway',
+        enabled: true,
+        images: { profileId: 'catalog-manga-profile' }
+      },
+      'catalog-model-profile'
+    )
+    assert.equal(options.includes('custom'), false)
+    assert.equal(options.includes('catalog-manga-profile'), true)
+    assert.equal(options.includes('catalog-model-profile'), true)
+    assert.match(source('ProviderModelsPanel.tsx'), /modelImageProfileOptions/)
+    assert.match(source('AiSettingsModals.tsx'), /modelImageProfileOptions/)
   })
 })

@@ -66,6 +66,38 @@ describe('image task submission safety', () => {
     assert.equal(raw.includes('signed-secret'), false)
   })
 
+  it('retries accepted async-handle persistence without restart or resubmission', async () => {
+    const harness = createImageTaskHarness({ asyncSubmit: true })
+    const originalTransition = harness.store.transition.bind(harness.store)
+    let failuresRemaining = 3
+    harness.store.transition = ((taskId, fromStates, patch) => {
+      if (
+        patch.state === 'submitted' &&
+        fromStates.includes('submitting') &&
+        failuresRemaining > 0
+      ) {
+        failuresRemaining -= 1
+        throw new Error('simulated database busy')
+      }
+      return originalTransition(taskId, fromStates, patch)
+    }) as typeof harness.store.transition
+    harness.pollResults.push({
+      state: 'completed',
+      outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+    })
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(task.state, 'submitting')
+
+    await harness.worker.runUntilIdle()
+
+    assert.equal(harness.store.get(task.taskId)?.state, 'completed')
+    assert.equal(failuresRemaining, 0)
+    assert.equal(harness.submitCalls, 1)
+  })
+
   it('blocks an ambiguous non-idempotent input upload before generation submit', async () => {
     const harness = createImageTaskHarness({ uploadTransport: true })
     harness.onUpload = () => {

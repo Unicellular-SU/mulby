@@ -35,6 +35,8 @@ describe('image task worker resilience', () => {
     const timers: Array<() => void> = []
     const service = {
       restore: async () => undefined,
+      retryPendingHandlePersistence: async () => undefined,
+      hasPendingHandlePersistence: () => false,
       processPendingTask: async (taskId: string) => {
         processed.push(taskId)
         if (taskId === 'broken') throw new Error('secure storage unavailable')

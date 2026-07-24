@@ -37,8 +37,9 @@ import type {
 } from '../../shared/types/ai'
 import type { CommandExecutionProfile } from '../../shared/types/settings'
 import {
+  buildImageTaskPage,
   decodeImageTaskCursor,
-  encodeImageTaskCursor
+  normalizeImageTaskListLimit
 } from '../ai/images/task-store'
 import { commandRunnerService } from '../services/command-runner'
 import {
@@ -803,27 +804,18 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
             } = {}
           ) => {
             const cursor = decodeImageTaskCursor(input.cursor)
-            const tasks = getImagePlatform().tasks.list({
+            const effectiveLimit = normalizeImageTaskListLimit(
+              input.limit
+            )
+            const fetched = getImagePlatform().tasks.list({
               ownerPluginId: pluginName,
               states: input.states,
               clientTag: input.clientTag,
-              limit: input.limit,
+              limit: effectiveLimit + 1,
               beforeCreatedAt: cursor.beforeCreatedAt,
               beforeTaskId: cursor.beforeTaskId
             })
-            const last = tasks.at(-1)
-            return {
-              tasks,
-              nextCursor:
-                input.limit &&
-                tasks.length >= input.limit &&
-                last
-                  ? encodeImageTaskCursor({
-                      createdAt: Date.parse(last.createdAt),
-                      taskId: last.taskId
-                    })
-                  : undefined
-            }
+            return buildImageTaskPage(fetched, effectiveLimit)
           },
           cancel: async (input: { taskId: string }) => {
             const platform = getImagePlatform()

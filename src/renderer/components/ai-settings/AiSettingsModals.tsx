@@ -17,8 +17,6 @@ import {
   DEFAULT_TEMPERATURE,
   DEFAULT_TOP_P,
   ENDPOINT_TYPE_OPTIONS,
-  IMAGE_PROFILE_LABELS,
-  IMAGE_PROFILE_OPTIONS,
   MODEL_CAPABILITIES,
   PROVIDER_TYPE_LABELS,
   PROVIDER_TYPE_OPTIONS,
@@ -27,10 +25,12 @@ import {
   formatNumber,
   formatStopSequences,
   getModelCapabilityState,
+  imageProfileOptionLabel,
   parseEndpointTypes,
   parseOptionalNumber,
   parseStopSequences,
   isCapabilityAuto,
+  modelImageProfileOptions,
   type ApiKeyTestStatus,
   type ProviderModelOption
 } from './shared'
@@ -514,9 +514,12 @@ export function AddModelModal({
               }))}
             >
               <option value="">继承 Provider 图片协议</option>
-              {IMAGE_PROFILE_OPTIONS.map((profileId) => (
+              {modelImageProfileOptions(
+                aiDraft?.providers?.[newModelProviderIndex],
+                newModel.images?.profileId
+              ).map((profileId) => (
                 <option key={profileId} value={profileId}>
-                  {IMAGE_PROFILE_LABELS[profileId]}
+                  {imageProfileOptionLabel(profileId)}
                 </option>
               ))}
             </UnifiedSelect>
