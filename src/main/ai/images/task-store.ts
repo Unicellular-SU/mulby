@@ -381,8 +381,12 @@ export class ImageTaskStore {
     limit?: number
     beforeCreatedAt?: number
   }): ImageTaskRecord[] {
-    const clauses = ['owner_plugin_id = ?']
-    const params: unknown[] = [input.ownerPluginId]
+    const clauses: string[] = []
+    const params: unknown[] = []
+    if (input.ownerPluginId !== '__app__') {
+      clauses.push('owner_plugin_id = ?')
+      params.push(input.ownerPluginId)
+    }
     if (input.states?.length) {
       clauses.push(`state IN (${input.states.map(() => '?').join(', ')})`)
       params.push(...input.states)
@@ -399,7 +403,7 @@ export class ImageTaskStore {
     return this.db
       .prepare(
         `SELECT * FROM ai_image_tasks
-         WHERE ${clauses.join(' AND ')}
+         WHERE ${clauses.length > 0 ? clauses.join(' AND ') : '1 = 1'}
          ORDER BY created_at DESC, task_id DESC
          LIMIT ?`
       )

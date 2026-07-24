@@ -16,6 +16,7 @@ import type {
 } from '../attachments'
 import type {
   AdapterImageOutput,
+  AdapterPollResult,
   AdapterSubmitContext,
   AdapterSubmitPlan,
   AdapterSubmitResult,
@@ -54,6 +55,20 @@ export interface ImageInputUploadResult {
   expiresAt: number
 }
 
+export type ImageTaskLifecycleResult =
+  | AdapterPollResult
+  | {
+      state: 'completed'
+      outputs: AdapterImageOutput[]
+    }
+  | {
+      state: 'submitted' | 'running' | 'cancelling'
+      progress?: number
+      retryAfterMs?: number
+    }
+  | { state: 'cancelled' }
+  | { state: 'failed'; error?: AiImageTaskError }
+
 export interface ImageTaskServiceDependencies {
   store: ImageTaskStore
   codec: ImageSecretCodec
@@ -76,6 +91,16 @@ export interface ImageTaskServiceDependencies {
       execution: ResolvedImageExecution
     }
   ) => AdapterSubmitResult | Promise<AdapterSubmitResult>
+  pollTask?: (input: {
+    taskId: string
+    handle: ProviderTaskHandle
+    execution: ResolvedImageExecution
+  }) => ImageTaskLifecycleResult | Promise<ImageTaskLifecycleResult>
+  cancelTask?: (input: {
+    taskId: string
+    handle: ProviderTaskHandle
+    execution: ResolvedImageExecution
+  }) => ImageTaskLifecycleResult | Promise<ImageTaskLifecycleResult>
   prepareInputs?: (input: {
     taskId: string
     request: AiImageRequest
@@ -189,7 +214,8 @@ export class ImageTaskService {
 
   async create(
     input: AiImageRequest,
-    owner: AttachmentOwnerContext
+    owner: AttachmentOwnerContext,
+    options: { retryOf?: string } = {}
   ): Promise<AiImageTask> {
     if (!this.deps.codec.isAvailable()) {
       throw new Error('Image secure storage unavailable')
@@ -225,7 +251,8 @@ export class ImageTaskService {
       adapterId: execution.adapter.id,
       adapterVersion: execution.adapter.version,
       requestEncrypted: this.deps.codec.encrypt(JSON.stringify(normalized)),
-      requestSummaryJson: JSON.stringify(requestSummary(normalized))
+      requestSummaryJson: JSON.stringify(requestSummary(normalized)),
+      retryOf: options.retryOf
     })
     const task = this.get(taskId, owner)
     if (!task) throw new Error(`Image task not found after creation: ${taskId}`)
@@ -444,6 +471,283 @@ export class ImageTaskService {
     return false
   }
 
+  private readHandle(record: ImageTaskRecord): ProviderTaskHandle | null {
+    if (
+      !record.providerTaskIdEncrypted ||
+      !record.statusUrlEncrypted
+    ) {
+      return null
+    }
+    return {
+      providerTaskId: this.deps.codec.decrypt(
+        record.providerTaskIdEncrypted
+      ),
+      statusUrl: this.deps.codec.decrypt(record.statusUrlEncrypted),
+      resultUrl: record.resultUrlEncrypted
+        ? this.deps.codec.decrypt(record.resultUrlEncrypted)
+        : undefined,
+      cancelUrl: record.cancelUrlEncrypted
+        ? this.deps.codec.decrypt(record.cancelUrlEncrypted)
+        : undefined
+    }
+  }
+
+  private normalizeLifecycleResult(
+    result: ImageTaskLifecycleResult
+  ): AdapterPollResult & { retryAfterMs?: number } {
+    if ('kind' in result) return result
+    if (result.state === 'completed') {
+      return { kind: 'completed', outputs: result.outputs }
+    }
+    if (result.state === 'cancelled') return { kind: 'cancelled' }
+    if (result.state === 'failed') {
+      return {
+        kind: 'failed',
+        error:
+          result.error ||
+          ({
+            code: 'provider_rejected',
+            phase: 'poll',
+            message: 'Image provider task failed',
+            retryable: false,
+            billed: 'unknown'
+          } satisfies AiImageTaskError)
+      }
+    }
+    return {
+      kind: 'pending',
+      state: result.state,
+      progress: result.progress,
+      retryAfterMs: result.retryAfterMs
+    }
+  }
+
+  private pollDelay(attempt: number, retryAfterMs?: number): number {
+    if (retryAfterMs !== undefined) {
+      return Math.max(250, Math.min(60_000, retryAfterMs))
+    }
+    return Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5))
+  }
+
+  private expectedArtifactCount(record: ImageTaskRecord): number {
+    const summary = parseJson<AiImageRequestSummary>(
+      record.requestSummaryJson
+    )
+    return Math.max(1, summary?.output?.count || 1)
+  }
+
+  private async completeOutputs(input: {
+    record: ImageTaskRecord
+    execution: ResolvedImageExecution
+    outputs: AdapterImageOutput[]
+    fromStates: AiImageTaskState[]
+  }): Promise<void> {
+    const { record, execution, outputs } = input
+    const existingArtifacts = this.deps.store.listArtifacts(record.taskId)
+    if (
+      existingArtifacts.length >= this.expectedArtifactCount(record) &&
+      outputs.length === 0
+    ) {
+      this.deps.store.transition(record.taskId, input.fromStates, {
+        state: 'completed',
+        progress: 1,
+        billed: 'yes',
+        completedAt: this.now(),
+        errorJson: null
+      })
+      return
+    }
+    const recoverableUrl =
+      outputs.length === 1 && outputs[0]?.url
+        ? outputs[0].url
+        : undefined
+    if (
+      !this.deps.store.transition(record.taskId, input.fromStates, {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: recoverableUrl
+          ? this.deps.codec.encrypt(recoverableUrl)
+          : record.resultUrlEncrypted || null,
+        nextPollAt: null,
+        errorJson: null,
+        completedAt: null
+      })
+    ) {
+      return
+    }
+    try {
+      for (const output of outputs) {
+        await this.persistOutput({
+          taskId: record.taskId,
+          ownerPluginId: record.ownerPluginId,
+          output,
+          execution
+        })
+      }
+      this.deps.store.transition(record.taskId, ['downloading'], {
+        state: 'completed',
+        progress: 1,
+        billed: 'yes',
+        resultUrlEncrypted: null,
+        completedAt: this.now(),
+        errorJson: null
+      })
+    } catch (error) {
+      const classified = classifyImageError(error, { phase: 'download' })
+      if (recoverableUrl || record.resultUrlEncrypted) {
+        this.deps.store.transition(record.taskId, ['downloading'], {
+          state: 'downloading',
+          billed: 'yes',
+          nextPollAt: this.now() + this.pollDelay(record.pollAttempt),
+          pollAttempt: record.pollAttempt + 1,
+          errorJson: JSON.stringify({ ...classified, billed: 'yes' })
+        })
+      } else {
+        this.deps.store.transition(record.taskId, ['downloading'], {
+          state: 'failed',
+          billed: 'yes',
+          errorJson: JSON.stringify({ ...classified, billed: 'yes' }),
+          completedAt: this.now()
+        })
+      }
+    }
+  }
+
+  async processPendingTask(taskId: string): Promise<void> {
+    const record = this.deps.store.get(taskId)
+    if (!record) return
+    if (record.state === 'downloading') {
+      const existing = this.deps.store.listArtifacts(taskId)
+      if (existing.length >= this.expectedArtifactCount(record)) {
+        this.deps.store.transition(taskId, ['downloading'], {
+          state: 'completed',
+          progress: 1,
+          billed: 'yes',
+          resultUrlEncrypted: null,
+          completedAt: this.now(),
+          errorJson: null
+        })
+        return
+      }
+      if (!record.resultUrlEncrypted) {
+        const error: AiImageTaskError = {
+          code: 'download_failed',
+          phase: 'download',
+          message: 'Generated image download cannot be resumed',
+          retryable: false,
+          billed: 'yes'
+        }
+        this.deps.store.transition(taskId, ['downloading'], {
+          state: 'failed',
+          billed: 'yes',
+          errorJson: JSON.stringify(error),
+          completedAt: this.now()
+        })
+        return
+      }
+      const { execution } = await this.loadExecution(record)
+      await this.completeOutputs({
+        record,
+        execution,
+        outputs: [
+          { url: this.deps.codec.decrypt(record.resultUrlEncrypted) }
+        ],
+        fromStates: ['downloading']
+      })
+      return
+    }
+    if (
+      record.state !== 'submitted' &&
+      record.state !== 'running' &&
+      record.state !== 'cancelling'
+    ) {
+      return
+    }
+    const handle = this.readHandle(record)
+    if (!handle) {
+      this.deps.store.transition(taskId, [record.state], {
+        state: 'unknown',
+        billed: 'unknown',
+        errorJson: JSON.stringify({
+          code: 'provider_task_not_found',
+          phase: 'poll',
+          message: 'Persisted image provider task handle is unavailable',
+          retryable: false,
+          billed: 'unknown'
+        } satisfies AiImageTaskError)
+      })
+      return
+    }
+    const { execution } = await this.loadExecution(record)
+    if (!this.deps.pollTask) {
+      this.deps.store.transition(taskId, [record.state], {
+        state: 'blocked',
+        billed: record.billed,
+        errorJson: JSON.stringify({
+          code: 'poll_failed',
+          phase: 'poll',
+          message: 'Image task poller is not configured',
+          retryable: true,
+          billed: record.billed
+        } satisfies AiImageTaskError)
+      })
+      return
+    }
+
+    let outcome: AdapterPollResult & { retryAfterMs?: number }
+    try {
+      outcome = this.normalizeLifecycleResult(
+        await this.deps.pollTask({ taskId, handle, execution })
+      )
+    } catch {
+      const attempt = record.pollAttempt + 1
+      this.deps.store.transition(taskId, [record.state], {
+        state: record.state,
+        nextPollAt: this.now() + this.pollDelay(attempt),
+        pollAttempt: attempt
+      })
+      return
+    }
+    if (outcome.kind === 'completed') {
+      await this.completeOutputs({
+        record,
+        execution,
+        outputs: outcome.outputs,
+        fromStates: [record.state]
+      })
+      return
+    }
+    if (outcome.kind === 'cancelled') {
+      this.deps.store.transition(taskId, [record.state], {
+        state: 'cancelled',
+        billed: record.billed,
+        completedAt: this.now(),
+        errorJson: null
+      })
+      return
+    }
+    if (outcome.kind === 'failed') {
+      this.deps.store.transition(taskId, [record.state], {
+        state: 'failed',
+        billed: outcome.error.billed,
+        errorJson: JSON.stringify(outcome.error),
+        completedAt: this.now()
+      })
+      return
+    }
+    const nextState =
+      record.state === 'cancelling' ? 'cancelling' : outcome.state
+    this.deps.store.transition(taskId, [record.state], {
+      state: nextState,
+      progress: outcome.progress,
+      nextPollAt:
+        this.now() +
+        this.pollDelay(record.pollAttempt, outcome.retryAfterMs),
+      pollAttempt: record.pollAttempt + 1,
+      errorJson: null
+    })
+  }
+
   private async executeSubmission(taskId: string): Promise<void> {
     const record = this.deps.store.get(taskId)
     if (!record || record.state !== 'queued' || record.submitStartedAt) return
@@ -542,38 +846,12 @@ export class ImageTaskService {
       return
     }
 
-    if (
-      !this.deps.store.transition(taskId, ['submitting'], {
-        state: 'downloading',
-        billed: 'yes'
-      })
-    ) {
-      return
-    }
-    try {
-      for (const output of result.outputs) {
-        await this.persistOutput({
-          taskId,
-          ownerPluginId: record.ownerPluginId,
-          output,
-          execution
-        })
-      }
-      this.deps.store.transition(taskId, ['downloading'], {
-        state: 'completed',
-        progress: 1,
-        billed: 'yes',
-        completedAt: this.now()
-      })
-    } catch (error) {
-      const classified = classifyImageError(error, { phase: 'download' })
-      this.deps.store.transition(taskId, ['downloading'], {
-        state: 'failed',
-        billed: 'yes',
-        errorJson: JSON.stringify({ ...classified, billed: 'yes' }),
-        completedAt: this.now()
-      })
-    }
+    await this.completeOutputs({
+      record,
+      execution,
+      outputs: result.outputs,
+      fromStates: ['submitting']
+    })
   }
 
   async runSubmission(taskId: string): Promise<void> {
@@ -663,6 +941,189 @@ export class ImageTaskService {
 
   async waitForSettled(taskId: string): Promise<AiImageTask> {
     return await this.waitFor(taskId, SETTLED_STATES)
+  }
+
+  async cancel(
+    taskId: string,
+    owner: AttachmentOwnerContext
+  ): Promise<AiImageTask> {
+    const record =
+      owner.ownerPluginId === '__app__'
+        ? this.deps.store.get(taskId)
+        : this.deps.store.getForOwner(taskId, owner.ownerPluginId)
+    if (!record) throw new Error(`Image task not found: ${taskId}`)
+    if (TERMINAL_STATES.has(record.state)) {
+      return this.toPublicTask(record)
+    }
+    const requestedAt = new Date(this.now()).toISOString()
+    const handle = this.readHandle(record)
+
+    if (
+      record.state === 'queued' ||
+      record.state === 'preparing' ||
+      record.state === 'downloading'
+    ) {
+      this.deps.store.transition(taskId, [record.state], {
+        state: 'cancelled',
+        billed: record.billed,
+        cancellationJson: JSON.stringify({
+          scope: 'local',
+          remoteMayContinue: false,
+          requestedAt
+        }),
+        completedAt: this.now()
+      })
+      return this.get(taskId, owner) as AiImageTask
+    }
+
+    const { execution } = await this.loadExecution(record)
+    const canCancelRemotely = Boolean(
+      handle?.cancelUrl &&
+        execution.profile.capabilities.lifecycle.cancellable &&
+        this.deps.cancelTask
+    )
+    if (!canCancelRemotely || !handle || !this.deps.cancelTask) {
+      this.deps.store.transition(taskId, [record.state], {
+        state: 'cancelled',
+        billed: record.billed,
+        cancellationJson: JSON.stringify({
+          scope: 'local',
+          remoteMayContinue: true,
+          requestedAt
+        }),
+        completedAt: this.now()
+      })
+      return this.get(taskId, owner) as AiImageTask
+    }
+
+    if (
+      !this.deps.store.transition(taskId, [record.state], {
+        state: 'cancelling',
+        cancellationJson: JSON.stringify({
+          scope: 'provider',
+          remoteMayContinue: false,
+          requestedAt
+        }),
+        nextPollAt: this.now()
+      })
+    ) {
+      return this.get(taskId, owner) as AiImageTask
+    }
+    let outcome: AdapterPollResult & { retryAfterMs?: number }
+    try {
+      outcome = this.normalizeLifecycleResult(
+        await this.deps.cancelTask({ taskId, handle, execution })
+      )
+    } catch {
+      return this.get(taskId, owner) as AiImageTask
+    }
+    const cancellingRecord = this.deps.store.get(taskId)
+    if (!cancellingRecord) throw new Error(`Image task not found: ${taskId}`)
+    if (outcome.kind === 'completed') {
+      await this.completeOutputs({
+        record: cancellingRecord,
+        execution,
+        outputs: outcome.outputs,
+        fromStates: ['cancelling']
+      })
+    } else if (outcome.kind === 'cancelled') {
+      this.deps.store.transition(taskId, ['cancelling'], {
+        state: 'cancelled',
+        billed: cancellingRecord.billed,
+        completedAt: this.now(),
+        errorJson: null
+      })
+    } else if (outcome.kind === 'failed') {
+      this.deps.store.transition(taskId, ['cancelling'], {
+        state: 'running',
+        billed: cancellingRecord.billed,
+        nextPollAt: this.now(),
+        errorJson: null
+      })
+    }
+    return this.get(taskId, owner) as AiImageTask
+  }
+
+  async retry(
+    input: { taskId: string; confirmBillableRisk?: boolean },
+    owner: AttachmentOwnerContext
+  ): Promise<{ task: AiImageTask; createdNewTask: boolean }> {
+    const record =
+      owner.ownerPluginId === '__app__'
+        ? this.deps.store.get(input.taskId)
+        : this.deps.store.getForOwner(
+            input.taskId,
+            owner.ownerPluginId
+          )
+    if (!record) throw new Error(`Image task not found: ${input.taskId}`)
+
+    if (
+      record.state === 'downloading' &&
+      (record.resultUrlEncrypted ||
+        this.deps.store.listArtifacts(record.taskId).length > 0)
+    ) {
+      this.deps.store.transition(record.taskId, ['downloading'], {
+        state: 'downloading',
+        nextPollAt: this.now(),
+        errorJson: null,
+        completedAt: null
+      })
+      return {
+        task: this.get(record.taskId, owner) as AiImageTask,
+        createdNewTask: false
+      }
+    }
+
+    const cancellation = parseJson<AiImageTask['cancellation']>(
+      record.cancellationJson
+    )
+    const mayResumeKnownHandle =
+      record.state === 'failed' ||
+      record.state === 'unknown' ||
+      record.state === 'blocked' ||
+      (record.state === 'cancelled' &&
+        cancellation?.scope === 'local' &&
+        cancellation.remoteMayContinue)
+    if (
+      mayResumeKnownHandle &&
+      record.providerTaskIdEncrypted &&
+      record.statusUrlEncrypted
+    ) {
+      const resumed = this.deps.store.transition(
+        record.taskId,
+        [record.state],
+        {
+          state: 'submitted',
+          nextPollAt: this.now(),
+          errorJson: null,
+          completedAt: null
+        }
+      )
+      if (!resumed) {
+        throw new Error('Image task state changed while retrying')
+      }
+      return {
+        task: this.get(record.taskId, owner) as AiImageTask,
+        createdNewTask: false
+      }
+    }
+
+    if (record.billed !== 'no' && !input.confirmBillableRisk) {
+      throw new Error(
+        'confirmBillableRisk=true is required to replace this image task'
+      )
+    }
+    const request = JSON.parse(
+      this.deps.codec.decrypt(record.requestEncrypted)
+    ) as AiImageRequest
+    const created = await this.create(request, owner, {
+      retryOf: record.taskId
+    })
+    await this.runSubmission(created.taskId)
+    return {
+      task: this.get(created.taskId, owner) as AiImageTask,
+      createdNewTask: true
+    }
   }
 
   async restore(): Promise<void> {

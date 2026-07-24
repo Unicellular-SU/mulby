@@ -20,9 +20,11 @@ import type { ImageSecretCodec } from '../../images/secret-codec'
 import {
   ImageTaskService,
   type ImageInputUploadResult,
+  type ImageTaskLifecycleResult,
   type ResolvedImageExecution
 } from '../../images/task-service'
 import { ImageTaskStore } from '../../images/task-store'
+import { ImageTaskWorker } from '../../images/task-worker'
 
 class XorTestCodec implements ImageSecretCodec {
   isAvailable(): boolean {
@@ -68,9 +70,11 @@ class HarnessAttachmentStore implements AttachmentStoreLike {
     attachmentId: string,
     input: CompatibleRemoteScope
   ): RemoteAttachmentRef | null {
-    return this.remote.get(
-      `${attachmentId}:${input.credentialGeneration || 'legacy'}`
-    ) || null
+    return (
+      this.remote.get(
+        `${attachmentId}:${input.credentialGeneration || 'legacy'}`
+      ) || null
+    )
   }
 
   setRemote(
@@ -89,49 +93,90 @@ class HarnessAttachmentStore implements AttachmentStoreLike {
   }
 }
 
+interface HarnessOptions {
+  asyncSubmit?: boolean
+  uploadTransport?: boolean
+  autoRun?: boolean
+  cancellable?: boolean
+}
+
+interface HarnessShared {
+  db: DatabaseSync
+  codec: XorTestCodec
+  attachmentStore: HarnessAttachmentStore
+  taskCounter: { value: number }
+  artifactCounter: { value: number }
+}
+
 export interface ImageTaskHarness {
   db: DatabaseSync
   store: ImageTaskStore
   service: ImageTaskService
+  worker: ImageTaskWorker
   taskId: string
   request: AiImageRequest
   editRequest: AiImageRequest
   submitCalls: number
+  pollCalls: number
+  cancelCalls: number
+  pollResults: Array<ImageTaskLifecycleResult | Error>
+  cancelResults: Array<ImageTaskLifecycleResult | Error>
   onSubmit: () => AdapterSubmitResult | Promise<AdapterSubmitResult>
   onUpload: () => ImageInputUploadResult | Promise<ImageInputUploadResult>
   asyncHandle: ProviderTaskHandle
+  restart(): ImageTaskHarness
   dumpDatabaseText(): string
 }
 
-export function createImageTaskHarness(
-  options: {
-    asyncSubmit?: boolean
-    uploadTransport?: boolean
-  } = {}
+function buildHarness(
+  options: HarnessOptions,
+  existing?: HarnessShared
 ): ImageTaskHarness {
-  const db = new DatabaseSync(':memory:')
+  const shared: HarnessShared =
+    existing || {
+      db: new DatabaseSync(':memory:'),
+      codec: new XorTestCodec(),
+      attachmentStore: new HarnessAttachmentStore(),
+      taskCounter: { value: 0 },
+      artifactCounter: { value: 0 }
+    }
+  const { db, codec, attachmentStore } = shared
   const store = new ImageTaskStore(db)
-  const codec = new XorTestCodec()
-  const attachmentStore = new HarnessAttachmentStore()
-  const taskId = 'task-1'
+  const taskId = `task-${shared.taskCounter.value + 1}`
   const request: AiImageRequest = {
     operation: 'generate',
     model: 'openai:gpt-image-1',
     prompt: 'draw a page',
-    output: { exactSize: { width: 1024, height: 1024 }, count: 1 }
+    output: {
+      exactSize: { width: 1024, height: 1024 },
+      count: 1
+    }
   }
   const editRequest: AiImageRequest = {
     operation: 'edit',
     model: 'openai:gpt-image-1',
     prompt: 'keep the character',
     inputs: [{ attachmentId: 'source-1', role: 'source' }],
-    output: { exactSize: { width: 1024, height: 1024 }, count: 1 }
+    output: {
+      exactSize: { width: 1024, height: 1024 },
+      count: 1
+    }
   }
   const controls = {
     submitCalls: 0,
+    pollCalls: 0,
+    cancelCalls: 0,
+    pollResults: [] as Array<ImageTaskLifecycleResult | Error>,
+    cancelResults: [] as Array<ImageTaskLifecycleResult | Error>,
     asyncHandle: {
       providerTaskId: 'provider-task-1',
-      statusUrl: 'https://gateway.example/tasks/provider-task-1'
+      statusUrl: 'https://gateway.example/tasks/provider-task-1',
+      ...(options.cancellable
+        ? {
+            cancelUrl:
+              'https://gateway.example/tasks/provider-task-1/cancel'
+          }
+        : {})
     } as ProviderTaskHandle,
     onSubmit: undefined as
       | (() => AdapterSubmitResult | Promise<AdapterSubmitResult>)
@@ -162,6 +207,11 @@ export function createImageTaskHarness(
         : 'openai-images'
   )
   if (options.uploadTransport) profile.request.editTransport = 'uploads'
+  if (options.cancellable) {
+    profile.capabilities.lifecycle.cancellable = true
+    profile.endpoints.cancel =
+      'https://gateway.example/tasks/{taskId}/cancel'
+  }
   const execution: ResolvedImageExecution = {
     provider: {
       id: 'openai',
@@ -188,7 +238,10 @@ export function createImageTaskHarness(
     store,
     codec,
     attachmentStore,
-    randomId: () => taskId,
+    randomId: () => {
+      shared.taskCounter.value += 1
+      return `task-${shared.taskCounter.value}`
+    },
     resolveExecution: () => execution,
     executeSubmit: async () => {
       controls.submitCalls += 1
@@ -196,32 +249,81 @@ export function createImageTaskHarness(
         | AdapterSubmitResult
         | Promise<AdapterSubmitResult>)()
     },
+    pollTask: async () => {
+      controls.pollCalls += 1
+      const result = controls.pollResults.shift()
+      if (!result) {
+        return { state: 'running', retryAfterMs: 1_000 }
+      }
+      if (result instanceof Error) throw result
+      return result
+    },
+    cancelTask: async () => {
+      controls.cancelCalls += 1
+      const result = controls.cancelResults.shift()
+      if (!result) return { state: 'cancelling', retryAfterMs: 1_000 }
+      if (result instanceof Error) throw result
+      return result
+    },
     uploadInput: async () =>
       await (controls.onUpload as () =>
         | ImageInputUploadResult
         | Promise<ImageInputUploadResult>)(),
-    persistOutput: async ({ taskId: persistedTaskId }) =>
-      ({
-        artifactId: 'artifact-1',
-        attachmentId: 'attachment-1',
+    persistOutput: async ({ taskId: persistedTaskId, ownerPluginId }) => {
+      shared.artifactCounter.value += 1
+      const suffix = shared.artifactCounter.value
+      const attachmentId = `attachment-${suffix}`
+      const artifact: AiImageArtifact = {
+        artifactId: `artifact-${suffix}`,
+        attachmentId,
         mimeType: 'image/png',
         size: 3,
-        sha256: 'hash',
-        createdAt: new Date().toISOString(),
-        taskId: persistedTaskId
-      }) as AiImageArtifact
+        sha256: `hash-${suffix}`,
+        createdAt: new Date().toISOString()
+      }
+      db.prepare(
+        `INSERT INTO ai_attachments (
+          attachment_id, owner_plugin_id, relative_path, mime_type, size,
+          sha256, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        attachmentId,
+        ownerPluginId,
+        attachmentId,
+        artifact.mimeType,
+        artifact.size,
+        artifact.sha256,
+        Date.now()
+      )
+      store.addArtifact({
+        ...artifact,
+        taskId: persistedTaskId,
+        relativePath: attachmentId
+      })
+      return artifact
+    }
   })
+  const worker = new ImageTaskWorker({ store, service })
 
   const harness: ImageTaskHarness = {
     db,
     store,
     service,
+    worker,
     taskId,
     request,
     editRequest,
     get submitCalls() {
       return controls.submitCalls
     },
+    get pollCalls() {
+      return controls.pollCalls
+    },
+    get cancelCalls() {
+      return controls.cancelCalls
+    },
+    pollResults: controls.pollResults,
+    cancelResults: controls.cancelResults,
     get onSubmit() {
       return controls.onSubmit as () =>
         | AdapterSubmitResult
@@ -243,6 +345,9 @@ export function createImageTaskHarness(
     },
     set asyncHandle(value) {
       controls.asyncHandle = value
+    },
+    restart() {
+      return buildHarness(options, shared)
     },
     dumpDatabaseText() {
       const rows = db
@@ -266,4 +371,10 @@ export function createImageTaskHarness(
     }
   }
   return harness
+}
+
+export function createImageTaskHarness(
+  options: HarnessOptions = {}
+): ImageTaskHarness {
+  return buildHarness(options)
 }
