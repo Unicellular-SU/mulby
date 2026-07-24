@@ -78,6 +78,37 @@ describe('ImageTaskStore', () => {
     assert.equal(store.get('t3')?.state, 'unknown')
   })
 
+  it('increments revision and persists an artifact-ready event atomically', () => {
+    const db = new DatabaseSync(':memory:')
+    const store = new ImageTaskStore(db, { now: () => 300 })
+    store.insert({
+      taskId: 't4',
+      ownerPluginId: 'plugin-a',
+      operation: 'generate',
+      model: 'm',
+      providerId: 'p',
+      profileId: 'openai-images',
+      profileVersion: '1',
+      adapterId: 'openai-images',
+      adapterVersion: '1',
+      profileSnapshotEncrypted: Buffer.from('profile'),
+      requestEncrypted: Buffer.from('request'),
+      requestSummaryJson: '{}'
+    })
+    store.addArtifact({
+      artifactId: 'artifact-1',
+      taskId: 't4',
+      attachmentId: 'attachment-1',
+      relativePath: 'attachment-1',
+      mimeType: 'image/png',
+      size: 3,
+      sha256: 'hash',
+      createdAt: new Date(300).toISOString()
+    })
+    assert.equal(store.get('t4')?.revision, 1)
+    assert.equal(store.listEvents('t4')[0]?.type, 'artifact_ready')
+  })
+
   it('fails closed when Electron secure storage is unavailable', () => {
     const codec = new ElectronImageSecretCodec({
       isEncryptionAvailable: () => false,

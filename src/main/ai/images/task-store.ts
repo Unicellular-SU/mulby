@@ -296,6 +296,11 @@ function eventTypeFor(patch: ImageTaskTransitionPatch): AiImageTaskEvent['type']
 
 export class ImageTaskStore {
   private readonly now: () => number
+  private eventListener?: (
+    ownerPluginId: string,
+    event: AiImageTaskEvent,
+    clientTag?: string
+  ) => void
 
   constructor(
     private readonly db: ImageSqliteLike,
@@ -304,6 +309,16 @@ export class ImageTaskStore {
     this.now = options.now || Date.now
     this.db.exec('PRAGMA foreign_keys = ON')
     this.db.exec(IMAGE_TASK_SCHEMA_SQL)
+  }
+
+  setEventListener(
+    listener?: (
+      ownerPluginId: string,
+      event: AiImageTaskEvent,
+      clientTag?: string
+    ) => void
+  ): void {
+    this.eventListener = listener
   }
 
   private atomic<T>(operation: () => T): T {
@@ -432,7 +447,14 @@ export class ImageTaskStore {
     patch: ImageTaskTransitionPatch
   ): boolean {
     if (fromStates.length === 0) return false
-    return this.atomic(() => {
+    let published:
+      | {
+          ownerPluginId: string
+          clientTag?: string
+          event: AiImageTaskEvent
+        }
+      | undefined
+    const changed = this.atomic(() => {
       const assignments = ['state = ?', 'revision = revision + 1', 'updated_at = ?']
       const params: unknown[] = [patch.state, this.now()]
       for (const [key, column] of Object.entries(TRANSITION_COLUMNS) as Array<
@@ -456,6 +478,21 @@ export class ImageTaskStore {
 
       const current = this.get(taskId)
       if (!current) throw new Error(`Image task disappeared: ${taskId}`)
+      const eventId = randomUUID()
+      const type = eventTypeFor(patch)
+      const createdAt = this.now()
+      const payload = {
+        state: patch.state,
+        ...(patch.progress !== undefined
+          ? { progress: patch.progress }
+          : {}),
+        ...(patch.errorJson
+          ? { error: JSON.parse(patch.errorJson) as AiImageTaskError }
+          : {}),
+        ...(patch.usageJson
+          ? { usage: JSON.parse(patch.usageJson) as AiImageUsage }
+          : {})
+      }
       this.db
         .prepare(
           `INSERT INTO ai_image_task_events (
@@ -463,26 +500,42 @@ export class ImageTaskStore {
           ) VALUES (?, ?, ?, ?, ?, ?)`
         )
         .run(
-          randomUUID(),
+          eventId,
           taskId,
           current.revision,
-          eventTypeFor(patch),
-          JSON.stringify({
-            state: patch.state,
-            ...(patch.progress !== undefined
-              ? { progress: patch.progress }
-              : {}),
-            ...(patch.errorJson
-              ? { error: JSON.parse(patch.errorJson) as AiImageTaskError }
-              : {}),
-            ...(patch.usageJson
-              ? { usage: JSON.parse(patch.usageJson) as AiImageUsage }
-              : {})
-          }),
-          this.now()
+          type,
+          JSON.stringify(payload),
+          createdAt
         )
+      published = {
+        ownerPluginId: current.ownerPluginId,
+        clientTag: current.clientTag,
+        event: {
+          eventId,
+          taskId,
+          revision: current.revision,
+          type,
+          state: current.state,
+          progress:
+            patch.progress === null
+              ? undefined
+              : patch.progress ?? current.progress,
+          error: patch.errorJson
+            ? (JSON.parse(patch.errorJson) as AiImageTaskError)
+            : undefined,
+          timestamp: createdAt
+        }
+      }
       return true
     })
+    if (changed && published && this.eventListener) {
+      this.eventListener(
+        published.ownerPluginId,
+        published.event,
+        published.clientTag
+      )
+    }
+    return changed
   }
 
   listEvents(taskId: string, sinceRevision = -1): ImageTaskEventRecord[] {
@@ -507,25 +560,92 @@ export class ImageTaskStore {
   }
 
   addArtifact(record: ImageArtifactRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO ai_image_artifacts (
-          artifact_id, task_id, attachment_id, relative_path, mime_type,
-          size, width, height, sha256, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    let published:
+      | {
+          ownerPluginId: string
+          clientTag?: string
+          event: AiImageTaskEvent
+        }
+      | undefined
+    this.atomic(() => {
+      this.db
+        .prepare(
+          `INSERT INTO ai_image_artifacts (
+            artifact_id, task_id, attachment_id, relative_path, mime_type,
+            size, width, height, sha256, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          record.artifactId,
+          record.taskId,
+          record.attachmentId,
+          record.relativePath,
+          record.mimeType,
+          record.size,
+          record.width ?? null,
+          record.height ?? null,
+          record.sha256,
+          Date.parse(record.createdAt)
+        )
+      const updatedAt = this.now()
+      const updated = this.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET revision = revision + 1, updated_at = ?
+           WHERE task_id = ?`
+        )
+        .run(updatedAt, record.taskId)
+      if (Number(updated.changes || 0) !== 1) {
+        throw new Error(`Image task not found: ${record.taskId}`)
+      }
+      const task = this.get(record.taskId)
+      if (!task) throw new Error(`Image task not found: ${record.taskId}`)
+      const eventId = randomUUID()
+      const artifact: AiImageArtifact = {
+        artifactId: record.artifactId,
+        attachmentId: record.attachmentId,
+        mimeType: record.mimeType,
+        size: record.size,
+        width: record.width,
+        height: record.height,
+        sha256: record.sha256,
+        createdAt: record.createdAt
+      }
+      this.db
+        .prepare(
+          `INSERT INTO ai_image_task_events (
+            event_id, task_id, revision, type, payload_json, created_at
+          ) VALUES (?, ?, ?, 'artifact_ready', ?, ?)`
+        )
+        .run(
+          eventId,
+          record.taskId,
+          task.revision,
+          JSON.stringify({ state: task.state, artifact }),
+          updatedAt
+        )
+      published = {
+        ownerPluginId: task.ownerPluginId,
+        clientTag: task.clientTag,
+        event: {
+          eventId,
+          taskId: record.taskId,
+          revision: task.revision,
+          type: 'artifact_ready',
+          state: task.state,
+          progress: task.progress,
+          artifact,
+          timestamp: updatedAt
+        }
+      }
+    })
+    if (published && this.eventListener) {
+      this.eventListener(
+        published.ownerPluginId,
+        published.event,
+        published.clientTag
       )
-      .run(
-        record.artifactId,
-        record.taskId,
-        record.attachmentId,
-        record.relativePath,
-        record.mimeType,
-        record.size,
-        record.width ?? null,
-        record.height ?? null,
-        record.sha256,
-        Date.parse(record.createdAt)
-      )
+    }
   }
 
   listArtifacts(taskId: string): ImageArtifactRecord[] {

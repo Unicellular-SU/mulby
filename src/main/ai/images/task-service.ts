@@ -6,6 +6,7 @@ import type {
   AiImageRequestSummary,
   AiImageTask,
   AiImageTaskError,
+  AiImageTaskEvent,
   AiImageTaskState,
   AiProviderConfig
 } from '../../../shared/types/ai'
@@ -33,6 +34,7 @@ import {
   classifyImageError,
   isAmbiguousDispatchError
 } from './errors'
+import type { ImageEventHub } from './event-hub'
 import type { ResolvedImageProfile } from './provider-profile'
 import { normalizeImageRequest } from './request-normalizer'
 import type { ImageSecretCodec } from './secret-codec'
@@ -124,6 +126,7 @@ export interface ImageTaskServiceDependencies {
   artifactTempDir?: string
   randomId?: () => string
   now?: () => number
+  eventHub?: ImageEventHub
 }
 
 const TERMINAL_STATES = new Set<AiImageTaskState>([
@@ -188,6 +191,11 @@ export class ImageTaskService {
   constructor(private readonly deps: ImageTaskServiceDependencies) {
     this.randomId = deps.randomId || randomUUID
     this.now = deps.now || Date.now
+    if (deps.eventHub) {
+      deps.store.setEventListener((owner, event, clientTag) => {
+        deps.eventHub?.emit(owner, event, clientTag)
+      })
+    }
   }
 
   describeExecution(
@@ -883,6 +891,49 @@ export class ImageTaskService {
     beforeCreatedAt?: number
   }): AiImageTask[] {
     return this.deps.store.list(input).map((record) => this.toPublicTask(record))
+  }
+
+  subscribe(
+    input: {
+      taskId?: string
+      clientTag?: string
+      sinceRevision?: number
+    },
+    owner: AttachmentOwnerContext,
+    send: (event: AiImageTaskEvent) => void
+  ): { subscriptionId: string; snapshots: AiImageTask[] } {
+    if (!this.deps.eventHub) {
+      throw new Error('Image task event hub is not configured')
+    }
+    const subscriptionId = randomUUID()
+    this.deps.eventHub.subscribe({
+      id: subscriptionId,
+      owner: owner.ownerPluginId,
+      taskId: input.taskId,
+      clientTag: input.clientTag,
+      sinceRevision: input.sinceRevision,
+      send
+    })
+    const snapshots = input.taskId
+      ? [this.get(input.taskId, owner)].filter(
+          (task): task is AiImageTask => Boolean(task)
+        )
+      : this.list({
+          ownerPluginId: owner.ownerPluginId,
+          clientTag: input.clientTag,
+          limit: 100
+        })
+    return { subscriptionId, snapshots }
+  }
+
+  unsubscribe(
+    subscriptionId: string,
+    owner: AttachmentOwnerContext
+  ): void {
+    this.deps.eventHub?.unsubscribe(
+      subscriptionId,
+      owner.ownerPluginId
+    )
   }
 
   private toPublicTask(record: ImageTaskRecord): AiImageTask {
