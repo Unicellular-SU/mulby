@@ -1,0 +1,572 @@
+import { randomUUID } from 'node:crypto'
+import type {
+  AiImageArtifact,
+  AiImageOperation,
+  AiImageTaskError,
+  AiImageTaskEvent,
+  AiImageTaskState,
+  AiImageUsage
+} from '../../../shared/types/ai'
+
+export interface ImageSqliteRunResult {
+  changes?: number | bigint
+  lastInsertRowid?: number | bigint
+}
+
+export interface ImageSqliteStatement {
+  run(...params: unknown[]): ImageSqliteRunResult
+  get(...params: unknown[]): unknown
+  all(...params: unknown[]): unknown[]
+}
+
+export interface ImageSqliteLike {
+  exec(sql: string): unknown
+  prepare(sql: string): ImageSqliteStatement
+  transaction?<T extends (...args: never[]) => unknown>(fn: T): T
+}
+
+export interface ImageTaskInsert {
+  taskId: string
+  ownerPluginId: string
+  clientTag?: string
+  operation: AiImageOperation
+  model: string
+  providerId: string
+  profileId: string
+  profileVersion: string
+  profileSnapshotEncrypted: Buffer
+  adapterId: string
+  adapterVersion: string
+  requestEncrypted: Buffer
+  requestSummaryJson: string
+  billed?: 'yes' | 'no' | 'unknown'
+  retryOf?: string
+}
+
+export interface ImageTaskRecord extends ImageTaskInsert {
+  state: AiImageTaskState
+  revision: number
+  progress?: number
+  submitStartedAt?: number
+  providerTaskIdEncrypted?: Buffer
+  statusUrlEncrypted?: Buffer
+  resultUrlEncrypted?: Buffer
+  cancelUrlEncrypted?: Buffer
+  nextPollAt?: number
+  pollAttempt: number
+  billed: 'yes' | 'no' | 'unknown'
+  cancellationJson?: string
+  errorJson?: string
+  usageJson?: string
+  createdAt: number
+  updatedAt: number
+  completedAt?: number
+}
+
+export interface ImageTaskTransitionPatch {
+  state: AiImageTaskState
+  progress?: number | null
+  providerTaskIdEncrypted?: Buffer | null
+  statusUrlEncrypted?: Buffer | null
+  resultUrlEncrypted?: Buffer | null
+  cancelUrlEncrypted?: Buffer | null
+  nextPollAt?: number | null
+  pollAttempt?: number
+  billed?: 'yes' | 'no' | 'unknown'
+  cancellationJson?: string | null
+  errorJson?: string | null
+  usageJson?: string | null
+  completedAt?: number | null
+}
+
+export interface ImageTaskEventRecord {
+  eventId: string
+  taskId: string
+  revision: number
+  type: AiImageTaskEvent['type']
+  payloadJson: string
+  createdAt: number
+}
+
+export interface ImageArtifactRecord extends AiImageArtifact {
+  taskId: string
+  relativePath: string
+}
+
+export const IMAGE_TASK_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS ai_image_tasks (
+    task_id TEXT PRIMARY KEY,
+    owner_plugin_id TEXT NOT NULL,
+    client_tag TEXT,
+    operation TEXT NOT NULL,
+    model TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    profile_version TEXT NOT NULL,
+    profile_snapshot_encrypted BLOB NOT NULL,
+    adapter_id TEXT NOT NULL,
+    adapter_version TEXT NOT NULL,
+    request_encrypted BLOB NOT NULL,
+    request_summary_json TEXT NOT NULL,
+    state TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    progress REAL,
+    submit_started_at INTEGER,
+    provider_task_id_encrypted BLOB,
+    status_url_encrypted BLOB,
+    result_url_encrypted BLOB,
+    cancel_url_encrypted BLOB,
+    next_poll_at INTEGER,
+    poll_attempt INTEGER NOT NULL DEFAULT 0,
+    billed TEXT NOT NULL DEFAULT 'no',
+    retry_of TEXT,
+    cancellation_json TEXT,
+    error_json TEXT,
+    usage_json TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    completed_at INTEGER
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_ai_image_tasks_owner_created
+  ON ai_image_tasks(owner_plugin_id, created_at DESC);
+
+  CREATE INDEX IF NOT EXISTS idx_ai_image_tasks_state_poll
+  ON ai_image_tasks(state, next_poll_at);
+
+  CREATE TABLE IF NOT EXISTS ai_image_task_events (
+    event_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(task_id, revision),
+    FOREIGN KEY(task_id) REFERENCES ai_image_tasks(task_id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS ai_image_artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    attachment_id TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    sha256 TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY(task_id) REFERENCES ai_image_tasks(task_id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS ai_attachments (
+    attachment_id TEXT PRIMARY KEY,
+    owner_plugin_id TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    filename TEXT,
+    purpose TEXT,
+    sha256 TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS ai_image_remote_inputs (
+    attachment_id TEXT NOT NULL,
+    attachment_sha256 TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    profile_version TEXT NOT NULL,
+    upload_endpoint TEXT NOT NULL,
+    credential_generation TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT '',
+    file_id TEXT NOT NULL,
+    uri_encrypted BLOB,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (
+      attachment_id,
+      provider_id,
+      profile_id,
+      profile_version,
+      upload_endpoint,
+      credential_generation,
+      purpose
+    ),
+    FOREIGN KEY(attachment_id) REFERENCES ai_attachments(attachment_id) ON DELETE CASCADE
+  );
+`
+
+const TRANSITION_COLUMNS: Record<
+  Exclude<keyof ImageTaskTransitionPatch, 'state'>,
+  string
+> = {
+  progress: 'progress',
+  providerTaskIdEncrypted: 'provider_task_id_encrypted',
+  statusUrlEncrypted: 'status_url_encrypted',
+  resultUrlEncrypted: 'result_url_encrypted',
+  cancelUrlEncrypted: 'cancel_url_encrypted',
+  nextPollAt: 'next_poll_at',
+  pollAttempt: 'poll_attempt',
+  billed: 'billed',
+  cancellationJson: 'cancellation_json',
+  errorJson: 'error_json',
+  usageJson: 'usage_json',
+  completedAt: 'completed_at'
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return value === null || value === undefined ? undefined : Number(value)
+}
+
+function optionalBuffer(value: unknown): Buffer | undefined {
+  return value === null || value === undefined
+    ? undefined
+    : Buffer.from(value as Uint8Array)
+}
+
+function taskFromRow(value: unknown): ImageTaskRecord | null {
+  if (!value || typeof value !== 'object') return null
+  const row = value as Record<string, unknown>
+  return {
+    taskId: String(row.task_id),
+    ownerPluginId: String(row.owner_plugin_id),
+    clientTag:
+      row.client_tag === null || row.client_tag === undefined
+        ? undefined
+        : String(row.client_tag),
+    operation: String(row.operation) as AiImageOperation,
+    model: String(row.model),
+    providerId: String(row.provider_id),
+    profileId: String(row.profile_id),
+    profileVersion: String(row.profile_version),
+    profileSnapshotEncrypted: Buffer.from(
+      row.profile_snapshot_encrypted as Uint8Array
+    ),
+    adapterId: String(row.adapter_id),
+    adapterVersion: String(row.adapter_version),
+    requestEncrypted: Buffer.from(row.request_encrypted as Uint8Array),
+    requestSummaryJson: String(row.request_summary_json),
+    state: String(row.state) as AiImageTaskState,
+    revision: Number(row.revision),
+    progress: optionalNumber(row.progress),
+    submitStartedAt: optionalNumber(row.submit_started_at),
+    providerTaskIdEncrypted: optionalBuffer(row.provider_task_id_encrypted),
+    statusUrlEncrypted: optionalBuffer(row.status_url_encrypted),
+    resultUrlEncrypted: optionalBuffer(row.result_url_encrypted),
+    cancelUrlEncrypted: optionalBuffer(row.cancel_url_encrypted),
+    nextPollAt: optionalNumber(row.next_poll_at),
+    pollAttempt: Number(row.poll_attempt),
+    billed: String(row.billed) as ImageTaskRecord['billed'],
+    retryOf:
+      row.retry_of === null || row.retry_of === undefined
+        ? undefined
+        : String(row.retry_of),
+    cancellationJson:
+      row.cancellation_json === null || row.cancellation_json === undefined
+        ? undefined
+        : String(row.cancellation_json),
+    errorJson:
+      row.error_json === null || row.error_json === undefined
+        ? undefined
+        : String(row.error_json),
+    usageJson:
+      row.usage_json === null || row.usage_json === undefined
+        ? undefined
+        : String(row.usage_json),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    completedAt: optionalNumber(row.completed_at)
+  }
+}
+
+function eventTypeFor(patch: ImageTaskTransitionPatch): AiImageTaskEvent['type'] {
+  if (
+    patch.state === 'completed' ||
+    patch.state === 'failed' ||
+    patch.state === 'cancelled'
+  ) {
+    return 'terminal'
+  }
+  return patch.progress !== undefined ? 'progress' : 'state_changed'
+}
+
+export class ImageTaskStore {
+  private readonly now: () => number
+
+  constructor(
+    private readonly db: ImageSqliteLike,
+    options: { now?: () => number } = {}
+  ) {
+    this.now = options.now || Date.now
+    this.db.exec('PRAGMA foreign_keys = ON')
+    this.db.exec(IMAGE_TASK_SCHEMA_SQL)
+  }
+
+  private atomic<T>(operation: () => T): T {
+    if (this.db.transaction) {
+      return this.db.transaction(operation as (...args: never[]) => T)()
+    }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const value = operation()
+      this.db.exec('COMMIT')
+      return value
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  insert(input: ImageTaskInsert): ImageTaskRecord {
+    const now = this.now()
+    this.db
+      .prepare(
+        `INSERT INTO ai_image_tasks (
+          task_id, owner_plugin_id, client_tag, operation, model, provider_id,
+          profile_id, profile_version, profile_snapshot_encrypted,
+          adapter_id, adapter_version, request_encrypted, request_summary_json,
+          state, revision, poll_attempt, billed, retry_of, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, 0, ?, ?, ?, ?)`
+      )
+      .run(
+        input.taskId,
+        input.ownerPluginId,
+        input.clientTag ?? null,
+        input.operation,
+        input.model,
+        input.providerId,
+        input.profileId,
+        input.profileVersion,
+        input.profileSnapshotEncrypted,
+        input.adapterId,
+        input.adapterVersion,
+        input.requestEncrypted,
+        input.requestSummaryJson,
+        input.billed || 'no',
+        input.retryOf ?? null,
+        now,
+        now
+      )
+    const created = this.get(input.taskId)
+    if (!created) throw new Error(`Failed to persist image task: ${input.taskId}`)
+    return created
+  }
+
+  get(taskId: string): ImageTaskRecord | null {
+    return taskFromRow(
+      this.db
+        .prepare('SELECT * FROM ai_image_tasks WHERE task_id = ?')
+        .get(taskId)
+    )
+  }
+
+  getForOwner(taskId: string, ownerPluginId: string): ImageTaskRecord | null {
+    return taskFromRow(
+      this.db
+        .prepare(
+          'SELECT * FROM ai_image_tasks WHERE task_id = ? AND owner_plugin_id = ?'
+        )
+        .get(taskId, ownerPluginId)
+    )
+  }
+
+  list(input: {
+    ownerPluginId: string
+    states?: AiImageTaskState[]
+    clientTag?: string
+    limit?: number
+    beforeCreatedAt?: number
+  }): ImageTaskRecord[] {
+    const clauses = ['owner_plugin_id = ?']
+    const params: unknown[] = [input.ownerPluginId]
+    if (input.states?.length) {
+      clauses.push(`state IN (${input.states.map(() => '?').join(', ')})`)
+      params.push(...input.states)
+    }
+    if (input.clientTag !== undefined) {
+      clauses.push('client_tag = ?')
+      params.push(input.clientTag)
+    }
+    if (input.beforeCreatedAt !== undefined) {
+      clauses.push('created_at < ?')
+      params.push(input.beforeCreatedAt)
+    }
+    params.push(Math.max(1, Math.min(100, input.limit || 20)))
+    return this.db
+      .prepare(
+        `SELECT * FROM ai_image_tasks
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY created_at DESC, task_id DESC
+         LIMIT ?`
+      )
+      .all(...params)
+      .map(taskFromRow)
+      .filter((task): task is ImageTaskRecord => Boolean(task))
+  }
+
+  markSubmitStarted(taskId: string): boolean {
+    const now = this.now()
+    const result = this.db
+      .prepare(
+        `UPDATE ai_image_tasks
+         SET submit_started_at = ?, updated_at = ?
+         WHERE task_id = ?
+           AND submit_started_at IS NULL
+           AND state IN ('queued', 'preparing', 'submitting')`
+      )
+      .run(now, now, taskId)
+    return Number(result.changes || 0) === 1
+  }
+
+  transition(
+    taskId: string,
+    fromStates: AiImageTaskState[],
+    patch: ImageTaskTransitionPatch
+  ): boolean {
+    if (fromStates.length === 0) return false
+    return this.atomic(() => {
+      const assignments = ['state = ?', 'revision = revision + 1', 'updated_at = ?']
+      const params: unknown[] = [patch.state, this.now()]
+      for (const [key, column] of Object.entries(TRANSITION_COLUMNS) as Array<
+        [Exclude<keyof ImageTaskTransitionPatch, 'state'>, string]
+      >) {
+        if (patch[key] !== undefined) {
+          assignments.push(`${column} = ?`)
+          params.push(patch[key] ?? null)
+        }
+      }
+      const placeholders = fromStates.map(() => '?').join(', ')
+      params.push(taskId, ...fromStates)
+      const result = this.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET ${assignments.join(', ')}
+           WHERE task_id = ? AND state IN (${placeholders})`
+        )
+        .run(...params)
+      if (Number(result.changes || 0) !== 1) return false
+
+      const current = this.get(taskId)
+      if (!current) throw new Error(`Image task disappeared: ${taskId}`)
+      this.db
+        .prepare(
+          `INSERT INTO ai_image_task_events (
+            event_id, task_id, revision, type, payload_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          randomUUID(),
+          taskId,
+          current.revision,
+          eventTypeFor(patch),
+          JSON.stringify({
+            state: patch.state,
+            ...(patch.progress !== undefined
+              ? { progress: patch.progress }
+              : {}),
+            ...(patch.errorJson
+              ? { error: JSON.parse(patch.errorJson) as AiImageTaskError }
+              : {}),
+            ...(patch.usageJson
+              ? { usage: JSON.parse(patch.usageJson) as AiImageUsage }
+              : {})
+          }),
+          this.now()
+        )
+      return true
+    })
+  }
+
+  listEvents(taskId: string, sinceRevision = -1): ImageTaskEventRecord[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM ai_image_task_events
+         WHERE task_id = ? AND revision > ?
+         ORDER BY revision ASC`
+      )
+      .all(taskId, sinceRevision)
+      .map((value) => {
+        const row = value as Record<string, unknown>
+        return {
+          eventId: String(row.event_id),
+          taskId: String(row.task_id),
+          revision: Number(row.revision),
+          type: String(row.type) as AiImageTaskEvent['type'],
+          payloadJson: String(row.payload_json),
+          createdAt: Number(row.created_at)
+        }
+      })
+  }
+
+  addArtifact(record: ImageArtifactRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO ai_image_artifacts (
+          artifact_id, task_id, attachment_id, relative_path, mime_type,
+          size, width, height, sha256, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        record.artifactId,
+        record.taskId,
+        record.attachmentId,
+        record.relativePath,
+        record.mimeType,
+        record.size,
+        record.width ?? null,
+        record.height ?? null,
+        record.sha256,
+        Date.parse(record.createdAt)
+      )
+  }
+
+  listArtifacts(taskId: string): ImageArtifactRecord[] {
+    return this.db
+      .prepare(
+        'SELECT * FROM ai_image_artifacts WHERE task_id = ? ORDER BY created_at ASC'
+      )
+      .all(taskId)
+      .map((value) => {
+        const row = value as Record<string, unknown>
+        return {
+          artifactId: String(row.artifact_id),
+          taskId: String(row.task_id),
+          attachmentId: String(row.attachment_id),
+          relativePath: String(row.relative_path),
+          mimeType: String(row.mime_type),
+          size: Number(row.size),
+          width: optionalNumber(row.width),
+          height: optionalNumber(row.height),
+          sha256: String(row.sha256),
+          createdAt: new Date(Number(row.created_at)).toISOString()
+        }
+      })
+  }
+
+  listRecoverable(): ImageTaskRecord[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM ai_image_tasks
+         WHERE state NOT IN ('completed', 'failed', 'cancelled')
+         ORDER BY updated_at ASC`
+      )
+      .all()
+      .map(taskFromRow)
+      .filter((task): task is ImageTaskRecord => Boolean(task))
+  }
+
+  cleanupTerminal(beforeUpdatedAt: number): number {
+    const result = this.db
+      .prepare(
+        `DELETE FROM ai_image_tasks
+         WHERE state IN ('completed', 'failed', 'cancelled')
+           AND updated_at < ?`
+      )
+      .run(beforeUpdatedAt)
+    return Number(result.changes || 0)
+  }
+}

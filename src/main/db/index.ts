@@ -3,6 +3,7 @@ import { app } from 'electron'
 import { join } from 'path'
 import { mkdirSync, existsSync } from 'fs'
 import log from 'electron-log'
+import { IMAGE_TASK_SCHEMA_SQL } from '../ai/images/task-store'
 
 function resolveUserDataPath(): string {
   try {
@@ -30,6 +31,7 @@ const db = new Database(DB_PATH)
 
 // 启用 WAL 模式以提高并发性能
 db.pragma('journal_mode = WAL')
+db.pragma('foreign_keys = ON')
 
 // 初始化表结构
 db.exec(`
@@ -45,8 +47,8 @@ db.exec(`
 `)
 
 // ====== Schema 版本迁移 ======
-const LATEST_SCHEMA_VERSION = 1
-const currentSchemaVersion = (db.pragma('user_version') as { user_version: number }[])[0]?.user_version ?? 0
+const LATEST_SCHEMA_VERSION = 2
+let currentSchemaVersion = (db.pragma('user_version') as { user_version: number }[])[0]?.user_version ?? 0
 
 if (currentSchemaVersion < 1) {
   // v1: 增加 version 列（CAS 乐观并发控制）+ 前缀查询索引
@@ -54,8 +56,15 @@ if (currentSchemaVersion < 1) {
     ALTER TABLE store ADD COLUMN version INTEGER DEFAULT 0;
     CREATE INDEX IF NOT EXISTS idx_store_plugin_key_prefix ON store(plugin_id, key);
   `)
-  db.pragma(`user_version = ${LATEST_SCHEMA_VERSION}`)
+  db.pragma('user_version = 1')
+  currentSchemaVersion = 1
   log.info('[DB] Schema 迁移完成: v0 → v1 (增加 version 列)')
+}
+
+if (currentSchemaVersion < 2) {
+  db.exec(IMAGE_TASK_SCHEMA_SQL)
+  db.pragma(`user_version = ${LATEST_SCHEMA_VERSION}`)
+  log.info('[DB] Schema 迁移完成: v1 → v2 (增加 AI 图片任务与附件表)')
 }
 
 /**
