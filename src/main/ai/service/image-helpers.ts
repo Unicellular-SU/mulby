@@ -15,6 +15,8 @@ export interface ImageStrategyCapabilityState {
   streamSupported?: boolean
   syncSupported?: boolean
   asyncSupported?: boolean
+  /** sdk-direct 同步 schema 探测是否可用；任务制网关学习后置 false（同步探测永不成立且每次 POST 都计费） */
+  directSupported?: boolean
   preferredStrategy?: ImageExecutionStrategy
   updatedAt: number
 }
@@ -63,7 +65,7 @@ export function getImageStrategyOrder(
   if (current?.streamSupported !== false) pushStrategy('stream-sse')
   if (current?.syncSupported !== false) pushStrategy('sync-json')
   if (current?.asyncSupported !== false) pushStrategy('async-job')
-  pushStrategy('sdk-direct')
+  if (current?.directSupported !== false) pushStrategy('sdk-direct')
   return order
 }
 
@@ -116,7 +118,9 @@ export function markImageStrategyUnsupported(
   }
   if (strategy === 'async-job') {
     setImageStrategyCapability(imageStrategyCapabilities, cacheKey, { asyncSupported: false })
+    return
   }
+  setImageStrategyCapability(imageStrategyCapabilities, cacheKey, { directSupported: false })
 }
 
 export function getImageFallbackMessage(strategy: ImageExecutionStrategy): string | undefined {

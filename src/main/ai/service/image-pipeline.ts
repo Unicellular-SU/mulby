@@ -159,6 +159,19 @@ export function resolveImageEditTransport(input: {
   return input.modelTransport ?? input.providerTransport ?? 'multipart'
 }
 
+/**
+ * 任务制网关学习：确认网关返回任务对象（任务制）后，同步 schema（sdk-direct）与
+ * SSE（stream-sse）对该网关永不成立，且每次探测 POST 都会创建一个计费任务——
+ * 标记为不支持，让后续调用（含其他并发资产）直接跳过这两个烧钱路径。
+ */
+function markTaskBasedGatewayStrategies(
+  imageStrategyCapabilities: Map<string, ImageStrategyCapabilityState>,
+  cacheKey: string
+): void {
+  markImageStrategyUnsupportedHelper(imageStrategyCapabilities, cacheKey, 'sdk-direct')
+  markImageStrategyUnsupportedHelper(imageStrategyCapabilities, cacheKey, 'stream-sse')
+}
+
 export async function generateImageWithProgress(input: ImagePipelineContext & {
   modelKey: unknown
   prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
@@ -246,6 +259,7 @@ export async function generateImageWithProgress(input: ImagePipelineContext & {
           return { images: direct.images }
         }
         if (isImageCompatTaskResult(direct) && transport) {
+          markTaskBasedGatewayStrategies(input.imageStrategyCapabilities, cacheKey)
           markImageStrategySupportedHelper(input.imageStrategyCapabilities, cacheKey, 'sync-json', 'async-job')
           const polled = await pollAsyncImageTask({
             taskId: direct.taskId,
@@ -276,6 +290,7 @@ export async function generateImageWithProgress(input: ImagePipelineContext & {
           return { images: asyncStart.images }
         }
         if (isImageCompatTaskResult(asyncStart) && transport) {
+          markTaskBasedGatewayStrategies(input.imageStrategyCapabilities, cacheKey)
           const polled = await pollAsyncImageTask({
             taskId: asyncStart.taskId,
             taskStatus: asyncStart.taskStatus,
@@ -862,6 +877,18 @@ async function streamOpenAIImageGeneration(input: ImagePipelineContext & {
       try {
         payload = JSON.parse(payloadText)
       } catch {
+        return null
+      }
+      // 任务制网关会把任务 JSON 直返给 SSE 探测（200 但非 SSE 流）：同步 schema 与 SSE
+      // 对该网关永不成立且每次探测都计费，标记后让后续调用跳过 stream-sse / sdk-direct
+      const taskProbe = extractImageResponsePayload(payload)
+      if (isImageCompatTaskResult(taskProbe)) {
+        const cacheKey = getImageStrategyCacheKeyHelper({
+          providerType: input.providerType,
+          providerConfig: input.providerConfig,
+          modelId: input.modelId
+        })
+        markTaskBasedGatewayStrategies(input.imageStrategyCapabilities, cacheKey)
         return null
       }
       const parsed = extractOpenAIImageStreamPayload(payload)

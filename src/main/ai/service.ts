@@ -108,6 +108,7 @@ interface ImageStrategyCapabilityState {
   streamSupported?: boolean
   syncSupported?: boolean
   asyncSupported?: boolean
+  directSupported?: boolean
   preferredStrategy?: 'stream-sse' | 'sync-json' | 'async-job' | 'sdk-direct'
   updatedAt: number
 }
