@@ -373,3 +373,61 @@ settings passed `38/38`.
 - Arbitrary model Profile IDs remain editable and reloadable, and the sentinel
   `custom` is not a persisted model override.
 - No blocking code concern remains.
+
+## Incremental Profile input follow-up
+
+This section records the final Minor follow-up from the merge-ready review.
+
+- Implementation commit:
+  `3a22d8ed1390ae7f884c3772c9d5aa08326b0f21`
+- Implementation subject:
+  `fix(ai-images): preserve profile input drafts`
+
+### Follow-up requirement coverage
+
+1. Model Profile ID inputs now retain a local raw draft while typing. Input
+   events do not write a normalized value back into the controlled field, so
+   the exact intermediate prefix `custom` no longer clears
+   `custom-manga-v2`.
+2. Existing model edits normalize and persist the draft on blur. New-model
+   submission passes the current raw draft directly to the add/save boundary,
+   where it is normalized independently of React blur/set-state ordering.
+3. The exact sentinel `custom` still commits as an unset override. Complete
+   real IDs such as `custom-manga-v2` remain intact across save/reload and
+   later edits.
+4. Built-in and system-verified catalog suggestions continue through the
+   existing read-only, system-UI-only catalog suggestion path.
+
+### Follow-up TDD evidence
+
+The incremental controlled-input regression was added first and observed red:
+the focused UI suite passed `7/8`; the new test failed because no raw draft
+update boundary existed. It simulates every character of
+`custom-manga-v2`, including the exact intermediate `custom`.
+
+After the raw-draft implementation, the UI suite passed `8/8`. The broader
+Profile registry, system-only IPC, preload, and UI focused matrix passed
+`18/18`.
+
+### Follow-up required verification
+
+- `pnpm run typecheck`: passed.
+- `pnpm run lint`: passed with `0` errors and the same 3 pre-existing
+  `no-explicit-any` warnings.
+- `pnpm run test:unit`: passed, `797/797`.
+- Literal `pnpm run bundle`: passed for renderer, main, preload, and workers;
+  it emitted only the existing package-module-type/plugin-timing warnings.
+- `pnpm run check:api-docs`: passed strict and full coverage.
+- `git diff --check`: passed before the implementation commit.
+- Production static search found no video image-platform surface and no
+  heuristic/billable protocol probing.
+
+### Follow-up self-review and conclusion
+
+- Editing no longer triggers auto-save for partial Profile input text; only a
+  committed blur changes the persisted model draft.
+- New-model save receives the raw input explicitly, so clicking the add button
+  cannot race a blur-state update.
+- Complete custom Profile IDs, sentinel normalization, and system-only catalog
+  suggestions remain covered.
+- No blocking code concern remains.
