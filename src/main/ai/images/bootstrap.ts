@@ -29,6 +29,7 @@ import { ImageEventHub } from './event-hub'
 import {
   resolveImageProfile
 } from './profile-registry'
+import type { AiImageProviderProfile } from './provider-profile'
 import type { ImageSecretCodec } from './secret-codec'
 import {
   ImageTaskService,
@@ -312,6 +313,7 @@ export function createImagePlatform(
       profileVersion: string
       adapterId: string
       adapterVersion: string
+      profileSnapshot: AiImageProviderProfile
     },
     providerIdOverride?: string
   ): Promise<ResolvedImageExecution> => {
@@ -353,15 +355,27 @@ export function createImagePlatform(
     const model = options
       .getSettings()
       .models?.find((candidate) => candidate.id === request.model)
-    const profile = resolveImageProfile({ provider, model })
+    const profile = pinned
+      ? {
+          profile: pinned.profileSnapshot,
+          capabilities: pinned.profileSnapshot.capabilities,
+          capabilitySources: {
+            operations: 'profile' as const,
+            input: 'profile' as const,
+            output: 'profile' as const,
+            lifecycle: 'profile' as const
+          },
+          requiresConfirmation: false,
+          warnings: []
+        }
+      : resolveImageProfile({ provider, model })
     const adapterId = pinned?.adapterId || profile.profile.adapter
     const adapter = adapters.get(adapterId)
     if (
       pinned &&
-      (adapter.version !== pinned.adapterVersion ||
-        profile.profile.version !== pinned.profileVersion)
+      adapter.version !== pinned.adapterVersion
     ) {
-      throw new Error('Pinned image profile or adapter is unavailable')
+      throw new Error('Pinned image adapter is unavailable')
     }
     return {
       provider,

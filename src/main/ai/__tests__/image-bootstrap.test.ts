@@ -8,6 +8,10 @@ import type { AiSettings } from '../../../shared/types/ai'
 import { AttachmentStore } from '../attachments'
 import { createImagePlatform } from '../images/bootstrap'
 import { LegacyImageFacade } from '../images/legacy-facade'
+import {
+  getBuiltinImageProfile,
+  replaceImageCatalogProfiles
+} from '../images/profile-registry'
 
 const ONE_PIXEL_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
@@ -220,5 +224,114 @@ describe('image platform bootstrap', () => {
       inputTokens: 0,
       outputTokens: 0
     })
+  })
+
+  it('restores a task from its pinned profile snapshot after the catalog version changes', async () => {
+    const root = await mkdtemp(
+      join(tmpdir(), 'mulby-image-pinned-profile-')
+    )
+    const db = new DatabaseSync(':memory:')
+    const provider = {
+      id: 'local-gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: 'http://127.0.0.1:4567/v1',
+      images: {
+        profileId: 'catalog-async',
+        allowInsecureLocalhost: true
+      }
+    }
+    const settings = {
+      providers: [provider],
+      models: []
+    } as AiSettings
+    const attachmentStore = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      secretCodec: codec
+    })
+    const versionOne = {
+      ...getBuiltinImageProfile('async-job-images'),
+      id: 'catalog-async',
+      version: '1'
+    }
+    const versionTwo = {
+      ...getBuiltinImageProfile('async-job-images'),
+      id: 'catalog-async',
+      version: '2'
+    }
+    let submitCalls = 0
+    let pollCalls = 0
+    replaceImageCatalogProfiles([versionOne])
+    try {
+      const platform = createImagePlatform({
+        db,
+        attachmentStore,
+        getSettings: () => settings,
+        resolveProviderRuntime: () => ({
+          providerType: 'openai-compatible',
+          providerConfig: provider
+        }),
+        secretCodec: codec,
+        artifactRoot: () => join(root, 'artifacts'),
+        fetchImpl: async (_url, init) => {
+          if (init.method === 'POST') {
+            submitCalls += 1
+            return new Response(
+              JSON.stringify({
+                id: 'provider-task-1',
+                status: 'queued',
+                status_url:
+                  'http://127.0.0.1:4567/v1/tasks/provider-task-1'
+              }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+              }
+            )
+          }
+          pollCalls += 1
+          return new Response(
+            JSON.stringify({
+              id: 'provider-task-1',
+              status: 'completed',
+              data: [{ b64_json: ONE_PIXEL_PNG }]
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            }
+          )
+        }
+      })
+      const task = await platform.tasks.submit(
+        {
+          operation: 'generate',
+          model: 'local-gateway:image-model',
+          prompt: 'draw',
+          output: {
+            exactSize: { width: 1024, height: 1024 },
+            count: 1
+          }
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+      assert.equal(task.state, 'submitted')
+
+      replaceImageCatalogProfiles([versionTwo])
+      await platform.worker.runUntilIdle()
+
+      assert.equal(submitCalls, 1)
+      assert.equal(pollCalls, 1)
+      assert.equal(
+        platform.tasks.get(task.taskId, {
+          ownerPluginId: 'plugin-a'
+        })?.state,
+        'completed'
+      )
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
   })
 })

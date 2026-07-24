@@ -35,7 +35,10 @@ import {
   isAmbiguousDispatchError
 } from './errors'
 import type { ImageEventHub } from './event-hub'
-import type { ResolvedImageProfile } from './provider-profile'
+import type {
+  AiImageProviderProfile,
+  ResolvedImageProfile
+} from './provider-profile'
 import { normalizeImageRequest } from './request-normalizer'
 import type { ImageSecretCodec } from './secret-codec'
 import type {
@@ -83,6 +86,7 @@ export interface ImageTaskServiceDependencies {
       profileVersion: string
       adapterId: string
       adapterVersion: string
+      profileSnapshot: AiImageProviderProfile
     }
   ) => ResolvedImageExecution | Promise<ResolvedImageExecution>
   executeSubmit: (
@@ -283,16 +287,24 @@ export class ImageTaskService {
     const request = JSON.parse(
       this.deps.codec.decrypt(record.requestEncrypted)
     ) as AiImageRequest
+    const pinnedProfile = JSON.parse(
+      this.deps.codec.decrypt(record.profileSnapshotEncrypted)
+    ) as AiImageProviderProfile
+    if (
+      pinnedProfile.id !== record.profileId ||
+      pinnedProfile.version !== record.profileVersion ||
+      pinnedProfile.adapter !== record.adapterId
+    ) {
+      throw new Error('Pinned image profile snapshot is invalid')
+    }
     const execution = await this.deps.resolveExecution(request, {
       providerId: record.providerId,
       profileId: record.profileId,
       profileVersion: record.profileVersion,
       adapterId: record.adapterId,
-      adapterVersion: record.adapterVersion
+      adapterVersion: record.adapterVersion,
+      profileSnapshot: pinnedProfile
     })
-    const pinnedProfile = JSON.parse(
-      this.deps.codec.decrypt(record.profileSnapshotEncrypted)
-    ) as ResolvedImageProfile['profile']
     if (
       String(execution.provider.id) !== record.providerId ||
       execution.adapter.id !== record.adapterId ||
@@ -306,6 +318,43 @@ export class ImageTaskService {
       capabilities: pinnedProfile.capabilities
     }
     return { request, execution }
+  }
+
+  private encodePendingOutputs(outputs: AdapterImageOutput[]): Buffer {
+    return this.deps.codec.encrypt(
+      JSON.stringify({
+        kind: 'image_outputs',
+        version: 1,
+        outputs
+      })
+    )
+  }
+
+  private decodePendingOutputs(value: Buffer): AdapterImageOutput[] {
+    const decrypted = this.deps.codec.decrypt(value)
+    try {
+      const envelope = JSON.parse(decrypted) as {
+        kind?: unknown
+        version?: unknown
+        outputs?: unknown
+      }
+      if (
+        envelope.kind === 'image_outputs' &&
+        envelope.version === 1 &&
+        Array.isArray(envelope.outputs)
+      ) {
+        return envelope.outputs.filter(
+          (output): output is AdapterImageOutput =>
+            Boolean(output) &&
+            typeof output === 'object' &&
+            (typeof (output as AdapterImageOutput).base64 === 'string' ||
+              typeof (output as AdapterImageOutput).url === 'string')
+        )
+      }
+    } catch {
+      // Legacy records stored one encrypted result URL directly.
+    }
+    return [{ url: decrypted }]
   }
 
   private async defaultPrepareInputs(input: {
@@ -552,10 +601,7 @@ export class ImageTaskService {
   }): Promise<void> {
     const { record, execution, outputs } = input
     const existingArtifacts = this.deps.store.listArtifacts(record.taskId)
-    if (
-      existingArtifacts.length >= this.expectedArtifactCount(record) &&
-      outputs.length === 0
-    ) {
+    if (existingArtifacts.length >= this.expectedArtifactCount(record)) {
       this.deps.store.transition(record.taskId, input.fromStates, {
         state: 'completed',
         progress: 1,
@@ -565,17 +611,15 @@ export class ImageTaskService {
       })
       return
     }
-    const recoverableUrl =
-      outputs.length === 1 && outputs[0]?.url
-        ? outputs[0].url
-        : undefined
+    const pendingOutputsEncrypted =
+      outputs.length > 0
+        ? this.encodePendingOutputs(outputs)
+        : record.resultUrlEncrypted
     if (
       !this.deps.store.transition(record.taskId, input.fromStates, {
         state: 'downloading',
         billed: 'yes',
-        resultUrlEncrypted: recoverableUrl
-          ? this.deps.codec.encrypt(recoverableUrl)
-          : record.resultUrlEncrypted || null,
+        resultUrlEncrypted: pendingOutputsEncrypted || null,
         nextPollAt: null,
         errorJson: null,
         completedAt: null
@@ -584,7 +628,7 @@ export class ImageTaskService {
       return
     }
     try {
-      for (const output of outputs) {
+      for (const output of outputs.slice(existingArtifacts.length)) {
         await this.persistOutput({
           taskId: record.taskId,
           ownerPluginId: record.ownerPluginId,
@@ -602,7 +646,7 @@ export class ImageTaskService {
       })
     } catch (error) {
       const classified = classifyImageError(error, { phase: 'download' })
-      if (recoverableUrl || record.resultUrlEncrypted) {
+      if (pendingOutputsEncrypted) {
         this.deps.store.transition(record.taskId, ['downloading'], {
           state: 'downloading',
           billed: 'yes',
@@ -657,9 +701,7 @@ export class ImageTaskService {
       await this.completeOutputs({
         record,
         execution,
-        outputs: [
-          { url: this.deps.codec.decrypt(record.resultUrlEncrypted) }
-        ],
+        outputs: this.decodePendingOutputs(record.resultUrlEncrypted),
         fromStates: ['downloading']
       })
       return

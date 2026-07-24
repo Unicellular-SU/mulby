@@ -98,6 +98,7 @@ interface HarnessOptions {
   uploadTransport?: boolean
   autoRun?: boolean
   cancellable?: boolean
+  failPersistOutputOnceAt?: number
 }
 
 interface HarnessShared {
@@ -106,6 +107,8 @@ interface HarnessShared {
   attachmentStore: HarnessAttachmentStore
   taskCounter: { value: number }
   artifactCounter: { value: number }
+  persistAttemptCounter: { value: number }
+  failedPersistAttempts: Set<number>
 }
 
 export interface ImageTaskHarness {
@@ -138,7 +141,9 @@ function buildHarness(
       codec: new XorTestCodec(),
       attachmentStore: new HarnessAttachmentStore(),
       taskCounter: { value: 0 },
-      artifactCounter: { value: 0 }
+      artifactCounter: { value: 0 },
+      persistAttemptCounter: { value: 0 },
+      failedPersistAttempts: new Set()
     }
   const { db, codec, attachmentStore } = shared
   const store = new ImageTaskStore(db)
@@ -270,6 +275,15 @@ function buildHarness(
         | ImageInputUploadResult
         | Promise<ImageInputUploadResult>)(),
     persistOutput: async ({ taskId: persistedTaskId, ownerPluginId }) => {
+      shared.persistAttemptCounter.value += 1
+      const persistAttempt = shared.persistAttemptCounter.value
+      if (
+        options.failPersistOutputOnceAt === persistAttempt &&
+        !shared.failedPersistAttempts.has(persistAttempt)
+      ) {
+        shared.failedPersistAttempts.add(persistAttempt)
+        throw new Error('simulated artifact persistence interruption')
+      }
       shared.artifactCounter.value += 1
       const suffix = shared.artifactCounter.value
       const attachmentId = `attachment-${suffix}`

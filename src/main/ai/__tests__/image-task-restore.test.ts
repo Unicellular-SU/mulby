@@ -49,46 +49,33 @@ describe('image task restart recovery', () => {
     assert.equal(harness.submitCalls, 1)
   })
 
-  it('never treats a partial multi-image artifact set as completed', async () => {
-    const harness = createImageTaskHarness({ autoRun: false })
+  it('resumes remaining multi-image artifacts without resubmitting generation', async () => {
+    const harness = createImageTaskHarness({
+      autoRun: false,
+      failPersistOutputOnceAt: 2
+    })
     harness.request.output = {
       exactSize: { width: 1024, height: 1024 },
       count: 2
     }
-    const task = await harness.service.create(harness.request, {
+    harness.onSubmit = () => ({
+      kind: 'completed',
+      outputs: [
+        { base64: 'Zmlyc3Q=', mimeType: 'image/png' },
+        { base64: 'c2Vjb25k', mimeType: 'image/png' }
+      ]
+    })
+    const task = await harness.service.submit(harness.request, {
       ownerPluginId: 'plugin-a'
     })
-    harness.store.transition(task.taskId, ['queued'], {
-      state: 'downloading',
-      billed: 'yes'
-    })
-    harness.db
-      .prepare(
-        `INSERT INTO ai_attachments (
-          attachment_id, owner_plugin_id, relative_path, mime_type, size,
-          sha256, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        'partial-attachment',
-        'plugin-a',
-        'partial-attachment',
-        'image/png',
-        1,
-        'partial-hash',
-        Date.now()
-      )
-    harness.store.addArtifact({
-      artifactId: 'partial-artifact',
-      taskId: task.taskId,
-      attachmentId: 'partial-attachment',
-      relativePath: 'partial-attachment',
-      mimeType: 'image/png',
-      size: 1,
-      sha256: 'partial-hash',
-      createdAt: new Date().toISOString()
-    })
-    await harness.worker.runUntilIdle()
-    assert.equal(harness.store.get(task.taskId)?.state, 'failed')
+    assert.equal(harness.store.get(task.taskId)?.state, 'downloading')
+    assert.equal(harness.store.listArtifacts(task.taskId).length, 1)
+
+    const restarted = harness.restart()
+    await restarted.worker.runUntilIdle()
+
+    assert.equal(restarted.submitCalls, 0)
+    assert.equal(restarted.store.get(task.taskId)?.state, 'completed')
+    assert.equal(restarted.store.listArtifacts(task.taskId).length, 2)
   })
 })
