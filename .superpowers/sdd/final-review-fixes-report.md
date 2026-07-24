@@ -65,3 +65,83 @@ Final focused command covered the amended production boundaries, lifecycle, reco
 - No blocking code concern remains.
 - The repository should add a `bundle` script alias if the literal verification command is intended to be mandatory; `build:bundle` is the current working equivalent.
 - Signed catalog activation intentionally remains dependent on a system-supplied verified catalog service/signing key. The task explicitly prohibited inventing a production key or remote endpoint.
+
+## Follow-up re-review fixes
+
+This section records the second review wave and supersedes the earlier
+`pnpm run bundle` operational note.
+
+- Follow-up implementation commit: `8b6ba44208187387ee629e8ef8c7543715072a14`
+- Follow-up implementation subject: `fix(ai-images): close follow-up review gaps`
+
+### Follow-up requirement coverage
+
+1. Response-derived status and cancel URLs now trust only the pinned provider
+   base origin and pinned `allowedControlOrigins`. A separately configured
+   cross-origin upload or submit endpoint authorizes only that declarative
+   request itself and cannot widen task-control origin trust.
+2. `legacy-unpinned` recovery never selects a currently configured key, even
+   when exactly one key exists. It blocks with an explicit retry-to-pin
+   message; no-key public providers remain possible without guessing a
+   credential.
+3. Main startup constructs and injects a system-owned catalog service with the
+   real user-data cache path, application version, and a build/runtime-supplied
+   verification key. An absent key fails closed; no key or remote URL is
+   invented. The production service is exercised through
+   `ImagePlatform.start()` against a genuinely signed cache.
+4. Active pre-upgrade tasks carry an idempotent `input_links_migrated` marker.
+   Recovery decrypts and validates the persisted request, transactionally
+   rebuilds owner-checked `ai_image_task_inputs`, and marks completion.
+   Corrupt requests or foreign/missing attachments become `blocked`; deletion
+   is conservatively deferred for that owner while any active input relation
+   remains unknown.
+5. Startup idempotently rewrites every historical `preview` event to bounded
+   metadata/reference fields only, removing inline image/data/base64 content.
+6. The backend callback regression now crosses the worker AI proxy, the actual
+   `PluginHostManager.handleApiCall` registration path, a typed
+   `deliverImageTaskEvent` request, and the worker callback registry. Its
+   teardown assertion proves only that callback's backend subscription is
+   removed while an unrelated renderer listener continues receiving events.
+7. `package.json` now provides `"bundle": "pnpm run build:bundle"`, and the
+   literal required command is verified.
+
+### Follow-up TDD evidence
+
+Each new behavior was observed failing before its production change:
+
+- Cross-origin upload endpoint: the returned same-origin status URL was polled,
+  proving endpoint origins were incorrectly widening control trust.
+- Single rotated key with `legacy-unpinned`: one provider call occurred,
+  proving the lone key was guessed.
+- Production catalog runtime: the system runtime module was missing.
+- Historical preview migration: the stored data URI/base64 remained present.
+- Legacy task inputs: relation count stayed zero and invalid tasks remained
+  running.
+- Real callback boundary: the worker proxy/delivery helpers used by the
+  boundary test did not exist.
+
+The consolidated follow-up focused command passed `31/31`, covering origin
+trust, credential pinning, signed catalog startup, legacy input backfill,
+preview migration, restart/attachment regressions, and the real
+HostManager-to-worker callback path.
+
+### Follow-up required verification
+
+- `pnpm run typecheck`: passed.
+- `pnpm run lint`: passed with `0` errors and the same 3 pre-existing
+  `no-explicit-any` warnings.
+- `pnpm run test:unit`: passed, `776/776`.
+- `pnpm run bundle`: passed through the new alias for renderer, main, preload,
+  and worker builds. It emitted only the existing `postcss.config.js`
+  package-module-type performance warning.
+- `pnpm run check:api-docs`: passed strict and full coverage.
+- `git diff --check`: passed.
+- Static review and the architecture-invariant tests found no video image
+  surface or heuristic/billable protocol probing.
+
+### Follow-up concerns
+
+- No blocking code concern remains.
+- Signed catalog activation remains deliberately fail-closed until release
+  configuration supplies `MULBY_IMAGE_PROFILE_CATALOG_PUBLIC_KEY_PEM` at build
+  or runtime.
