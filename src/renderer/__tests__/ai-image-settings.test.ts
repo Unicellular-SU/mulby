@@ -6,6 +6,7 @@ import {
   getImageProfileSummary,
   modelImageProfileOptions
 } from '../components/ai-settings/shared'
+import * as imageSettings from '../components/ai-settings/shared'
 
 const rendererRoot = join(process.cwd(), 'src/renderer/components/ai-settings')
 
@@ -100,5 +101,37 @@ describe('AI image settings UI contract', () => {
     assert.equal(options.includes('catalog-model-profile'), true)
     assert.match(source('ProviderModelsPanel.tsx'), /modelImageProfileOptions/)
     assert.match(source('AiSettingsModals.tsx'), /modelImageProfileOptions/)
+  })
+
+  it('creates, reloads, and edits an arbitrary real model Profile ID', () => {
+    const normalizeModelImageProfileId = (
+      imageSettings as unknown as {
+        normalizeModelImageProfileId?: (
+          value: string
+        ) => string | undefined
+      }
+    ).normalizeModelImageProfileId
+    assert.equal(typeof normalizeModelImageProfileId, 'function')
+
+    const saved = {
+      images: {
+        profileId: normalizeModelImageProfileId?.(
+          ' catalog-manga-v2 '
+        )
+      }
+    }
+    const reloaded = JSON.parse(JSON.stringify(saved)) as typeof saved
+    assert.equal(reloaded.images.profileId, 'catalog-manga-v2')
+    reloaded.images.profileId =
+      normalizeModelImageProfileId?.('catalog-manga-v3')
+    assert.equal(reloaded.images.profileId, 'catalog-manga-v3')
+    assert.equal(normalizeModelImageProfileId?.('custom'), undefined)
+
+    const models = source('ProviderModelsPanel.tsx')
+    const modals = source('AiSettingsModals.tsx')
+    assert.match(models, /listAvailable/)
+    assert.match(modals, /listAvailable/)
+    assert.match(models, /<input/)
+    assert.match(modals, /<input/)
   })
 })

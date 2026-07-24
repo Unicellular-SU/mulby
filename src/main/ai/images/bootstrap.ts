@@ -30,6 +30,7 @@ import { createOpenAiImagesAdapter } from './adapters/openai-images'
 import { validateImageRequest } from './capability-validator'
 import { ImageEventHub } from './event-hub'
 import {
+  listAvailableImageProfileIds,
   resolveImageProfile
 } from './profile-registry'
 import type { AiImageProviderProfile } from './provider-profile'
@@ -95,6 +96,7 @@ export interface ImagePlatform {
   store: ImageTaskStore
   tasks: ImageTaskService
   worker: ImageTaskWorker
+  listProfileIds(): string[]
   start(): Promise<void>
   installSignedCatalogUpdate?(
     update: SignedImageProfileCatalogUpdate
@@ -830,6 +832,7 @@ export function createImagePlatform(
     store,
     tasks,
     worker,
+    listProfileIds: listAvailableImageProfileIds,
     start,
     installSignedCatalogUpdate,
     describe,

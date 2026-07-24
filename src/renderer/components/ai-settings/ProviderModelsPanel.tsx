@@ -13,7 +13,9 @@ import {
   formatEndpointTypes,
   imageProfileOptionLabel,
   modelImageProfileOptions,
-  parseEndpointTypes
+  normalizeModelImageProfileId,
+  parseEndpointTypes,
+  useAvailableImageProfileIds
 } from './shared'
 import ProviderModelsHeader from './ProviderModelsHeader'
 import ModelCapabilitiesEditor from './ModelCapabilitiesEditor'
@@ -76,6 +78,7 @@ export default function ProviderModelsPanel({
   onToggleModelParam,
   onToggleModelMaxTokens
 }: ProviderModelsPanelProps) {
+  const listAvailableProfileIds = useAvailableImageProfileIds()
   if (!selectedProvider) return null
 
   return (
@@ -193,28 +196,36 @@ export default function ProviderModelsPanel({
                 </div>
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] text-slate-500 dark:text-slate-400">图片协议覆盖</label>
-                  <UnifiedSelect
+                  <input
+                    className={inputClass}
+                    list={`model-image-profile-options-${index}`}
+                    placeholder="继承 Provider 或输入 Profile ID"
                     value={model.images?.profileId || ''}
                     onChange={(e) => {
                       const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
                       handleUpdateModel(actualIndex, {
                         images: {
                           ...model.images,
-                          profileId: e.target.value || undefined
+                          profileId: normalizeModelImageProfileId(
+                            e.target.value
+                          )
                         }
                       })
                     }}
-                  >
-                    <option value="">继承 Provider 图片协议</option>
+                  />
+                  <datalist id={`model-image-profile-options-${index}`}>
                     {modelImageProfileOptions(
                       selectedProvider,
-                      model.images?.profileId
+                      model.images?.profileId,
+                      listAvailableProfileIds
                     ).map((profileId) => (
-                      <option key={profileId} value={profileId}>
-                        {imageProfileOptionLabel(profileId)}
-                      </option>
+                      <option
+                        key={profileId}
+                        value={profileId}
+                        label={imageProfileOptionLabel(profileId)}
+                      />
                     ))}
-                  </UnifiedSelect>
+                  </datalist>
                 </div>
                 {selectedProviderSupportsEndpointRouting && (
                   <div className="flex flex-col gap-1">

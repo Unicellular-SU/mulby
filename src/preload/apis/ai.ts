@@ -309,6 +309,10 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
         generate: (input) => ipcRenderer.invoke('ai:images:generate', input),
         generateStream: generateImageStream,
         edit: (input) => ipcRenderer.invoke('ai:images:edit', input),
+        profiles: {
+          listAvailable: () =>
+            ipcRenderer.invoke('ai:images:profiles:list')
+        },
         providers: {
           describe: (input) =>
             ipcRenderer.invoke(

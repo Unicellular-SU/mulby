@@ -8,6 +8,7 @@ import type {
 } from '../attachments'
 import type { AiImageArtifact } from '../../../shared/types/ai'
 import type { ImageTaskStore } from './task-store'
+import { permanentImageDownloadError } from './errors'
 import {
   assertImageUrlAllowed,
   fetchImageUrl,
@@ -20,13 +21,6 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/webp'
 ])
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024
-
-function permanentDownloadError(message: string): Error {
-  return Object.assign(new Error(message), {
-    imageErrorCode: 'download_failed',
-    imageErrorRetryable: false
-  })
-}
 
 export type ImageArtifactWriteResult = AiImageArtifact
 
@@ -88,19 +82,19 @@ async function inspectImage(
   try {
     metadata = await sharp(input).metadata()
   } catch {
-    throw permanentDownloadError(
+    throw permanentImageDownloadError(
       'Image artifact content is not a valid supported image'
     )
   }
   const mimeType = mimeTypeForFormat(metadata.format)
   if (!mimeType || !ALLOWED_MIME_TYPES.has(mimeType)) {
-    throw permanentDownloadError(
+    throw permanentImageDownloadError(
       'Image artifact must be PNG, JPEG, or WebP'
     )
   }
   const declared = normalizeMimeType(declaredMimeType)
   if (declared && (!ALLOWED_MIME_TYPES.has(declared) || declared !== mimeType)) {
-    throw permanentDownloadError(
+    throw permanentImageDownloadError(
       'Image artifact content does not match its MIME type'
     )
   }
@@ -199,14 +193,28 @@ async function fetchWithRedirects(
     }
     if (response.status < 300 || response.status >= 400) return response
     const location = response.headers.get('location')
-    if (!location) throw new Error('Image redirect response has no location')
+    if (!location) {
+      throw permanentImageDownloadError(
+        'Image redirect response has no location'
+      )
+    }
     if (redirectCount === 5) {
-      throw new Error('Image artifact exceeded five redirects')
+      throw permanentImageDownloadError(
+        'Image artifact exceeded five redirects'
+      )
     }
     await response.body?.cancel().catch(() => undefined)
-    currentUrl = new URL(location, currentUrl).toString()
+    try {
+      currentUrl = new URL(location, currentUrl).toString()
+    } catch {
+      throw permanentImageDownloadError(
+        'Image redirect response contains an invalid location'
+      )
+    }
   }
-  throw new Error('Image artifact redirect handling failed')
+  throw permanentImageDownloadError(
+    'Image artifact redirect handling failed'
+  )
 }
 
 export async function downloadImageArtifact(
@@ -222,7 +230,9 @@ export async function downloadImageArtifact(
     )
   }
   if (!response.body) {
-    throw permanentDownloadError('Image artifact response has no body')
+    throw permanentImageDownloadError(
+      'Image artifact response has no body'
+    )
   }
 
   const declaredMimeType = normalizeMimeType(
@@ -232,14 +242,14 @@ export async function downloadImageArtifact(
     declaredMimeType &&
     !ALLOWED_MIME_TYPES.has(declaredMimeType)
   ) {
-    throw permanentDownloadError(
+    throw permanentImageDownloadError(
       'Image artifact response has an unsupported MIME type'
     )
   }
   const maxBytes = input.maxBytes || DEFAULT_MAX_BYTES
   const contentLength = Number(response.headers.get('content-length') || 0)
   if (contentLength > maxBytes) {
-    throw permanentDownloadError(
+    throw permanentImageDownloadError(
       'Image artifact exceeds the maximum allowed size'
     )
   }
@@ -260,7 +270,7 @@ export async function downloadImageArtifact(
         const bytes = Buffer.from(chunk)
         size += bytes.length
         if (size > maxBytes) {
-          throw permanentDownloadError(
+          throw permanentImageDownloadError(
             'Image artifact exceeds the maximum allowed size'
           )
         }
@@ -299,12 +309,12 @@ export async function persistInlineImageArtifact(
   const encoded = dataUri?.[2] || input.base64
   const content = Buffer.from(encoded.replace(/\s+/g, ''), 'base64')
   if (content.length === 0 && encoded.length > 0) {
-    throw permanentDownloadError(
+    throw permanentImageDownloadError(
       'Image artifact contains invalid Base64 data'
     )
   }
   if (content.length > (input.maxBytes || DEFAULT_MAX_BYTES)) {
-    throw permanentDownloadError(
+    throw permanentImageDownloadError(
       'Image artifact exceeds the maximum allowed size'
     )
   }

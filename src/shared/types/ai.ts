@@ -896,6 +896,10 @@ export interface AiApi {
       /** 调用方自带请求 ID；传入后可用 ai.abort(requestId) 中止本次 edit */
       requestId?: string
     }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
+    profiles: {
+      /** System settings UI only; plugin callers are rejected by the main process. */
+      listAvailable: () => Promise<string[]>
+    }
     providers: {
       describe: (input: { providerId?: string; model?: string }) => Promise<AiImageProviderDescription>
     }

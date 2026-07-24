@@ -912,6 +912,17 @@ const result = await ai.images.generate({
 
 **返回值**: `{ images: string[]; tokens: AiTokenBreakdown }`
 
+### images.profiles.listAvailable()
+[Renderer]
+列出系统 AI 设置界面可建议的真实图片 Profile ID，包括内置 Profile
+和系统已验签目录中当前可用的 Profile。模型级 Profile 输入框仍允许直接填写
+其他实际 ID；返回列表只用于补全建议，不会触发目录更新或协议探测。
+
+此方法仅供 Mulby 系统设置界面使用，插件 Renderer 或 Backend 调用会被拒绝。
+已验签目录的加载与更新仍由系统拥有，插件不能通过该接口修改目录。
+
+**返回值**: `Promise<string[]>`
+
 ### images.generateStream(input, onChunk)
 [Renderer] [Backend]
 流式生成图片，过程中会推送进度与预览片段。

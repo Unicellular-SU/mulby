@@ -36,6 +36,13 @@ describe('preload AI image task API', () => {
     }
 
     const api = createAiApi(ipcRenderer as never)
+    const listAvailableProfiles = (
+      api.images as unknown as {
+        profiles?: { listAvailable?: () => Promise<string[]> }
+      }
+    ).profiles?.listAvailable
+    assert.equal(typeof listAvailableProfiles, 'function')
+    await listAvailableProfiles?.()
     const received: unknown[] = []
     const unsubscribe = api.images.tasks!.onEvent((event) => {
       received.push(event)
@@ -57,6 +64,10 @@ describe('preload AI image task API', () => {
     assert.equal(onCalls, 1)
     assert.equal(removeCalls, 1)
     assert.deepEqual(invokes, [
+      {
+        channel: 'ai:images:profiles:list',
+        input: undefined
+      },
       {
         channel: 'ai:images:tasks:subscribe',
         input: { clientTag: 'chapter-1' }

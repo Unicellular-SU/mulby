@@ -278,6 +278,17 @@ export function replaceImageCatalogProfiles(
   }
 }
 
+export function listAvailableImageProfileIds(): string[] {
+  return [
+    ...Object.keys(BUILTIN_IMAGE_PROFILES),
+    ...VERIFIED_CATALOG_IMAGE_PROFILES.keys()
+  ].filter(
+    (profileId, index, profileIds) =>
+      profileId !== 'custom' &&
+      profileIds.indexOf(profileId) === index
+  )
+}
+
 export function getImageProfile(id: string): AiImageProviderProfile {
   const catalogProfile = VERIFIED_CATALOG_IMAGE_PROFILES.get(id)
   if (catalogProfile) return cloneProfile(catalogProfile)

@@ -18,6 +18,49 @@ function sender(): FakeSender {
 }
 
 describe('AI image task IPC ownership', () => {
+  it('exposes verified Profile ID suggestions only to the system UI', async () => {
+    const handlers = new Map<
+      string,
+      (
+        event: { sender: FakeSender },
+        input: unknown
+      ) => unknown | Promise<unknown>
+    >()
+    let caller: Parameters<typeof resolveImageOwner>[0] = {
+      source: 'plugin',
+      pluginId: 'a'
+    }
+    registerImageTaskHandlers({
+      ipc: {
+        handle(channel, handler) {
+          handlers.set(channel, handler)
+        }
+      },
+      resolveCaller: () => caller,
+      getPlatform: () =>
+        ({
+          listProfileIds: () => [
+            'gemini-images',
+            'catalog-manga-v2'
+          ],
+          tasks: {}
+        }) as never
+    })
+    const listProfiles = handlers.get('ai:images:profiles:list')
+    assert.ok(listProfiles)
+    await assert.rejects(
+      async () =>
+        await listProfiles({ sender: sender() }, undefined),
+      /system UI/
+    )
+
+    caller = { source: 'app' }
+    assert.deepEqual(
+      await listProfiles({ sender: sender() }, undefined),
+      ['gemini-images', 'catalog-manga-v2']
+    )
+  })
+
   it('maps trusted callers to stable owner buckets and rejects unknown windows', () => {
     assert.equal(
       resolveImageOwner({ source: 'plugin', pluginId: 'a' }),

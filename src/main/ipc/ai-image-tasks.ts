@@ -55,6 +55,7 @@ interface ImageTaskApi {
 }
 
 export interface ImageTaskIpcPlatform {
+  listProfileIds?(): string[]
   describe(input: {
     providerId?: string
     model?: string
@@ -98,6 +99,24 @@ export function registerImageTaskHandlers(input: {
   const ownerFor = (event: IpcEventLike): ImageOwnerContext => ({
     ownerPluginId: resolveImageOwner(input.resolveCaller(event.sender))
   })
+
+  input.ipc.handle(
+    'ai:images:profiles:list',
+    async (event) => {
+      if (input.resolveCaller(event.sender).source !== 'app') {
+        throw new Error(
+          '[AI Images] Profile catalog suggestions are available only to the system UI'
+        )
+      }
+      const listProfileIds = input.getPlatform().listProfileIds
+      if (!listProfileIds) {
+        throw new Error(
+          '[AI Images] Profile catalog suggestions are unavailable'
+        )
+      }
+      return listProfileIds()
+    }
+  )
 
   input.ipc.handle(
     'ai:images:providers:describe',

@@ -31,6 +31,8 @@ import {
   parseStopSequences,
   isCapabilityAuto,
   modelImageProfileOptions,
+  normalizeModelImageProfileId,
+  useAvailableImageProfileIds,
   type ApiKeyTestStatus,
   type ProviderModelOption
 } from './shared'
@@ -427,6 +429,7 @@ export function AddModelModal({
   updateNewModelCapability,
   getProviderKey
 }: AddModelModalProps) {
+  const listAvailableProfileIds = useAvailableImageProfileIds()
   if (!show) return null
 
   return (
@@ -503,26 +506,34 @@ export function AddModelModal({
           </div>
           <div className="flex flex-col gap-1">
             <label className="text-[11px] text-slate-500 dark:text-slate-400">图片协议覆盖</label>
-            <UnifiedSelect
+            <input
+              className={classNames.inputClass}
+              list="new-model-image-profile-options"
+              placeholder="继承 Provider 或输入 Profile ID"
               value={newModel.images?.profileId || ''}
               onChange={(e) => setNewModel((prev) => ({
                 ...prev,
                 images: {
                   ...prev.images,
-                  profileId: e.target.value || undefined
+                  profileId: normalizeModelImageProfileId(
+                    e.target.value
+                  )
                 }
               }))}
-            >
-              <option value="">继承 Provider 图片协议</option>
+            />
+            <datalist id="new-model-image-profile-options">
               {modelImageProfileOptions(
                 aiDraft?.providers?.[newModelProviderIndex],
-                newModel.images?.profileId
+                newModel.images?.profileId,
+                listAvailableProfileIds
               ).map((profileId) => (
-                <option key={profileId} value={profileId}>
-                  {imageProfileOptionLabel(profileId)}
-                </option>
+                <option
+                  key={profileId}
+                  value={profileId}
+                  label={imageProfileOptionLabel(profileId)}
+                />
               ))}
-            </UnifiedSelect>
+            </datalist>
           </div>
           {newModelNeedsEndpointType && (
             <div className="flex flex-col gap-1">

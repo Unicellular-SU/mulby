@@ -5,6 +5,20 @@ import type {
 
 type ErrorPhase = AiImageTaskError['phase']
 
+export type PermanentImageDownloadError = Error & {
+  imageErrorCode: 'download_failed'
+  imageErrorRetryable: false
+}
+
+export function permanentImageDownloadError(
+  message: string
+): PermanentImageDownloadError {
+  return Object.assign(new Error(message), {
+    imageErrorCode: 'download_failed' as const,
+    imageErrorRetryable: false as const
+  })
+}
+
 function errorRecord(error: unknown): Record<string, unknown> {
   return error && typeof error === 'object'
     ? (error as Record<string, unknown>)

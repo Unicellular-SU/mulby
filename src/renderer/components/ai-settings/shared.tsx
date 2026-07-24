@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type {
   AiEndpointType,
   AiModelCapability,
@@ -46,14 +47,16 @@ export type AiImageProfileOption =
 
 export function modelImageProfileOptions(
   provider: Partial<AiProviderConfig> | undefined,
-  currentProfileId?: string
+  currentProfileId?: string,
+  suggestedProfileIds: readonly string[] = []
 ): string[] {
   const options: string[] = IMAGE_PROFILE_OPTIONS.filter(
     (profileId) => profileId !== 'custom'
   )
   for (const profileId of [
     provider?.images?.profileId,
-    currentProfileId
+    currentProfileId,
+    ...suggestedProfileIds
   ]) {
     if (
       profileId &&
@@ -64,6 +67,32 @@ export function modelImageProfileOptions(
     }
   }
   return options
+}
+
+export function normalizeModelImageProfileId(
+  value: string
+): string | undefined {
+  const profileId = value.trim()
+  return profileId && profileId !== 'custom'
+    ? profileId
+    : undefined
+}
+
+export function useAvailableImageProfileIds(): string[] {
+  const [profileIds, setProfileIds] = useState<string[]>([])
+  useEffect(() => {
+    let active = true
+    void window.mulby?.ai?.images?.profiles
+      ?.listAvailable()
+      .then((next) => {
+        if (active && Array.isArray(next)) setProfileIds(next)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [])
+  return profileIds
 }
 
 export function imageProfileOptionLabel(profileId: string): string {

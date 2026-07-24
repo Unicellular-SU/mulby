@@ -1,9 +1,37 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { validateImageRequest } from '../images/capability-validator'
-import { resolveImageProfile } from '../images/profile-registry'
+import {
+  getBuiltinImageProfile,
+  replaceImageCatalogProfiles,
+  resolveImageProfile
+} from '../images/profile-registry'
+import * as imageProfiles from '../images/profile-registry'
 
 describe('image profile resolution', () => {
+  it('lists built-in and verified catalog profile IDs for the system UI', () => {
+    const listAvailableImageProfileIds = (
+      imageProfiles as unknown as {
+        listAvailableImageProfileIds?: () => string[]
+      }
+    ).listAvailableImageProfileIds
+    assert.equal(typeof listAvailableImageProfileIds, 'function')
+    replaceImageCatalogProfiles([
+      {
+        ...getBuiltinImageProfile('gemini-images'),
+        id: 'catalog-manga-v2'
+      }
+    ])
+    try {
+      const ids = listAvailableImageProfileIds?.() || []
+      assert.equal(ids.includes('gemini-images'), true)
+      assert.equal(ids.includes('catalog-manga-v2'), true)
+      assert.equal(ids.includes('custom'), false)
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
+  })
+
   it('migrates legacy upload transport without probing', () => {
     const resolved = resolveImageProfile({
       provider: {
