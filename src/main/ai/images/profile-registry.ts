@@ -1,0 +1,483 @@
+import type {
+  AiImageCapabilities,
+  AiImageCapabilityOverrides,
+  AiImageProviderConfig,
+  AiModel,
+  AiProviderConfig
+} from '../../../shared/types/ai'
+import type {
+  AiImageProviderProfile,
+  ResolvedImageProfile
+} from './provider-profile'
+
+const OPENAI_INPUT: AiImageCapabilities['input'] = {
+  maxSourceImages: 1,
+  maxReferenceImages: 16,
+  supportsMask: true,
+  acceptedMimeTypes: ['image/png', 'image/jpeg', 'image/webp']
+}
+
+const OPENAI_OUTPUT: AiImageCapabilities['output'] = {
+  sizeMode: 'exact',
+  exactSizes: [
+    { width: 1024, height: 1024 },
+    { width: 1024, height: 1536 },
+    { width: 1536, height: 1024 }
+  ],
+  formats: ['png', 'jpeg', 'webp'],
+  backgrounds: ['auto', 'opaque', 'transparent'],
+  maxCount: 10
+}
+
+function capabilities(
+  operations: AiImageCapabilities['operations'],
+  output: AiImageCapabilities['output'] = OPENAI_OUTPUT,
+  lifecycle: AiImageCapabilities['lifecycle'] = {
+    mode: 'sync',
+    nativePreview: false,
+    cancellable: false
+  },
+  input: AiImageCapabilities['input'] = OPENAI_INPUT
+): AiImageCapabilities {
+  return {
+    operations: [...operations],
+    input: { ...input, acceptedMimeTypes: [...input.acceptedMimeTypes] },
+    output: {
+      ...output,
+      exactSizes: output.exactSizes?.map((size) => ({ ...size })),
+      aspectRatios: output.aspectRatios ? [...output.aspectRatios] : undefined,
+      resolutions: output.resolutions ? [...output.resolutions] : undefined,
+      formats: output.formats ? [...output.formats] : undefined,
+      qualities: output.qualities ? [...output.qualities] : undefined,
+      backgrounds: output.backgrounds ? [...output.backgrounds] : undefined
+    },
+    lifecycle: { ...lifecycle }
+  }
+}
+
+export const BUILTIN_IMAGE_PROFILES: Record<string, AiImageProviderProfile> = {
+  'openai-images': {
+    id: 'openai-images',
+    version: '1',
+    adapter: 'openai-images',
+    capabilities: capabilities(['generate', 'edit', 'inpaint', 'variation']),
+    endpoints: {
+      generate: '/images/generations',
+      edit: '/images/edits'
+    },
+    request: {
+      sizeMode: 'exact',
+      editTransport: 'multipart',
+      responseMode: 'json'
+    },
+    response: {
+      lifecycle: 'sync',
+      outputsPaths: ['data', 'output', 'result']
+    }
+  },
+  'azure-openai-images': {
+    id: 'azure-openai-images',
+    version: '1',
+    adapter: 'openai-images',
+    capabilities: capabilities(['generate', 'edit', 'inpaint']),
+    endpoints: {
+      generate: '/images/generations',
+      edit: '/images/edits'
+    },
+    request: {
+      sizeMode: 'exact',
+      editTransport: 'multipart',
+      responseMode: 'json'
+    },
+    response: {
+      lifecycle: 'sync',
+      outputsPaths: ['data', 'output', 'result']
+    }
+  },
+  'gemini-images': {
+    id: 'gemini-images',
+    version: '1',
+    adapter: 'gemini-images',
+    capabilities: capabilities(
+      ['generate', 'edit'],
+      {
+        sizeMode: 'ratio',
+        aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9'],
+        resolutions: ['auto', '1K', '2K', '4K'],
+        formats: ['png', 'jpeg'],
+        maxCount: 4
+      },
+      { mode: 'sync', nativePreview: false, cancellable: false },
+      {
+        maxSourceImages: 1,
+        maxReferenceImages: 15,
+        supportsMask: false,
+        acceptedMimeTypes: ['image/png', 'image/jpeg', 'image/webp']
+      }
+    ),
+    endpoints: {},
+    request: {
+      sizeMode: 'ratio',
+      editTransport: 'multipart'
+    },
+    response: {
+      lifecycle: 'sync',
+      outputsPaths: ['images']
+    }
+  },
+  'openai-compatible-images': {
+    id: 'openai-compatible-images',
+    version: '1',
+    adapter: 'openai-images',
+    capabilities: capabilities(['generate', 'edit']),
+    endpoints: {
+      generate: '/images/generations',
+      edit: '/images/edits'
+    },
+    request: {
+      sizeMode: 'exact',
+      editTransport: 'multipart',
+      responseMode: 'json'
+    },
+    response: {
+      lifecycle: 'sync',
+      outputsPaths: ['data', 'output', 'result']
+    }
+  },
+  'async-job-images': {
+    id: 'async-job-images',
+    version: '1',
+    adapter: 'openai-images',
+    capabilities: capabilities(
+      ['generate', 'edit'],
+      OPENAI_OUTPUT,
+      { mode: 'async', nativePreview: false, cancellable: false }
+    ),
+    endpoints: {
+      generate: '/images/generations',
+      edit: '/images/edits'
+    },
+    request: {
+      sizeMode: 'exact',
+      editTransport: 'multipart',
+      responseMode: 'json'
+    },
+    response: {
+      lifecycle: 'async',
+      taskIdPath: 'id',
+      statusPath: 'status',
+      statusUrlPath: 'status_url',
+      resultUrlPath: 'result_url',
+      cancelUrlPath: 'cancel_url'
+    },
+    statusMapping: {
+      queued: 'submitted',
+      pending: 'submitted',
+      running: 'running',
+      processing: 'running',
+      succeeded: 'downloading',
+      completed: 'downloading',
+      failed: 'failed',
+      cancelled: 'cancelled'
+    }
+  },
+  'multipart-images': {
+    id: 'multipart-images',
+    version: '1',
+    adapter: 'openai-images',
+    capabilities: capabilities(['generate', 'edit', 'inpaint']),
+    endpoints: {
+      generate: '/images/generations',
+      edit: '/images/edits'
+    },
+    request: {
+      sizeMode: 'exact',
+      editTransport: 'multipart',
+      responseMode: 'json'
+    },
+    response: {
+      lifecycle: 'sync',
+      outputsPaths: ['data', 'output', 'result']
+    }
+  },
+  'legacy-openai-compatible': {
+    id: 'legacy-openai-compatible',
+    version: '1',
+    adapter: 'openai-images',
+    capabilities: capabilities(['generate', 'edit']),
+    endpoints: {
+      generate: '/images/generations',
+      edit: '/images/edits',
+      upload: '/uploads/images'
+    },
+    request: {
+      sizeMode: 'exact',
+      editTransport: 'multipart',
+      responseMode: 'json'
+    },
+    response: {
+      lifecycle: 'sync',
+      outputsPaths: ['data', 'output', 'result']
+    }
+  }
+}
+
+function cloneCapabilities(source: AiImageCapabilities): AiImageCapabilities {
+  return capabilities(
+    source.operations,
+    source.output,
+    source.lifecycle,
+    source.input
+  )
+}
+
+function cloneProfile(source: AiImageProviderProfile): AiImageProviderProfile {
+  return {
+    ...source,
+    capabilities: cloneCapabilities(source.capabilities),
+    endpoints: { ...source.endpoints },
+    request: { ...source.request },
+    response: {
+      ...source.response,
+      outputsPaths: source.response.outputsPaths
+        ? [...source.response.outputsPaths]
+        : undefined
+    },
+    statusMapping: source.statusMapping
+      ? { ...source.statusMapping }
+      : undefined,
+    errorRules: source.errorRules?.map((rule) => ({ ...rule }))
+  }
+}
+
+export function getBuiltinImageProfile(id: string): AiImageProviderProfile {
+  const profile = BUILTIN_IMAGE_PROFILES[id]
+  if (!profile) throw new Error(`Unknown image provider profile: ${id}`)
+  return cloneProfile(profile)
+}
+
+function hasLegacyImageConfig(provider: AiProviderConfig, model?: AiModel): boolean {
+  return Boolean(
+    provider.imageSizeFormat ||
+      provider.imageEditTransport ||
+      provider.imageUploadsURL ||
+      model?.imageSizeFormat ||
+      model?.imageEditTransport
+  )
+}
+
+function defaultProfileId(provider: AiProviderConfig): string {
+  switch (provider.type || provider.id) {
+    case 'openai':
+      return 'openai-images'
+    case 'azure':
+    case 'azure-openai':
+      return 'azure-openai-images'
+    case 'google':
+    case 'gemini':
+      return 'gemini-images'
+    default:
+      return 'openai-compatible-images'
+  }
+}
+
+function mergeCapabilities(
+  base: AiImageCapabilities,
+  override?: AiImageCapabilityOverrides
+): AiImageCapabilities {
+  if (!override) return cloneCapabilities(base)
+  return {
+    operations: override.operations
+      ? [...override.operations]
+      : [...base.operations],
+    input: {
+      ...base.input,
+      ...override.input,
+      acceptedMimeTypes: override.input?.acceptedMimeTypes
+        ? [...override.input.acceptedMimeTypes]
+        : [...base.input.acceptedMimeTypes]
+    },
+    output: {
+      ...base.output,
+      ...override.output,
+      exactSizes: override.output?.exactSizes
+        ? override.output.exactSizes.map((size) => ({ ...size }))
+        : base.output.exactSizes?.map((size) => ({ ...size })),
+      aspectRatios: override.output?.aspectRatios
+        ? [...override.output.aspectRatios]
+        : base.output.aspectRatios
+          ? [...base.output.aspectRatios]
+          : undefined,
+      resolutions: override.output?.resolutions
+        ? [...override.output.resolutions]
+        : base.output.resolutions
+          ? [...base.output.resolutions]
+          : undefined,
+      formats: override.output?.formats
+        ? [...override.output.formats]
+        : base.output.formats
+          ? [...base.output.formats]
+          : undefined,
+      qualities: override.output?.qualities
+        ? [...override.output.qualities]
+        : base.output.qualities
+          ? [...base.output.qualities]
+          : undefined,
+      backgrounds: override.output?.backgrounds
+        ? [...override.output.backgrounds]
+        : base.output.backgrounds
+          ? [...base.output.backgrounds]
+          : undefined
+    },
+    lifecycle: { ...base.lifecycle, ...override.lifecycle },
+    providerOptions: override.providerOptions
+      ? { ...base.providerOptions, ...override.providerOptions }
+      : base.providerOptions
+        ? { ...base.providerOptions }
+        : undefined
+  }
+}
+
+export function migrateLegacyImageConfig(input: {
+  provider: AiProviderConfig
+  model?: AiModel
+}): {
+  providerImages: AiImageProviderConfig
+  modelImages?: AiModel['images']
+} {
+  const { provider, model } = input
+  const sizeMode =
+    model?.imageSizeFormat || provider.imageSizeFormat || 'pixels'
+  return {
+    providerImages: {
+      profileId: 'legacy-openai-compatible',
+      endpointOverrides: provider.imageUploadsURL
+        ? { upload: provider.imageUploadsURL }
+        : undefined,
+      capabilityOverrides: {
+        output: {
+          sizeMode:
+            sizeMode === 'pixels'
+              ? 'exact'
+              : sizeMode === 'ratio'
+                ? 'ratio'
+                : 'omit'
+        }
+      }
+    },
+    modelImages: model?.imageSizeFormat
+      ? {
+          capabilityOverrides: {
+            output: {
+              sizeMode:
+                model.imageSizeFormat === 'pixels'
+                  ? 'exact'
+                  : model.imageSizeFormat === 'ratio'
+                    ? 'ratio'
+                    : 'omit'
+            }
+          }
+        }
+      : undefined
+  }
+}
+
+export function resolveImageProfile(input: {
+  provider: AiProviderConfig
+  model?: AiModel
+}): ResolvedImageProfile {
+  const { provider, model } = input
+  const legacy = hasLegacyImageConfig(provider, model)
+  const migrated = legacy ? migrateLegacyImageConfig(input) : undefined
+  const providerImages = provider.images || migrated?.providerImages
+  const modelImages = model?.images || migrated?.modelImages
+  const profileId =
+    modelImages?.profileId ||
+    providerImages?.profileId ||
+    defaultProfileId(provider)
+  const profile = getBuiltinImageProfile(profileId)
+
+  const pinnedVersion =
+    provider.images?.profileVersion || providerImages?.profileVersion
+  if (pinnedVersion && pinnedVersion !== profile.version) {
+    throw new Error(
+      `Image profile ${profile.id} version ${pinnedVersion} is not available`
+    )
+  }
+
+  if (providerImages?.endpointOverrides) {
+    profile.endpoints = {
+      ...profile.endpoints,
+      ...providerImages.endpointOverrides
+    }
+  }
+
+  if (legacy) {
+    profile.request.sizeMode =
+      migrated?.providerImages.capabilityOverrides?.output?.sizeMode ||
+      profile.request.sizeMode
+    profile.request.editTransport =
+      model?.imageEditTransport ||
+      provider.imageEditTransport ||
+      profile.request.editTransport
+  }
+
+  let resolvedCapabilities = mergeCapabilities(
+    profile.capabilities,
+    providerImages?.capabilityOverrides
+  )
+  resolvedCapabilities = mergeCapabilities(
+    resolvedCapabilities,
+    modelImages?.capabilityOverrides
+  )
+  profile.capabilities = cloneCapabilities(resolvedCapabilities)
+
+  const capabilitySources: ResolvedImageProfile['capabilitySources'] = {
+    operations: modelImages?.capabilityOverrides?.operations
+      ? 'model'
+      : providerImages?.capabilityOverrides?.operations
+        ? legacy
+          ? 'legacy'
+          : 'provider'
+        : 'profile',
+    input: modelImages?.capabilityOverrides?.input
+      ? 'model'
+      : providerImages?.capabilityOverrides?.input
+        ? legacy
+          ? 'legacy'
+          : 'provider'
+        : 'profile',
+    output: modelImages?.capabilityOverrides?.output
+      ? legacy && !model?.images
+        ? 'legacy'
+        : 'model'
+      : providerImages?.capabilityOverrides?.output
+        ? legacy
+          ? 'legacy'
+          : 'provider'
+        : 'profile',
+    lifecycle: modelImages?.capabilityOverrides?.lifecycle
+      ? 'model'
+      : providerImages?.capabilityOverrides?.lifecycle
+        ? legacy
+          ? 'legacy'
+          : 'provider'
+        : 'profile'
+  }
+
+  const providerType = provider.type || provider.id
+  const requiresConfirmation =
+    !provider.images &&
+    !legacy &&
+    providerType === 'custom'
+
+  return {
+    profile,
+    capabilities: resolvedCapabilities,
+    capabilitySources,
+    requiresConfirmation,
+    warnings: requiresConfirmation
+      ? ['Custom image gateways require an explicit protocol profile']
+      : []
+  }
+}

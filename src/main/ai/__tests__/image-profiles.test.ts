@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { validateImageRequest } from '../images/capability-validator'
+import { resolveImageProfile } from '../images/profile-registry'
+
+describe('image profile resolution', () => {
+  it('migrates legacy upload transport without probing', () => {
+    const resolved = resolveImageProfile({
+      provider: {
+        id: 'gateway',
+        type: 'openai-compatible',
+        enabled: true,
+        baseURL: 'https://gateway.example/v1',
+        imageSizeFormat: 'ratio',
+        imageEditTransport: 'uploads',
+        imageUploadsURL: 'https://uploads.example/images'
+      },
+      model: { id: 'gateway:image', label: 'Image', description: '' }
+    })
+    assert.equal(resolved.profile.id, 'legacy-openai-compatible')
+    assert.equal(resolved.profile.request.editTransport, 'uploads')
+    assert.equal(
+      resolved.profile.endpoints.upload,
+      'https://uploads.example/images'
+    )
+    assert.equal(resolved.capabilitySources.output, 'legacy')
+  })
+
+  it('applies model capability overrides before provider defaults', () => {
+    const resolved = resolveImageProfile({
+      provider: {
+        id: 'openai',
+        type: 'openai',
+        enabled: true,
+        images: { profileId: 'openai-images' }
+      },
+      model: {
+        id: 'openai:gpt-image-1',
+        label: 'Image',
+        description: '',
+        images: { capabilityOverrides: { output: { maxCount: 1 } } }
+      }
+    })
+    assert.equal(resolved.capabilities.output.maxCount, 1)
+  })
+
+  it('rejects mask input when the profile does not support inpaint', () => {
+    const result = validateImageRequest(
+      {
+        operation: 'inpaint',
+        model: 'm',
+        prompt: 'p',
+        inputs: [
+          { attachmentId: 'source', role: 'source' },
+          { attachmentId: 'mask', role: 'mask' }
+        ]
+      },
+      {
+        operations: ['generate'],
+        input: {
+          maxSourceImages: 0,
+          maxReferenceImages: 0,
+          supportsMask: false,
+          acceptedMimeTypes: ['image/png']
+        },
+        output: { sizeMode: 'omit', maxCount: 1 },
+        lifecycle: {
+          mode: 'sync',
+          nativePreview: false,
+          cancellable: false
+        }
+      }
+    )
+    assert.equal(result.valid, false)
+    assert.equal(result.errors[0]?.code, 'unsupported_operation')
+  })
+})
