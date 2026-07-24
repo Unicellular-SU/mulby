@@ -5,6 +5,43 @@ import { ElectronImageSecretCodec } from '../images/secret-codec'
 import { ImageTaskStore } from '../images/task-store'
 
 describe('ImageTaskStore', () => {
+  it('persists transient preview events with a monotonic task revision', () => {
+    const db = new DatabaseSync(':memory:')
+    const store = new ImageTaskStore(db, { now: () => 50 })
+    const seen: unknown[] = []
+    store.setEventListener((_owner, event) => seen.push(event))
+    store.insert({
+      taskId: 'preview-task',
+      ownerPluginId: 'plugin-a',
+      operation: 'generate',
+      model: 'm',
+      providerId: 'p',
+      profileId: 'openai-images',
+      profileVersion: '1',
+      adapterId: 'openai-images',
+      adapterVersion: '1',
+      profileSnapshotEncrypted: Buffer.from('profile'),
+      requestEncrypted: Buffer.from('request'),
+      requestSummaryJson: '{}'
+    })
+
+    assert.equal(
+      store.publishEvent('preview-task', {
+        type: 'preview',
+        preview: {
+          image: 'data:image/png;base64,cHJldmlldw=='
+        }
+      }),
+      true
+    )
+    assert.equal(store.get('preview-task')?.revision, 1)
+    assert.equal(store.listEvents('preview-task').length, 1)
+    assert.equal(
+      (seen[0] as { type: string }).type,
+      'preview'
+    )
+  })
+
   it('sets the submit sentinel once and rejects a second submit claim', () => {
     const db = new DatabaseSync(':memory:')
     const store = new ImageTaskStore(db, { now: () => 100 })

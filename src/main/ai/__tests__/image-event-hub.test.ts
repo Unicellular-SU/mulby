@@ -126,4 +126,31 @@ describe('ImageEventHub', () => {
     )
     assert.deepEqual(seen, ['next'])
   })
+
+  it('tracks revisions independently for subscriptions spanning multiple tasks', () => {
+    const hub = new ImageEventHub()
+    const seen: string[] = []
+    hub.subscribe({
+      id: 'all',
+      owner: 'plugin-a',
+      send: (event) => seen.push(event.eventId)
+    })
+    hub.emit('plugin-a', {
+      eventId: 'task-a-high',
+      taskId: 'task-a',
+      revision: 20,
+      type: 'progress',
+      state: 'running',
+      timestamp: 1
+    })
+    hub.emit('plugin-a', {
+      eventId: 'task-b-first',
+      taskId: 'task-b',
+      revision: 1,
+      type: 'state_changed',
+      state: 'running',
+      timestamp: 2
+    })
+    assert.deepEqual(seen, ['task-a-high', 'task-b-first'])
+  })
 })

@@ -9,7 +9,6 @@ import type {
   AiEndpointType,
   AiOption,
   AiPolicyDebugInfo,
-  AiProviderConfig,
   AiSkillSelectionMeta,
   AiTokenBreakdown,
   AiToolContext,
@@ -22,7 +21,6 @@ import {
 } from './attachments'
 import { estimateTokens } from './tokens'
 import { getAllModels } from './models'
-import { getAiSettings } from './config'
 import { aiMcpService } from './mcp'
 import { aiSkillService } from './skills'
 import {
@@ -34,7 +32,6 @@ import {
 } from './service/stream-helpers'
 import {
   resolveExecutionProviderContext as resolveExecutionProviderContextHelper,
-  resolveModelConfig as resolveModelConfigHelper,
   resolveProviderById as resolveProviderByIdHelper
 } from './service/provider-helpers'
 import { resolveCompatBaseURL as resolveCompatBaseURLHelper } from './service/compat-base-url'
@@ -49,23 +46,6 @@ import {
 import { resolveGenerationParams as resolveGenerationParamsHelper } from './service/generation-params'
 import { createOpenAICompatBridge } from './service/openai-compat-bridge'
 import { buildTools as buildToolsHelper } from './service/tool-builders'
-import {
-  executeImageWithRetry as executeImageWithRetryHelper,
-  generateImageEditViaUploads as generateImageEditViaUploadsHelper,
-  generateImageWithDecodeFallback as generateImageWithDecodeFallbackHelper,
-  generateImageWithProgress as generateImageWithProgressHelper
-} from './service/image-pipeline'
-import { createPersistedImageStrategyCapabilities } from './service/image-strategy-persistence'
-import {
-  readImageStrategyCapabilitiesFromStore,
-  writeImageStrategyCapabilitiesToStore
-} from './service/image-strategy-store'
-import {
-  executeEditImageOrchestration,
-  executeGenerateImagesOrchestration,
-  executeGenerateImagesStreamOrchestration,
-  resolveImageProvider
-} from './service/image-orchestration'
 import { executeProviderCallOrchestration } from './service/provider-call-orchestration'
 import { executeProviderStreamOrchestration } from './service/provider-stream-orchestration'
 import {
@@ -73,7 +53,6 @@ import {
   createProviderStreamOrchestrationDeps
 } from './service/provider-orchestration-deps'
 import {
-  resolveImageModel as resolveImageModelResolver,
   resolveLanguageModel as resolveLanguageModelResolver
 } from './service/provider-model-resolvers'
 import {
@@ -90,6 +69,7 @@ import {
   prepareChatRequest,
   type PreparedChatRequest
 } from './service/request-preparation'
+import type { LegacyImageFacade } from './images/legacy-facade'
 import {
   createStreamRuntime,
   finishStreamRuntimeSuccess,
@@ -113,14 +93,9 @@ interface StreamCallbacks {
 }
 
 export class AiService {
+  private legacyImageFacade?: LegacyImageFacade
   private controllers = new Map<string, AbortController>()
   private requestMcpCallIds = new Map<string, Set<string>>()
-  private imageStrategyCapabilities = createPersistedImageStrategyCapabilities({
-    read: readImageStrategyCapabilitiesFromStore,
-    write: writeImageStrategyCapabilitiesToStore
-  })
-  /** 会话级参考图上传 URL 缓存（uploads 传输）：attachmentId → 图床 URL，避免同批参考图重复上传 */
-  private imageEditUploadUrlCache = new Map<string, string>()
   private toolExecutor?: (input: {
     name: string
     args: unknown
@@ -440,7 +415,11 @@ export class AiService {
     }
   }
 
-  abort(requestId: string): void {
+  async abort(
+    requestId: string,
+    owner?: AttachmentOwnerContext
+  ): Promise<void> {
+    await this.legacyImageFacade?.abort(requestId, owner)
     const controller = this.controllers.get(requestId)
     if (controller) {
       console.info('[AI] abort:request', { requestId })
@@ -454,6 +433,17 @@ export class AiService {
       console.info('[AI] abort:mcp-calls', { requestId, trackedCount })
     }
     abortTrackedMcpCallsHelper(this.requestMcpCallIds, requestId)
+  }
+
+  setLegacyImageFacade(facade: LegacyImageFacade): void {
+    this.legacyImageFacade = facade
+  }
+
+  private imageFacade(): LegacyImageFacade {
+    if (!this.legacyImageFacade) {
+      throw new Error('AI image platform is not configured')
+    }
+    return this.legacyImageFacade
   }
 
   async estimateTokens(input: { model?: string; messages: AiMessage[]; outputText?: string }): Promise<AiTokenBreakdown> {
@@ -515,58 +505,26 @@ export class AiService {
     await attachmentStore.delete(attachmentId, owner)
   }
 
-  async generateImages(input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
-    const resolved = resolveImageProvider({
-      stage: 'generateImages',
-      model: input.model,
-      providers: getAiSettings().providers,
-      resolveExecutionProviderContext: ({ modelId }) => resolveExecutionProviderContextHelper({ modelId })
-    })
-    return await executeGenerateImagesOrchestration({
-      ...input,
-      modelImageSizeFormat: resolveModelConfigHelper(input.model)?.imageSizeFormat,
-      providerType: resolved.providerType,
-      providerConfig: resolved.providerConfig,
-      methodAdapter: resolved.methodAdapter,
-      resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-      executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
-      generateImageWithProgress: (payload) => this.generateImageWithProgress(payload),
-      estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
-    })
+  async generateImages(
+    input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
+    owner?: AttachmentOwnerContext
+  ): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
+    return await this.imageFacade().generate(input, owner)
   }
 
   async generateImagesStream(
     input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
     onChunk: (chunk: AiImageGenerateProgressChunk) => void,
-    requestId?: string
+    requestId?: string,
+    owner?: AttachmentOwnerContext
   ): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
     const id = requestId || this.createRequestId()
-    const controller = new AbortController()
-    this.controllers.set(id, controller)
-
-    try {
-      const resolved = resolveImageProvider({
-        stage: 'generateImagesStream',
-        model: input.model,
-        providers: getAiSettings().providers,
-        resolveExecutionProviderContext: ({ modelId }) => resolveExecutionProviderContextHelper({ modelId })
-      })
-      return await executeGenerateImagesStreamOrchestration({
-        ...input,
-        modelImageSizeFormat: resolveModelConfigHelper(input.model)?.imageSizeFormat,
-        providerType: resolved.providerType,
-        providerConfig: resolved.providerConfig,
-        methodAdapter: resolved.methodAdapter,
-        abortSignal: controller.signal,
-        onChunk,
-        resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-        executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
-        generateImageWithProgress: (payload) => this.generateImageWithProgress(payload),
-        estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
-      })
-    } finally {
-      this.controllers.delete(id)
-    }
+    return await this.imageFacade().generateStream(
+      input,
+      onChunk,
+      id,
+      owner
+    )
   }
 
   async editImage(input: {
@@ -580,35 +538,8 @@ export class AiService {
     maskAttachmentId?: string
     /** 调用方自带请求 ID；传入后可用 ai.abort(requestId) 中止本次 edit */
     requestId?: string
-  }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
-    const id = input.requestId || this.createRequestId()
-    const controller = new AbortController()
-    this.controllers.set(id, controller)
-    try {
-      const resolved = resolveImageProvider({
-        stage: 'editImage',
-        model: input.model,
-        providers: getAiSettings().providers,
-        resolveExecutionProviderContext: ({ modelId }) => resolveExecutionProviderContextHelper({ modelId })
-      })
-      return await executeEditImageOrchestration({
-        ...input,
-        modelImageSizeFormat: resolveModelConfigHelper(input.model)?.imageSizeFormat,
-        modelImageEditTransport: resolveModelConfigHelper(input.model)?.imageEditTransport,
-        providerType: resolved.providerType,
-        providerConfig: resolved.providerConfig,
-        methodAdapter: resolved.methodAdapter,
-        abortSignal: controller.signal,
-        resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-        readAttachment: async (attachmentId) => await attachmentStore.read(attachmentId),
-        executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
-        generateImageWithDecodeFallback: (payload) => this.generateImageWithDecodeFallback(payload),
-        generateImageEditViaUploads: (payload) => this.generateImageEditViaUploads(payload),
-        estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
-      })
-    } finally {
-      this.controllers.delete(id)
-    }
+  }, owner?: AttachmentOwnerContext): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
+    return await this.imageFacade().edit(input, owner)
   }
 
   async testConnection(input?: TestConnectionInput): Promise<{ success: boolean; message?: string }> {
@@ -676,72 +607,8 @@ export class AiService {
     return await executeFetchModels(input, createFetchModelsDeps())
   }
 
-  private async executeImageWithRetry<T>(
-    stage: 'generateImages' | 'editImage',
-    execute: () => Promise<T>,
-    context: Record<string, unknown>,
-    abortSignal?: AbortSignal
-  ): Promise<T> {
-    return await executeImageWithRetryHelper(stage, execute, context, abortSignal)
-  }
-
-  private async generateImageWithProgress(input: {
-    modelKey: unknown
-    prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
-    size?: string
-    aspectRatio?: string
-    n?: number
-    providerType?: string
-    providerConfig?: AiProviderConfig
-    abortSignal?: AbortSignal
-    onChunk?: (chunk: AiImageGenerateProgressChunk) => void
-  }): Promise<{ images: string[] }> {
-    return await generateImageWithProgressHelper({
-      ...input,
-      imageStrategyCapabilities: this.imageStrategyCapabilities,
-      resolveCompatBaseURL: (baseURL?: string, providerType?: string) =>
-        resolveCompatBaseURLHelper(baseURL, providerType)
-    })
-  }
-
-  private async generateImageWithDecodeFallback(input: {
-    modelKey: unknown
-    prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
-    size?: string
-    aspectRatio?: string
-    n?: number
-    abortSignal?: AbortSignal
-  }): Promise<{ images: string[] }> {
-    return await generateImageWithDecodeFallbackHelper(input)
-  }
-
-  private async generateImageEditViaUploads(input: {
-    modelKey: unknown
-    prompt: string
-    imageAttachments: Array<{ attachmentId: string; data: unknown }>
-    size?: string
-    providerType?: string
-    providerConfig?: AiProviderConfig
-    abortSignal?: AbortSignal
-  }): Promise<{ images: string[] }> {
-    return await generateImageEditViaUploadsHelper({
-      ...input,
-      uploadUrlCache: this.imageEditUploadUrlCache,
-      resolveCompatBaseURL: (baseURL?: string, providerType?: string) =>
-        resolveCompatBaseURLHelper(baseURL, providerType)
-    })
-  }
-
   private resolveLanguageModel(modelId?: string): { model: string; modelKey: unknown } {
     return resolveLanguageModelResolver({
-      modelId,
-      resolveExecutionProviderContext: (targetModelId?: string, providerIdOverride?: string) =>
-        resolveExecutionProviderContextHelper({ modelId: targetModelId, providerIdOverride })
-    })
-  }
-
-  private resolveImageModel(modelId?: string): { model: string; modelKey: unknown } {
-    return resolveImageModelResolver({
       modelId,
       resolveExecutionProviderContext: (targetModelId?: string, providerIdOverride?: string) =>
         resolveExecutionProviderContextHelper({ modelId: targetModelId, providerIdOverride })

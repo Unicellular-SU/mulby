@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { createLegacyImageFacadeHarness } from './helpers/image-legacy-harness'
+
+describe('legacy image facade', () => {
+  it('returns Base64 images and legacy tokens from completed artifacts', async () => {
+    const harness = createLegacyImageFacadeHarness()
+    harness.completeWith(Buffer.from('img'), 'image/png')
+    const result = await harness.facade.generate({
+      prompt: 'page',
+      model: 'openai:gpt-image-1',
+      size: '1024x1536',
+      count: 1
+    })
+    assert.deepEqual(result.images, [
+      Buffer.from('img').toString('base64')
+    ])
+    assert.deepEqual(result.tokens, {
+      inputTokens: 0,
+      outputTokens: 0
+    })
+  })
+
+  it('maps native preview events and keeps the legacy request ID', async () => {
+    const harness = createLegacyImageFacadeHarness()
+    const chunks: unknown[] = []
+    const promise = harness.facade.generateStream(
+      { prompt: 'page', model: 'm' },
+      (chunk) => chunks.push(chunk),
+      'request-1'
+    )
+    harness.preview(
+      'request-1',
+      'data:image/png;base64,cHJldmlldw=='
+    )
+    harness.completeWith(
+      Buffer.from('final'),
+      'image/png',
+      'request-1'
+    )
+    await promise
+    assert.deepEqual(chunks[0], { __requestId: 'request-1' })
+    assert.equal((chunks[1] as { type: string }).type, 'preview')
+  })
+
+  it('maps edit requestId to task cancellation', async () => {
+    const harness = createLegacyImageFacadeHarness()
+    const pending = harness.facade.edit({
+      imageAttachmentId: 'source',
+      prompt: 'edit',
+      model: 'm',
+      requestId: 'edit-1'
+    })
+    await harness.facade.abort('edit-1')
+    await assert.rejects(pending, /cancel/i)
+  })
+})

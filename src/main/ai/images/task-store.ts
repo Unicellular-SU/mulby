@@ -559,6 +559,86 @@ export class ImageTaskStore {
       })
   }
 
+  publishEvent(
+    taskId: string,
+    input: {
+      type: 'progress' | 'preview' | 'warning'
+      progress?: number
+      preview?: AiImageTaskEvent['preview']
+      error?: AiImageTaskError
+    }
+  ): boolean {
+    let published:
+      | {
+          ownerPluginId: string
+          clientTag?: string
+          event: AiImageTaskEvent
+        }
+      | undefined
+    const changed = this.atomic(() => {
+      const updatedAt = this.now()
+      const updated = this.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET revision = revision + 1,
+               progress = COALESCE(?, progress),
+               updated_at = ?
+           WHERE task_id = ?`
+        )
+        .run(input.progress ?? null, updatedAt, taskId)
+      if (Number(updated.changes || 0) !== 1) return false
+      const task = this.get(taskId)
+      if (!task) throw new Error(`Image task not found: ${taskId}`)
+      const eventId = randomUUID()
+      const payload = {
+        state: task.state,
+        ...(input.progress !== undefined
+          ? { progress: input.progress }
+          : {}),
+        ...(input.preview ? { preview: input.preview } : {}),
+        ...(input.error ? { error: input.error } : {})
+      }
+      this.db
+        .prepare(
+          `INSERT INTO ai_image_task_events (
+            event_id, task_id, revision, type, payload_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          eventId,
+          taskId,
+          task.revision,
+          input.type,
+          JSON.stringify(payload),
+          updatedAt
+        )
+      published = {
+        ownerPluginId: task.ownerPluginId,
+        clientTag: task.clientTag,
+        event: {
+          eventId,
+          taskId,
+          revision: task.revision,
+          type: input.type,
+          state: task.state,
+          progress: input.progress ?? task.progress,
+          preview: input.preview,
+          error: input.error,
+          timestamp: updatedAt
+        }
+      }
+      return true
+    })
+    if (changed && published && this.eventListener) {
+      this.eventListener(
+        published.ownerPluginId,
+        published.event,
+        published.clientTag
+      )
+    }
+    return changed
+  }
+
   addArtifact(record: ImageArtifactRecord): void {
     let published:
       | {

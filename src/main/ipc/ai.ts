@@ -244,9 +244,9 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
     return { requestId }
   })
 
-  ipcMain.handle('ai:abort', async (_event: IpcMainInvokeEvent, requestId: string) => {
+  ipcMain.handle('ai:abort', async (event: IpcMainInvokeEvent, requestId: string) => {
     console.info('[AI] IPC ai:abort received', { requestId })
-    aiService.abort(requestId)
+    await aiService.abort(requestId, resolveImageOwnerContext(event))
   })
 
   ipcMain.handle('ai:models:all', async (_event, filter?: unknown) => {
@@ -442,7 +442,8 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
   ipcMain.handle('ai:images:generate', async (event, input) => {
     const startedAt = Date.now()
     try {
-      const result = await aiService.generateImages(input)
+      const owner = resolveImageOwnerContext(event)
+      const result = await aiService.generateImages(input, owner)
       reportAiOp(event, 'images.generate', input, result, undefined, startedAt)
       return result
     } catch (error) {
@@ -454,6 +455,7 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
   ipcMain.handle('ai:images:generate:stream', async (event, input) => {
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const startedAt = Date.now()
+    const owner = resolveImageOwnerContext(event)
     setTimeout(() => {
       aiService
         .generateImagesStream(
@@ -469,7 +471,8 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
             })
             event.sender.send('ai:images:chunk', requestId, chunk)
           },
-          requestId
+          requestId,
+          owner
         )
         .then((result) => {
           event.sender.send('ai:images:end', requestId, result)
@@ -486,7 +489,8 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
   ipcMain.handle('ai:images:edit', async (event, input) => {
     const startedAt = Date.now()
     try {
-      const result = await aiService.editImage(input)
+      const owner = resolveImageOwnerContext(event)
+      const result = await aiService.editImage(input, owner)
       reportAiOp(event, 'images.edit', input, result, undefined, startedAt)
       return result
     } catch (error) {

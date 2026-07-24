@@ -637,13 +637,16 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
               onChunk: (chunk: AiMessage) => onChunk(chunk)
             },
             requestId
-          )
+        )
         return toAbortablePromise(promise, () => {
-          void aiService.abort(requestId)
+          void aiService.abort(requestId, {
+            ownerPluginId: pluginName
+          })
         })
       },
       allModels: async (filter?: AiModelsFilter) => aiService.allModels(filter),
-      abort: (requestId: string) => aiService.abort(requestId),
+      abort: (requestId: string) =>
+        aiService.abort(requestId, { ownerPluginId: pluginName }),
       skills: {
         listEnabled: async () => {
           await aiSkillService.ensureCatalogLoaded()
@@ -678,15 +681,25 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
         estimate: async (input: { model?: string; messages: AiMessage[]; outputText?: string }) => await aiService.estimateTokens(input)
       },
       images: {
-        generate: async (input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }) => await aiService.generateImages(input),
+        generate: async (input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }) =>
+          await aiService.generateImages(input, {
+            ownerPluginId: pluginName
+          }),
         generateStream: (
           input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
           onChunk: (chunk: AiImageGenerateProgressChunk) => void
         ) => {
           const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-          const promise = aiService.generateImagesStream(input, onChunk, requestId)
+          const promise = aiService.generateImagesStream(
+            input,
+            onChunk,
+            requestId,
+            { ownerPluginId: pluginName }
+          )
           return toAbortablePromise(promise, () => {
-            void aiService.abort(requestId)
+            void aiService.abort(requestId, {
+              ownerPluginId: pluginName
+            })
           })
         },
         edit: async (input: {
@@ -698,7 +711,10 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
           aspectRatio?: string
           maskAttachmentId?: string
           requestId?: string
-        }) => await aiService.editImage(input)
+        }) =>
+          await aiService.editImage(input, {
+            ownerPluginId: pluginName
+          })
       },
     },
     // Task Scheduler API

@@ -10,7 +10,8 @@ export interface ImageEventSubscriber {
 }
 
 interface StoredSubscriber extends ImageEventSubscriber {
-  lastRevision: number
+  initialRevision: number
+  lastRevisionByTask: Map<string, number>
   progressSentAt: Map<string, number>
 }
 
@@ -35,7 +36,8 @@ export class ImageEventHub {
     }
     this.subscribers.set(input.id, {
       ...input,
-      lastRevision: input.sinceRevision ?? -1,
+      initialRevision: input.sinceRevision ?? -1,
+      lastRevisionByTask: new Map(),
       progressSentAt: new Map()
     })
   }
@@ -85,7 +87,10 @@ export class ImageEventHub {
       ) {
         continue
       }
-      if (event.revision <= subscriber.lastRevision) continue
+      const lastRevision =
+        subscriber.lastRevisionByTask.get(event.taskId) ??
+        subscriber.initialRevision
+      if (event.revision <= lastRevision) continue
 
       if (event.type === 'progress') {
         const lastSentAt =
@@ -98,7 +103,7 @@ export class ImageEventHub {
         subscriber.progressSentAt.delete(event.taskId)
       }
 
-      subscriber.lastRevision = event.revision
+      subscriber.lastRevisionByTask.set(event.taskId, event.revision)
       try {
         subscriber.send(event)
       } catch {

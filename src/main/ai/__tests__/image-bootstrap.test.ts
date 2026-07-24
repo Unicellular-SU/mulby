@@ -7,6 +7,7 @@ import { describe, it } from 'node:test'
 import type { AiSettings } from '../../../shared/types/ai'
 import { AttachmentStore } from '../attachments'
 import { createImagePlatform } from '../images/bootstrap'
+import { LegacyImageFacade } from '../images/legacy-facade'
 
 const ONE_PIXEL_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
@@ -149,5 +150,75 @@ describe('image platform bootstrap', () => {
         ownerPluginId: 'plugin-a'
       })
     )
+  })
+
+  it('routes a legacy generate call through one production task submission', async () => {
+    const root = await mkdtemp(
+      join(tmpdir(), 'mulby-image-legacy-bootstrap-')
+    )
+    const db = new DatabaseSync(':memory:')
+    const provider = {
+      id: 'local-gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: 'http://127.0.0.1:4567/v1',
+      images: {
+        profileId: 'openai-compatible-images',
+        allowInsecureLocalhost: true
+      }
+    }
+    const settings = {
+      providers: [provider],
+      models: []
+    } as AiSettings
+    const attachmentStore = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      secretCodec: codec
+    })
+    let networkCalls = 0
+    const platform = createImagePlatform({
+      db,
+      attachmentStore,
+      getSettings: () => settings,
+      resolveProviderRuntime: () => ({
+        providerType: 'openai-compatible',
+        providerConfig: provider
+      }),
+      secretCodec: codec,
+      artifactRoot: () => join(root, 'artifacts'),
+      fetchImpl: async () => {
+        networkCalls += 1
+        return new Response(
+          JSON.stringify({
+            data: [{ b64_json: ONE_PIXEL_PNG }]
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          }
+        )
+      }
+    })
+    const facade = new LegacyImageFacade({
+      tasks: platform.tasks,
+      attachments: attachmentStore,
+      worker: platform.worker
+    })
+
+    const result = await facade.generate({
+      model: 'local-gateway:image-model',
+      prompt: 'draw',
+      size: '1024x1024',
+      count: 1
+    })
+
+    assert.equal(networkCalls, 1)
+    assert.deepEqual(result.images, [ONE_PIXEL_PNG])
+    assert.deepEqual(result.tokens, {
+      inputTokens: 0,
+      outputTokens: 0
+    })
   })
 })

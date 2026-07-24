@@ -224,6 +224,7 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
           return new Promise<{ images: string[]; tokens: { inputTokens: number; outputTokens: number } }>((resolve, reject) => {
             const onData = (_event: unknown, id: string, chunk: AiImageGenerateProgressChunk) => {
               if (id !== requestId) return
+              if (chunk.__requestId) return
               onChunk(chunk)
             }
             const onEnd = (

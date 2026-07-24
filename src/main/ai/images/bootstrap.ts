@@ -16,6 +16,7 @@ import { buildApiKeyScope } from '../service/utils'
 import type {
   AdapterHttpPlan,
   AdapterHttpResponse,
+  AdapterStreamEvent,
   AdapterSubmitPlan,
   AdapterSubmitResult,
   AiImageAdapter
@@ -246,18 +247,22 @@ async function executeHttpPlan(input: {
 function parseSseSubmit(
   adapter: AiImageAdapter,
   response: AdapterHttpResponse,
-  execution: ResolvedImageExecution
+  execution: ResolvedImageExecution,
+  onEvent: (event: AdapterStreamEvent) => void
 ): AdapterSubmitResult {
   const events = Array.isArray(response.body) ? response.body : []
-  for (let index = events.length - 1; index >= 0; index -= 1) {
+  let completed: AdapterSubmitResult | undefined
+  for (let index = 0; index < events.length; index += 1) {
     const parsed = adapter.parseStreamEvent?.(
       events[index],
       execution.profile.profile
     )
+    if (parsed) onEvent(parsed)
     if (parsed?.type === 'completed') {
-      return { kind: 'completed', outputs: parsed.outputs }
+      completed = { kind: 'completed', outputs: parsed.outputs }
     }
   }
+  if (completed) return completed
   const last = events.at(-1)
   if (last !== undefined) {
     return adapter.parseSubmit(
@@ -373,6 +378,7 @@ export function createImagePlatform(
   const executeSubmit = async (
     plan: AdapterSubmitPlan,
     context: {
+      taskId: string
       execution: ResolvedImageExecution
     }
   ): Promise<AdapterSubmitResult> => {
@@ -387,7 +393,35 @@ export function createImagePlatform(
         return parseSseSubmit(
           adapter,
           response,
-          context.execution
+          context.execution,
+          (event) => {
+            if (event.type === 'progress') {
+              const progress =
+                event.progress !== undefined &&
+                event.progress > 1
+                  ? event.progress / 100
+                  : event.progress
+              store.publishEvent(context.taskId, {
+                type: 'progress',
+                progress
+              })
+              return
+            }
+            if (
+              event.type === 'preview' &&
+              event.output.base64
+            ) {
+              store.publishEvent(context.taskId, {
+                type: 'preview',
+                preview: {
+                  image: `data:${event.output.mimeType || 'image/png'};base64,${event.output.base64}`,
+                  index: event.index,
+                  mimeType:
+                    event.output.mimeType || 'image/png'
+                }
+              })
+            }
+          }
         )
       }
       return adapter.parseSubmit(
