@@ -1,7 +1,5 @@
 import type {
   AiEndpointType,
-  AiImageEditTransport,
-  AiImageSizeFormat,
   AiModelCapability,
   AiModelType,
   AiProviderConfig
@@ -33,63 +31,247 @@ export const ENDPOINT_TYPE_OPTIONS: AiEndpointType[] = [
   'jina-rerank'
 ]
 
-export const IMAGE_SIZE_FORMAT_OPTIONS: AiImageSizeFormat[] = [
-  'pixels',
-  'ratio',
-  'omit'
-]
-
-export const IMAGE_SIZE_FORMAT_LABELS: Record<AiImageSizeFormat, string> = {
-  pixels: '像素',
-  ratio: '比例',
-  omit: '省略'
-}
-
-export const IMAGE_EDIT_TRANSPORT_OPTIONS: AiImageEditTransport[] = [
-  'multipart',
-  'uploads'
-]
-
-export const IMAGE_EDIT_TRANSPORT_LABELS: Record<AiImageEditTransport, string> = {
-  multipart: 'multipart（OpenAI 标准）',
-  uploads: '先上传图床（uploads）'
-}
-
-export type AiImageEnginePreset = 'openai-standard' | 'openai-task' | 'gemini' | 'custom'
-
-export const IMAGE_ENGINE_PRESET_OPTIONS: AiImageEnginePreset[] = [
-  'openai-standard',
-  'openai-task',
-  'gemini',
+export const IMAGE_PROFILE_OPTIONS = [
+  'openai-images',
+  'azure-openai-images',
+  'gemini-images',
+  'openai-compatible-images',
+  'async-job-images',
+  'multipart-images',
   'custom'
-]
+] as const
 
-export const IMAGE_ENGINE_PRESET_LABELS: Record<AiImageEnginePreset, string> = {
-  'openai-standard': 'OpenAI 标准（同步）',
-  'openai-task': 'OpenAI 兼容·任务制',
-  gemini: 'Gemini 协议',
+export type AiImageProfileOption =
+  (typeof IMAGE_PROFILE_OPTIONS)[number]
+
+export const IMAGE_PROFILE_LABELS: Record<
+  AiImageProfileOption,
+  string
+> = {
+  'openai-images': 'OpenAI Images',
+  'azure-openai-images': 'Azure OpenAI Images',
+  'gemini-images': 'Gemini Images',
+  'openai-compatible-images': 'OpenAI 兼容（同步 JSON）',
+  'async-job-images': '异步任务制',
+  'multipart-images': 'Multipart 图片编辑',
   custom: '自定义'
 }
 
-/** 由供应商现有字段反推引擎预设：与某预设完全匹配则返回该预设，否则 'custom' */
-export function resolveImageEnginePreset(provider: Partial<AiProviderConfig>): AiImageEnginePreset {
-  if (provider.imageSizeFormat === 'pixels' && provider.imageEditTransport === 'multipart') return 'openai-standard'
-  if (provider.imageSizeFormat === 'ratio' && provider.imageEditTransport === 'uploads') return 'openai-task'
-  if (provider.imageSizeFormat === 'ratio' && provider.imageEditTransport === undefined) return 'gemini'
-  return 'custom'
+export interface AiImageProfileSummary {
+  operations: string
+  sizeMode: string
+  formats: string
+  maxCount: string
+  lifecycle: string
+  nativePreview: string
+  cancellable: string
+  capabilitySource: string
+  requiresConfirmation: boolean
 }
 
-/** 预设 → 字段批量写入（纯 UI 快捷方式，不加新配置字段）；'custom' 不改任何字段 */
-export function imageEnginePresetPatch(preset: AiImageEnginePreset): Partial<AiProviderConfig> {
-  switch (preset) {
-    case 'openai-standard':
-      return { imageSizeFormat: 'pixels', imageEditTransport: 'multipart' }
-    case 'openai-task':
-      return { imageSizeFormat: 'ratio', imageEditTransport: 'uploads' }
+const IMAGE_PROFILE_SUMMARIES: Record<
+  Exclude<AiImageProfileOption, 'custom'>,
+  Omit<AiImageProfileSummary, 'capabilitySource' | 'requiresConfirmation'>
+> = {
+  'openai-images': {
+    operations: '生成、编辑、局部重绘、变体',
+    sizeMode: '精确像素',
+    formats: 'PNG、JPEG、WebP',
+    maxCount: '10',
+    lifecycle: '同步',
+    nativePreview: '否',
+    cancellable: '否'
+  },
+  'azure-openai-images': {
+    operations: '生成、编辑、局部重绘',
+    sizeMode: '精确像素',
+    formats: 'PNG、JPEG、WebP',
+    maxCount: '10',
+    lifecycle: '同步',
+    nativePreview: '否',
+    cancellable: '否'
+  },
+  'gemini-images': {
+    operations: '生成、编辑',
+    sizeMode: '宽高比 / 分辨率',
+    formats: 'PNG、JPEG',
+    maxCount: '4',
+    lifecycle: '同步',
+    nativePreview: '否',
+    cancellable: '否'
+  },
+  'openai-compatible-images': {
+    operations: '生成、编辑',
+    sizeMode: '精确像素',
+    formats: 'PNG、JPEG、WebP',
+    maxCount: '10',
+    lifecycle: '同步',
+    nativePreview: '否',
+    cancellable: '否'
+  },
+  'async-job-images': {
+    operations: '生成、编辑',
+    sizeMode: '精确像素',
+    formats: 'PNG、JPEG、WebP',
+    maxCount: '10',
+    lifecycle: '异步任务',
+    nativePreview: '否',
+    cancellable: '按 Profile 声明'
+  },
+  'multipart-images': {
+    operations: '生成、编辑、局部重绘',
+    sizeMode: '精确像素',
+    formats: 'PNG、JPEG、WebP',
+    maxCount: '10',
+    lifecycle: '同步',
+    nativePreview: '否',
+    cancellable: '否'
+  }
+}
+
+const IMAGE_OPERATION_LABELS: Record<string, string> = {
+  generate: '生成',
+  edit: '编辑',
+  inpaint: '局部重绘',
+  variation: '变体'
+}
+
+const IMAGE_FORMAT_LABELS: Record<string, string> = {
+  png: 'PNG',
+  jpeg: 'JPEG',
+  webp: 'WebP'
+}
+
+function imageSizeModeLabel(mode: string): string {
+  if (mode === 'exact') return '精确像素'
+  if (mode === 'ratio') return '宽高比'
+  if (mode === 'resolution') return '分辨率'
+  return '省略'
+}
+
+function imageLifecycleLabel(mode: string): string {
+  if (mode === 'async') return '异步任务'
+  if (mode === 'stream') return '流式'
+  return '同步'
+}
+
+export function defaultImageProfileId(
+  provider: Partial<AiProviderConfig>
+): Exclude<AiImageProfileOption, 'custom'> | 'custom' {
+  switch (provider.type || provider.id) {
+    case 'openai':
+      return 'openai-images'
+    case 'azure':
+    case 'azure-openai':
+      return 'azure-openai-images'
+    case 'google':
     case 'gemini':
-      return { imageSizeFormat: 'ratio', imageEditTransport: undefined }
+      return 'gemini-images'
     default:
-      return {}
+      return provider.type === 'custom' || provider.id === 'custom'
+        ? 'custom'
+        : 'openai-compatible-images'
+  }
+}
+
+export function resolveImageProfileOption(
+  provider: Partial<AiProviderConfig>
+): AiImageProfileOption | 'legacy-openai-compatible' {
+  const profileId = provider.images?.profileId
+  if (profileId === 'legacy-openai-compatible') return profileId
+  if (
+    profileId &&
+    IMAGE_PROFILE_OPTIONS.includes(
+      profileId as AiImageProfileOption
+    )
+  ) {
+    return profileId as AiImageProfileOption
+  }
+  return profileId ? 'custom' : defaultImageProfileId(provider)
+}
+
+export function imageProfilePatch(
+  provider: Partial<AiProviderConfig>,
+  option: AiImageProfileOption
+): Partial<AiProviderConfig> {
+  return {
+    images: {
+      ...provider.images,
+      profileId: option
+    }
+  }
+}
+
+export function getImageProfileSummary(
+  provider: Partial<AiProviderConfig>
+): AiImageProfileSummary {
+  const selected = resolveImageProfileOption(provider)
+  const hasOverrides = Boolean(
+    provider.images?.capabilityOverrides
+  )
+  if (
+    selected === 'custom' ||
+    selected === 'legacy-openai-compatible'
+  ) {
+    const legacy = selected === 'legacy-openai-compatible'
+    return {
+      operations: legacy ? '生成、编辑' : '由自定义 Profile 声明',
+      sizeMode:
+        provider.imageSizeFormat === 'ratio'
+          ? '宽高比'
+          : provider.imageSizeFormat === 'omit'
+            ? '省略'
+            : legacy
+              ? '精确像素'
+              : '由自定义 Profile 声明',
+      formats: legacy
+        ? '由服务响应决定'
+        : '由自定义 Profile 声明',
+      maxCount: legacy ? '按旧配置' : '由自定义 Profile 声明',
+      lifecycle: legacy ? '按旧网关配置' : '由自定义 Profile 声明',
+      nativePreview: '按 Profile 声明',
+      cancellable: '按 Profile 声明',
+      capabilitySource: legacy ? '旧配置迁移' : '自定义 Profile',
+      requiresConfirmation: true
+    }
+  }
+  const base = IMAGE_PROFILE_SUMMARIES[selected]
+  const overrides = provider.images?.capabilityOverrides
+  return {
+    operations: overrides?.operations
+      ? overrides.operations
+          .map((operation) => IMAGE_OPERATION_LABELS[operation] || operation)
+          .join('、')
+      : base.operations,
+    sizeMode: overrides?.output?.sizeMode
+      ? imageSizeModeLabel(overrides.output.sizeMode)
+      : base.sizeMode,
+    formats: overrides?.output?.formats
+      ? overrides.output.formats
+          .map((format) => IMAGE_FORMAT_LABELS[format] || format)
+          .join('、')
+      : base.formats,
+    maxCount:
+      overrides?.output?.maxCount === undefined
+        ? base.maxCount
+        : String(overrides.output.maxCount),
+    lifecycle: overrides?.lifecycle?.mode
+      ? imageLifecycleLabel(overrides.lifecycle.mode)
+      : base.lifecycle,
+    nativePreview:
+      overrides?.lifecycle?.nativePreview === undefined
+        ? base.nativePreview
+        : overrides.lifecycle.nativePreview
+          ? '是'
+          : '否',
+    cancellable:
+      overrides?.lifecycle?.cancellable === undefined
+        ? base.cancellable
+        : overrides.lifecycle.cancellable
+          ? '是'
+          : '否',
+    capabilitySource: hasOverrides ? 'Provider 覆盖' : '内置 Profile',
+    requiresConfirmation: false
   }
 }
 

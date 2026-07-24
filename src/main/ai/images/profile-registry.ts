@@ -257,16 +257,6 @@ export function getBuiltinImageProfile(id: string): AiImageProviderProfile {
   return cloneProfile(profile)
 }
 
-function hasLegacyImageConfig(provider: AiProviderConfig, model?: AiModel): boolean {
-  return Boolean(
-    provider.imageSizeFormat ||
-      provider.imageEditTransport ||
-      provider.imageUploadsURL ||
-      model?.imageSizeFormat ||
-      model?.imageEditTransport
-  )
-}
-
 function defaultProfileId(provider: AiProviderConfig): string {
   switch (provider.type || provider.id) {
     case 'openai':
@@ -388,7 +378,19 @@ export function resolveImageProfile(input: {
   model?: AiModel
 }): ResolvedImageProfile {
   const { provider, model } = input
-  const legacy = hasLegacyImageConfig(provider, model)
+  const providerLegacy = Boolean(
+    provider.images?.profileId === 'legacy-openai-compatible' ||
+      (!provider.images &&
+        (provider.imageSizeFormat ||
+          provider.imageEditTransport ||
+          provider.imageUploadsURL))
+  )
+  const modelLegacy = Boolean(
+    model?.images?.profileId === 'legacy-openai-compatible' ||
+      (!model?.images &&
+        (model?.imageSizeFormat || model?.imageEditTransport))
+  )
+  const legacy = providerLegacy || modelLegacy
   const migrated = legacy ? migrateLegacyImageConfig(input) : undefined
   const providerImages = provider.images || migrated?.providerImages
   const modelImages = model?.images || migrated?.modelImages
@@ -413,13 +415,20 @@ export function resolveImageProfile(input: {
     }
   }
 
-  if (legacy) {
+  if (providerLegacy) {
     profile.request.sizeMode =
       migrated?.providerImages.capabilityOverrides?.output?.sizeMode ||
       profile.request.sizeMode
     profile.request.editTransport =
-      model?.imageEditTransport ||
       provider.imageEditTransport ||
+      profile.request.editTransport
+  }
+  if (modelLegacy) {
+    profile.request.sizeMode =
+      migrated?.modelImages?.capabilityOverrides?.output?.sizeMode ||
+      profile.request.sizeMode
+    profile.request.editTransport =
+      model?.imageEditTransport ||
       profile.request.editTransport
   }
 
@@ -435,32 +444,38 @@ export function resolveImageProfile(input: {
 
   const capabilitySources: ResolvedImageProfile['capabilitySources'] = {
     operations: modelImages?.capabilityOverrides?.operations
-      ? 'model'
+      ? modelLegacy
+        ? 'legacy'
+        : 'model'
       : providerImages?.capabilityOverrides?.operations
-        ? legacy
+        ? providerLegacy
           ? 'legacy'
           : 'provider'
         : 'profile',
     input: modelImages?.capabilityOverrides?.input
-      ? 'model'
+      ? modelLegacy
+        ? 'legacy'
+        : 'model'
       : providerImages?.capabilityOverrides?.input
-        ? legacy
+        ? providerLegacy
           ? 'legacy'
           : 'provider'
         : 'profile',
     output: modelImages?.capabilityOverrides?.output
-      ? legacy && !model?.images
+      ? modelLegacy
         ? 'legacy'
         : 'model'
       : providerImages?.capabilityOverrides?.output
-        ? legacy
+        ? providerLegacy
           ? 'legacy'
           : 'provider'
         : 'profile',
     lifecycle: modelImages?.capabilityOverrides?.lifecycle
-      ? 'model'
+      ? modelLegacy
+        ? 'legacy'
+        : 'model'
       : providerImages?.capabilityOverrides?.lifecycle
-        ? legacy
+        ? providerLegacy
           ? 'legacy'
           : 'provider'
         : 'profile'

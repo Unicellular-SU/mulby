@@ -1,4 +1,4 @@
-import type { AiImageEditTransport, AiImageSizeFormat, AiProviderConfig, AiModelParameters, AiSettings } from '../../../shared/types/ai'
+import type { AiProviderConfig, AiModelParameters, AiSettings } from '../../../shared/types/ai'
 import type { ProviderValidationResult } from '../../../shared/ai/providerValidation'
 import SliderWithTicks from '../SliderWithTicks'
 import UnifiedSelect from '../UnifiedSelect'
@@ -6,22 +6,19 @@ import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_TEMPERATURE,
   DEFAULT_TOP_P,
-  IMAGE_EDIT_TRANSPORT_LABELS,
-  IMAGE_EDIT_TRANSPORT_OPTIONS,
-  IMAGE_ENGINE_PRESET_LABELS,
-  IMAGE_ENGINE_PRESET_OPTIONS,
-  IMAGE_SIZE_FORMAT_LABELS,
-  IMAGE_SIZE_FORMAT_OPTIONS,
+  IMAGE_PROFILE_LABELS,
+  IMAGE_PROFILE_OPTIONS,
   PROVIDER_TYPE_LABELS,
   Switch,
   formatNumber,
   formatStopSequences,
+  getImageProfileSummary,
   getProviderTypeOptions,
-  imageEnginePresetPatch,
+  imageProfilePatch,
   parseOptionalNumber,
   parseStopSequences,
-  resolveImageEnginePreset,
-  type AiImageEnginePreset
+  resolveImageProfileOption,
+  type AiImageProfileOption
 } from './shared'
 
 interface ProviderConfigPanelProps {
@@ -89,6 +86,15 @@ export default function ProviderConfigPanel({
     )
   }
 
+  const selectedImageProfile =
+    resolveImageProfileOption(selectedProvider)
+  const imageProfileSummary =
+    getImageProfileSummary(selectedProvider)
+  const requiresConfirmation =
+    imageProfileSummary.requiresConfirmation
+  const customImageProfile =
+    selectedImageProfile === 'custom'
+
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -103,9 +109,14 @@ export default function ProviderConfigPanel({
             className={`${pillClass} no-drag`}
             onClick={onTestConnection}
             disabled={isTestingConnection || !selectedProviderValidation.canTestConnection}
-            title={selectedProviderValidation.testConnectionHint || '测试连接'}
+            title={
+              selectedProviderValidation.testConnectionHint ||
+              '测试连接（可能计费）'
+            }
           >
-            {isTestingConnection ? '测试中…' : '测试连接'}
+            {isTestingConnection
+              ? '测试中…'
+              : '测试连接（可能计费）'}
           </button>
           <button
             className={selectedProvider.enabled ? primaryPillClass : pillClass}
@@ -199,65 +210,128 @@ export default function ProviderConfigPanel({
         </div>
       )}
       <details className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
-        <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">高级（兼容性）</summary>
+        <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">
+          图片协议与能力
+        </summary>
         <div className="mt-3 flex flex-col gap-1">
-          <label className="text-[11px] text-slate-500 dark:text-slate-400">图像引擎预设</label>
+          <label className="text-[11px] text-slate-500 dark:text-slate-400">
+            图片协议
+          </label>
           <UnifiedSelect
-            value={resolveImageEnginePreset(selectedProvider)}
-            onChange={(e) => onUpdateSelectedProvider(imageEnginePresetPatch(e.target.value as AiImageEnginePreset))}
+            value={selectedImageProfile}
+            onChange={(e) =>
+              onUpdateSelectedProvider(
+                imageProfilePatch(
+                  selectedProvider,
+                  e.target.value as AiImageProfileOption
+                )
+              )
+            }
           >
-            {IMAGE_ENGINE_PRESET_OPTIONS.map((preset) => (
-              <option key={preset} value={preset}>
-                {IMAGE_ENGINE_PRESET_LABELS[preset]}
+            {selectedImageProfile ===
+              'legacy-openai-compatible' && (
+              <option value="legacy-openai-compatible">
+                旧配置迁移（兼容模式）
+              </option>
+            )}
+            {IMAGE_PROFILE_OPTIONS.map((profileId) => (
+              <option key={profileId} value={profileId}>
+                {IMAGE_PROFILE_LABELS[profileId]}
               </option>
             ))}
           </UnifiedSelect>
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-1">
-            <label className="text-[11px] text-slate-500 dark:text-slate-400">图像尺寸格式</label>
-            <UnifiedSelect
-              value={selectedProvider.imageSizeFormat || ''}
-              onChange={(e) => onUpdateSelectedProvider({
-                imageSizeFormat: (e.target.value || undefined) as AiImageSizeFormat | undefined
-              })}
-            >
-              <option value="">自动（按协议推导）</option>
-              {IMAGE_SIZE_FORMAT_OPTIONS.map((format) => (
-                <option key={format} value={format}>
-                  {IMAGE_SIZE_FORMAT_LABELS[format]}
-                </option>
-              ))}
-            </UnifiedSelect>
+        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 rounded-2xl border border-slate-200/80 bg-white p-3 text-xs dark:border-slate-800/80 dark:bg-slate-950">
+          <div>
+            <span className="text-slate-400">支持操作：</span>
+            {imageProfileSummary.operations}
           </div>
-          <div className="flex flex-col gap-1">
-            <label className="text-[11px] text-slate-500 dark:text-slate-400">参考图传输方式</label>
-            <UnifiedSelect
-              value={selectedProvider.imageEditTransport || ''}
-              onChange={(e) => onUpdateSelectedProvider({
-                imageEditTransport: (e.target.value || undefined) as AiImageEditTransport | undefined
-              })}
-            >
-              <option value="">自动（multipart，OpenAI 标准）</option>
-              {IMAGE_EDIT_TRANSPORT_OPTIONS.map((transport) => (
-                <option key={transport} value={transport}>
-                  {IMAGE_EDIT_TRANSPORT_LABELS[transport]}
-                </option>
-              ))}
-            </UnifiedSelect>
+          <div>
+            <span className="text-slate-400">尺寸模式：</span>
+            {imageProfileSummary.sizeMode}
           </div>
-          {selectedProvider.imageEditTransport === 'uploads' && (
-            <div className="flex flex-col gap-1 sm:col-span-2">
-              <label className="text-[11px] text-slate-500 dark:text-slate-400">图床接口地址（可选）</label>
-              <input
-                className={inputClass}
-                placeholder={`默认 ${(selectedProvider.baseURL || '').replace(/\/+$/, '') || '<baseURL>'}/uploads/images`}
-                value={selectedProvider.imageUploadsURL || ''}
-                onChange={(e) => onUpdateSelectedProvider({ imageUploadsURL: e.target.value || undefined })}
-              />
-            </div>
-          )}
+          <div>
+            <span className="text-slate-400">输出格式：</span>
+            {imageProfileSummary.formats}
+          </div>
+          <div>
+            <span className="text-slate-400">最大张数：</span>
+            {imageProfileSummary.maxCount}
+          </div>
+          <div>
+            <span className="text-slate-400">生命周期：</span>
+            {imageProfileSummary.lifecycle}
+          </div>
+          <div>
+            <span className="text-slate-400">原生预览：</span>
+            {imageProfileSummary.nativePreview}
+          </div>
+          <div>
+            <span className="text-slate-400">可取消：</span>
+            {imageProfileSummary.cancellable}
+          </div>
+          <div>
+            <span className="text-slate-400">能力来源：</span>
+            {imageProfileSummary.capabilitySource}
+          </div>
         </div>
+        {requiresConfirmation && (
+          <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-200">
+            需要确认：自定义或旧网关的协议能力无法通过免费探测可靠判断，请核对 Profile 后再发起可能计费的图片请求。
+          </div>
+        )}
+        {customImageProfile && (
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <input
+              className={inputClass}
+              placeholder="自定义 Profile ID"
+              value={selectedProvider.images?.profileId || ''}
+              onChange={(e) =>
+                onUpdateSelectedProvider({
+                  images: {
+                    ...selectedProvider.images,
+                    profileId: e.target.value
+                  }
+                })
+              }
+            />
+            {(
+              [
+                ['generate', '生成端点覆盖'],
+                ['edit', '编辑端点覆盖'],
+                ['upload', '上传端点覆盖'],
+                ['poll', '轮询端点覆盖'],
+                ['cancel', '取消端点覆盖']
+              ] as const
+            ).map(([key, placeholder]) => (
+              <input
+                key={key}
+                className={inputClass}
+                placeholder={placeholder}
+                value={
+                  selectedProvider.images?.endpointOverrides?.[
+                    key
+                  ] || ''
+                }
+                onChange={(e) =>
+                  onUpdateSelectedProvider({
+                    images: {
+                      ...selectedProvider.images,
+                      profileId:
+                        selectedProvider.images?.profileId ||
+                        'custom',
+                      endpointOverrides: {
+                        ...selectedProvider.images
+                          ?.endpointOverrides,
+                        [key]: e.target.value || undefined
+                      }
+                    }
+                  })
+                }
+              />
+            ))}
+          </div>
+        )}
       </details>
       <details className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
         <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">供应商默认参数</summary>

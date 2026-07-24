@@ -1,7 +1,5 @@
 import type {
   AiEndpointType,
-  AiImageEditTransport,
-  AiImageSizeFormat,
   AiModel,
   AiModelParameters,
   AiModelType,
@@ -12,10 +10,8 @@ import type { ProviderValidationResult } from '../../../shared/ai/providerValida
 import UnifiedSelect from '../UnifiedSelect'
 import {
   ENDPOINT_TYPE_OPTIONS,
-  IMAGE_EDIT_TRANSPORT_LABELS,
-  IMAGE_EDIT_TRANSPORT_OPTIONS,
-  IMAGE_SIZE_FORMAT_LABELS,
-  IMAGE_SIZE_FORMAT_OPTIONS,
+  IMAGE_PROFILE_LABELS,
+  IMAGE_PROFILE_OPTIONS,
   formatEndpointTypes,
   parseEndpointTypes
 } from './shared'
@@ -196,39 +192,23 @@ export default function ProviderModelsPanel({
                   </UnifiedSelect>
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label className="text-[11px] text-slate-500 dark:text-slate-400">尺寸格式</label>
+                  <label className="text-[11px] text-slate-500 dark:text-slate-400">图片协议覆盖</label>
                   <UnifiedSelect
-                    value={model.imageSizeFormat || ''}
+                    value={model.images?.profileId || ''}
                     onChange={(e) => {
                       const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
                       handleUpdateModel(actualIndex, {
-                        imageSizeFormat: (e.target.value || undefined) as AiImageSizeFormat | undefined
+                        images: {
+                          ...model.images,
+                          profileId: e.target.value || undefined
+                        }
                       })
                     }}
                   >
-                    <option value="">自动（继承供应商）</option>
-                    {IMAGE_SIZE_FORMAT_OPTIONS.map((format) => (
-                      <option key={format} value={format}>
-                        {IMAGE_SIZE_FORMAT_LABELS[format]}
-                      </option>
-                    ))}
-                  </UnifiedSelect>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] text-slate-500 dark:text-slate-400">参考图传输</label>
-                  <UnifiedSelect
-                    value={model.imageEditTransport || ''}
-                    onChange={(e) => {
-                      const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
-                      handleUpdateModel(actualIndex, {
-                        imageEditTransport: (e.target.value || undefined) as AiImageEditTransport | undefined
-                      })
-                    }}
-                  >
-                    <option value="">自动（继承供应商）</option>
-                    {IMAGE_EDIT_TRANSPORT_OPTIONS.map((transport) => (
-                      <option key={transport} value={transport}>
-                        {IMAGE_EDIT_TRANSPORT_LABELS[transport]}
+                    <option value="">继承 Provider 图片协议</option>
+                    {IMAGE_PROFILE_OPTIONS.map((profileId) => (
+                      <option key={profileId} value={profileId}>
+                        {IMAGE_PROFILE_LABELS[profileId]}
                       </option>
                     ))}
                   </UnifiedSelect>

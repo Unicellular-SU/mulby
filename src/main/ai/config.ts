@@ -6,6 +6,7 @@ import type {
   AiProviderConfig,
   AiProviderId,
   AiModel,
+  AiImageSizeFormat,
   AiMcpServer,
   AiMcpSettings,
   AiSkillDescriptor,
@@ -51,6 +52,126 @@ const DEFAULT_SETTINGS: AiSettings = {
 
 const settingsCache: { value: AiSettings | null } = { value: null }
 
+function imageSizeFormatFromMode(
+  mode?: 'exact' | 'ratio' | 'resolution' | 'omit'
+): AiImageSizeFormat | undefined {
+  if (mode === 'exact') return 'pixels'
+  if (mode === 'ratio') return 'ratio'
+  if (mode === 'omit') return 'omit'
+  return undefined
+}
+
+function imageProfileDefaults(profileId?: string): {
+  sizeFormat?: AiImageSizeFormat
+  editTransport?: 'multipart' | 'uploads'
+} {
+  switch (profileId) {
+    case 'openai-images':
+    case 'azure-openai-images':
+    case 'openai-compatible-images':
+    case 'async-job-images':
+    case 'multipart-images':
+    case 'legacy-openai-compatible':
+      return {
+        sizeFormat: 'pixels',
+        editTransport: 'multipart'
+      }
+    case 'gemini-images':
+      return {
+        sizeFormat: 'ratio',
+        editTransport: 'multipart'
+      }
+    default:
+      return {}
+  }
+}
+
+export function normalizeImageProviderSettings(
+  provider: AiProviderConfig
+): AiProviderConfig {
+  if (provider.images) return provider
+  if (
+    !provider.imageSizeFormat &&
+    !provider.imageEditTransport &&
+    !provider.imageUploadsURL
+  ) {
+    return provider
+  }
+  const sizeMode =
+    provider.imageSizeFormat === 'pixels'
+      ? 'exact'
+      : provider.imageSizeFormat || undefined
+  return {
+    ...provider,
+    images: {
+      profileId: 'legacy-openai-compatible',
+      endpointOverrides: provider.imageUploadsURL
+        ? { upload: provider.imageUploadsURL }
+        : undefined,
+      capabilityOverrides: sizeMode
+        ? { output: { sizeMode } }
+        : undefined
+    }
+  }
+}
+
+export function normalizeImageModelSettings(model: AiModel): AiModel {
+  if (model.images) return model
+  if (!model.imageSizeFormat && !model.imageEditTransport) return model
+  const sizeMode =
+    model.imageSizeFormat === 'pixels'
+      ? 'exact'
+      : model.imageSizeFormat || undefined
+  return {
+    ...model,
+    images: {
+      profileId: 'legacy-openai-compatible',
+      ...(sizeMode
+        ? {
+            capabilityOverrides: {
+              output: { sizeMode }
+            }
+          }
+        : {})
+    }
+  }
+}
+
+export function withLegacyImageFields(
+  provider: AiProviderConfig
+): AiProviderConfig {
+  if (!provider.images) return provider
+  const defaults = imageProfileDefaults(provider.images.profileId)
+  const sizeFormat =
+    imageSizeFormatFromMode(
+      provider.images.capabilityOverrides?.output?.sizeMode
+    ) || defaults.sizeFormat
+  return {
+    ...provider,
+    imageSizeFormat: sizeFormat ?? provider.imageSizeFormat,
+    imageEditTransport:
+      defaults.editTransport ?? provider.imageEditTransport,
+    imageUploadsURL:
+      provider.images.endpointOverrides?.upload ??
+      provider.imageUploadsURL
+  }
+}
+
+export function withLegacyImageModelFields(model: AiModel): AiModel {
+  if (!model.images) return model
+  const defaults = imageProfileDefaults(model.images.profileId)
+  const sizeFormat =
+    imageSizeFormatFromMode(
+      model.images.capabilityOverrides?.output?.sizeMode
+    ) || defaults.sizeFormat
+  return {
+    ...model,
+    imageSizeFormat: sizeFormat ?? model.imageSizeFormat,
+    imageEditTransport:
+      defaults.editTransport ?? model.imageEditTransport
+  }
+}
+
 function normalizeProvider(provider: AiProviderConfig, index: number): AiProviderConfig {
   const id = String(provider.id || '').trim() || `provider-${index + 1}`
   const systemDefaultProvider = getSystemDefaultProviderById(id)
@@ -63,13 +184,13 @@ function normalizeProvider(provider: AiProviderConfig, index: number): AiProvide
   const anthropicBaseURL = String(
     provider.anthropicBaseURL || systemDefaultProvider?.anthropicBaseURL || ''
   ).trim()
-  return {
+  return normalizeImageProviderSettings({
     ...provider,
     id,
     type,
     baseURL,
     anthropicBaseURL
-  }
+  })
 }
 
 function normalizeProviders(providers: AiProviderConfig[]): AiProviderConfig[] {
@@ -95,30 +216,42 @@ function normalizeProviders(providers: AiProviderConfig[]): AiProviderConfig[] {
 }
 
 function normalizeModel(model: AiModel, providers: AiProviderConfig[]): AiModel {
-  if (model.providerRef && providers.some((provider) => String(provider.id) === String(model.providerRef))) {
-    return model
+  const normalized = normalizeImageModelSettings(model)
+  if (
+    normalized.providerRef &&
+    providers.some(
+      (provider) =>
+        String(provider.id) === String(normalized.providerRef)
+    )
+  ) {
+    return normalized
   }
 
-  if (model.providerLabel) {
-    const byLabel = providers.find((provider) => (provider.label || provider.id) === model.providerLabel)
+  if (normalized.providerLabel) {
+    const byLabel = providers.find(
+      (provider) =>
+        (provider.label || provider.id) === normalized.providerLabel
+    )
     if (byLabel) {
-      return { ...model, providerRef: String(byLabel.id) }
+      return { ...normalized, providerRef: String(byLabel.id) }
     }
   }
 
-  const providerPrefix = model.id.includes(':') ? model.id.split(':', 2)[0] : ''
+  const providerPrefix = normalized.id.includes(':')
+    ? normalized.id.split(':', 2)[0]
+    : ''
   if (providerPrefix) {
     const byId = providers.find((provider) => String(provider.id) === providerPrefix)
     if (byId) {
-      return { ...model, providerRef: String(byId.id) }
+      return { ...normalized, providerRef: String(byId.id) }
     }
     const byType = providers.find((provider) => inferProviderType(provider) === providerPrefix)
     if (byType) {
-      return { ...model, providerRef: String(byType.id) }
+      return { ...normalized, providerRef: String(byType.id) }
     }
   }
 
-  return model
+  return normalized
 }
 
 function normalizeMcpServer(server: AiMcpServer, index: number): AiMcpServer {
@@ -326,9 +459,14 @@ export function loadAiSettings(): AiSettings {
 
 export function saveAiSettings(next: AiSettings): void {
   const path = getSettingsPath()
-  settingsCache.value = next
+  const persisted: AiSettings = {
+    ...next,
+    providers: next.providers.map(withLegacyImageFields),
+    models: next.models?.map(withLegacyImageModelFields)
+  }
+  settingsCache.value = persisted
   try {
-    writeFileSync(path, JSON.stringify(next, null, 2), 'utf-8')
+    writeFileSync(path, JSON.stringify(persisted, null, 2), 'utf-8')
   } catch (err) {
     log.error('[AI] Failed to save settings:', err)
   }
@@ -355,7 +493,7 @@ export function updateAiSettings(partial: Partial<AiSettings>): AiSettings {
     skills: normalizeSkillSettings(partial.skills ?? current.skills)
   }
   saveAiSettings(next)
-  return next
+  return settingsCache.value || next
 }
 
 export type ProviderId = AiProviderId
