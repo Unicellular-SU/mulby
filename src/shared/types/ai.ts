@@ -473,6 +473,11 @@ export interface AiImageCapabilityOverrides {
 export interface AiImageProviderConfig {
   profileId: string
   profileVersion?: string
+  /**
+   * 仅允许访问与 Provider baseURL 完全同源的本机 HTTP 地址。
+   * 默认关闭；插件请求不能覆盖此设置。
+   */
+  allowInsecureLocalhost?: boolean
   endpointOverrides?: {
     generate?: string
     edit?: string
@@ -890,11 +895,11 @@ export interface AiApi {
       /** 调用方自带请求 ID；传入后可用 ai.abort(requestId) 中止本次 edit */
       requestId?: string
     }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
-    providers?: {
+    providers: {
       describe: (input: { providerId?: string; model?: string }) => Promise<AiImageProviderDescription>
     }
-    validateInput?: (request: AiImageRequest) => Promise<AiImageValidationResult>
-    tasks?: {
+    validateInput: (request: AiImageRequest) => Promise<AiImageValidationResult>
+    tasks: {
       submit: (request: AiImageRequest) => Promise<AiImageTask>
       get: (input: { taskId: string }) => Promise<AiImageTask | null>
       list: (input?: {

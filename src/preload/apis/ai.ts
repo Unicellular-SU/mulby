@@ -2,6 +2,7 @@ import type { IpcRenderer } from 'electron'
 import type {
   AiApi,
   AiImageGenerateProgressChunk,
+  AiImageTaskEvent,
   AiMessage,
   AiPromiseLike
 } from '../../shared/types/ai'
@@ -21,6 +22,42 @@ function toAbortablePromise<T>(promise: Promise<T>, abort: () => void): AiPromis
 
 export function createAiApi(ipcRenderer: IpcRenderer) {
   return (() => {
+    const imageTaskEventListeners = new Set<
+      (event: AiImageTaskEvent) => void
+    >()
+    const onImageTaskEvent = (
+      _event: unknown,
+      taskEvent: AiImageTaskEvent
+    ) => {
+      for (const listener of imageTaskEventListeners) {
+        try {
+          listener(taskEvent)
+        } catch {
+          // A plugin callback must not prevent delivery to other listeners.
+        }
+      }
+    }
+    const addImageTaskEventListener = (
+      listener: (event: AiImageTaskEvent) => void
+    ): (() => void) => {
+      if (imageTaskEventListeners.size === 0) {
+        ipcRenderer.on('ai:images:tasks:event', onImageTaskEvent)
+      }
+      imageTaskEventListeners.add(listener)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        imageTaskEventListeners.delete(listener)
+        if (imageTaskEventListeners.size === 0) {
+          ipcRenderer.removeListener(
+            'ai:images:tasks:event',
+            onImageTaskEvent
+          )
+        }
+      }
+    }
+
     const call: AiApi['call'] = (option, streamCallback) => {
       if (!streamCallback) {
         const promise = ipcRenderer.invoke('ai:call', option) as Promise<AiMessage>
@@ -270,7 +307,36 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
       images: {
         generate: (input) => ipcRenderer.invoke('ai:images:generate', input),
         generateStream: generateImageStream,
-        edit: (input) => ipcRenderer.invoke('ai:images:edit', input)
+        edit: (input) => ipcRenderer.invoke('ai:images:edit', input),
+        providers: {
+          describe: (input) =>
+            ipcRenderer.invoke(
+              'ai:images:providers:describe',
+              input
+            )
+        },
+        validateInput: (request) =>
+          ipcRenderer.invoke('ai:images:validate', request),
+        tasks: {
+          submit: (request) =>
+            ipcRenderer.invoke('ai:images:tasks:submit', request),
+          get: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:get', input),
+          list: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:list', input),
+          cancel: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:cancel', input),
+          retry: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:retry', input),
+          subscribe: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:subscribe', input),
+          unsubscribe: (input) =>
+            ipcRenderer.invoke(
+              'ai:images:tasks:unsubscribe',
+              input
+            ),
+          onEvent: addImageTaskEventListener
+        }
       },
       tooling: {
         webSearch: {

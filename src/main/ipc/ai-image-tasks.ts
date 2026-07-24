@@ -1,0 +1,236 @@
+import type {
+  AiImageProviderDescription,
+  AiImageRequest,
+  AiImageTask,
+  AiImageTaskEvent,
+  AiImageTaskState,
+  AiImageValidationResult
+} from '../../shared/types/ai'
+import type { IpcCallerInfo } from '../services/ipc-caller-resolver'
+
+interface ImageOwnerContext {
+  ownerPluginId: string
+}
+
+interface ImageTaskApi {
+  submit(
+    request: AiImageRequest,
+    owner: ImageOwnerContext
+  ): Promise<AiImageTask>
+  get(taskId: string, owner: ImageOwnerContext): AiImageTask | null
+  list(input: {
+    ownerPluginId: string
+    states?: AiImageTaskState[]
+    clientTag?: string
+    limit?: number
+    beforeCreatedAt?: number
+  }): AiImageTask[]
+  cancel(
+    taskId: string,
+    owner: ImageOwnerContext
+  ): Promise<AiImageTask>
+  retry(
+    input: { taskId: string; confirmBillableRisk?: boolean },
+    owner: ImageOwnerContext
+  ): Promise<{ task: AiImageTask; createdNewTask: boolean }>
+  subscribe(
+    input: {
+      taskId?: string
+      clientTag?: string
+      sinceRevision?: number
+    },
+    owner: ImageOwnerContext,
+    send: (event: AiImageTaskEvent) => void
+  ): { subscriptionId: string; snapshots: AiImageTask[] }
+  unsubscribe(
+    subscriptionId: string,
+    owner: ImageOwnerContext
+  ): void
+}
+
+export interface ImageTaskIpcPlatform {
+  describe(input: {
+    providerId?: string
+    model?: string
+  }): Promise<AiImageProviderDescription>
+  validate(request: AiImageRequest): Promise<AiImageValidationResult>
+  tasks: ImageTaskApi
+  worker: {
+    wake(delayMs?: number): void
+  }
+}
+
+interface IpcSenderLike {
+  send(channel: string, payload: unknown): void
+  once(event: 'destroyed', listener: () => void): unknown
+}
+
+interface IpcEventLike {
+  sender: IpcSenderLike
+}
+
+interface IpcRegistrarLike {
+  handle(
+    channel: string,
+    handler: (event: IpcEventLike, input: any) => unknown
+  ): void
+}
+
+export function resolveImageOwner(caller: IpcCallerInfo): string {
+  if (caller.source === 'app') return '__app__'
+  if (caller.source === 'plugin' && caller.pluginId) {
+    return caller.pluginId
+  }
+  throw new Error('[AI Images] Access denied: untrusted caller')
+}
+
+export function registerImageTaskHandlers(input: {
+  ipc: IpcRegistrarLike
+  resolveCaller: (sender: IpcSenderLike) => IpcCallerInfo
+  getPlatform: () => ImageTaskIpcPlatform
+}): void {
+  const ownerFor = (event: IpcEventLike): ImageOwnerContext => ({
+    ownerPluginId: resolveImageOwner(input.resolveCaller(event.sender))
+  })
+
+  input.ipc.handle(
+    'ai:images:providers:describe',
+    async (event, request: { providerId?: string; model?: string }) => {
+      ownerFor(event)
+      return await input.getPlatform().describe(request || {})
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:validate',
+    async (event, request: AiImageRequest) => {
+      ownerFor(event)
+      return await input.getPlatform().validate(request)
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:tasks:submit',
+    async (event, request: AiImageRequest) => {
+      const platform = input.getPlatform()
+      const task = await platform.tasks.submit(request, ownerFor(event))
+      platform.worker.wake()
+      return task
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:tasks:get',
+    async (event, request: { taskId: string }) =>
+      input.getPlatform().tasks.get(request.taskId, ownerFor(event))
+  )
+
+  input.ipc.handle(
+    'ai:images:tasks:list',
+    async (
+      event,
+      request: {
+        states?: AiImageTaskState[]
+        clientTag?: string
+        limit?: number
+        cursor?: string
+      } = {}
+    ) => {
+      const owner = ownerFor(event)
+      const parsedCursor = request.cursor
+        ? Number(request.cursor)
+        : undefined
+      const tasks = input.getPlatform().tasks.list({
+        ownerPluginId: owner.ownerPluginId,
+        states: request.states,
+        clientTag: request.clientTag,
+        limit: request.limit,
+        beforeCreatedAt: Number.isFinite(parsedCursor)
+          ? parsedCursor
+          : undefined
+      })
+      const last = tasks.at(-1)
+      return {
+        tasks,
+        nextCursor:
+          request.limit && tasks.length >= request.limit && last
+            ? String(Date.parse(last.createdAt))
+            : undefined
+      }
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:tasks:cancel',
+    async (event, request: { taskId: string }) => {
+      const platform = input.getPlatform()
+      const task = await platform.tasks.cancel(
+        request.taskId,
+        ownerFor(event)
+      )
+      platform.worker.wake()
+      return task
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:tasks:retry',
+    async (
+      event,
+      request: {
+        taskId: string
+        confirmBillableRisk?: boolean
+      }
+    ) => {
+      const platform = input.getPlatform()
+      const result = await platform.tasks.retry(
+        request,
+        ownerFor(event)
+      )
+      platform.worker.wake()
+      return result
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:tasks:subscribe',
+    async (
+      event,
+      request: {
+        taskId?: string
+        clientTag?: string
+        sinceRevision?: number
+      } = {}
+    ) => {
+      const platform = input.getPlatform()
+      const owner = ownerFor(event)
+      const subscription = platform.tasks.subscribe(
+        request,
+        owner,
+        (taskEvent) => {
+          event.sender.send('ai:images:tasks:event', taskEvent)
+        }
+      )
+      event.sender.once('destroyed', () => {
+        platform.tasks.unsubscribe(
+          subscription.subscriptionId,
+          owner
+        )
+      })
+      return subscription
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:tasks:unsubscribe',
+    async (
+      event,
+      request: { subscriptionId: string }
+    ) => {
+      input.getPlatform().tasks.unsubscribe(
+        request.subscriptionId,
+        ownerFor(event)
+      )
+    }
+  )
+}

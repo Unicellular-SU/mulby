@@ -1,5 +1,5 @@
 import { ipcMain, IpcMainInvokeEvent } from 'electron'
-import { aiService } from '../ai'
+import { aiService, getImagePlatform } from '../ai'
 import { aiMcpService } from '../ai/mcp'
 import { aiSkillService } from '../ai/skills'
 import { getAiSettings, updateAiSettings } from '../ai/config'
@@ -10,6 +10,11 @@ import { pluginNetworkChannel } from '../plugin/plugin-network-channel'
 import type { AiOption, AiMessage, AiImageGenerateProgressChunk, AiMcpServer } from '../../shared/types/ai'
 import type { AiToolWebSearchSettings } from '../../shared/types/settings'
 import type { PluginPermissions } from '../../shared/types/plugin'
+import {
+  registerImageTaskHandlers,
+  resolveImageOwner
+} from './ai-image-tasks'
+import type { AttachmentOwnerContext } from '../ai/attachments'
 
 /** AI IPC handlers 的可选回调钩子 */
 export interface AiHandlersHooks {
@@ -163,7 +168,24 @@ function ensureAiAttachmentUploadAllowed(event: IpcMainInvokeEvent, input: { fil
   ensureAiSystemWindowCaller(event, 'ai:attachments:upload')
 }
 
+function resolveImageOwnerContext(
+  event: IpcMainInvokeEvent
+): AttachmentOwnerContext {
+  return {
+    ownerPluginId: resolveImageOwner(
+      resolveIpcCallerSource(event.sender)
+    )
+  }
+}
+
 export function registerAiHandlers(hooks?: AiHandlersHooks) {
+  registerImageTaskHandlers({
+    ipc: ipcMain,
+    resolveCaller: (sender) =>
+      resolveIpcCallerSource(sender as Electron.WebContents),
+    getPlatform: getImagePlatform
+  })
+
   ipcMain.handle('ai:call', async (event: IpcMainInvokeEvent, option: AiOption) => {
     const caller = resolveIpcCallerSource(event.sender)
     const startedAt = Date.now()
@@ -386,21 +408,25 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
 
   ipcMain.handle('ai:attachments:upload', async (event: IpcMainInvokeEvent, input) => {
     ensureAiAttachmentUploadAllowed(event, input)
-    return await aiService.uploadAttachment(input)
+    const owner = resolveImageOwnerContext(event)
+    return await aiService.uploadAttachment(input, owner)
   })
 
-  ipcMain.handle('ai:attachments:get', async (_event, attachmentId: string) => {
-    return await aiService.getAttachment(attachmentId)
+  ipcMain.handle('ai:attachments:get', async (event: IpcMainInvokeEvent, attachmentId: string) => {
+    const owner = resolveImageOwnerContext(event)
+    return await aiService.getAttachment(attachmentId, owner)
   })
 
-  ipcMain.handle('ai:attachments:delete', async (_event, attachmentId: string) => {
-    return await aiService.deleteAttachment(attachmentId)
+  ipcMain.handle('ai:attachments:delete', async (event: IpcMainInvokeEvent, attachmentId: string) => {
+    const owner = resolveImageOwnerContext(event)
+    return await aiService.deleteAttachment(attachmentId, owner)
   })
 
   ipcMain.handle('ai:attachments:upload-provider', async (event, input) => {
     const startedAt = Date.now()
     try {
-      const result = await aiService.uploadAttachmentToProvider(input)
+      const owner = resolveImageOwnerContext(event)
+      const result = await aiService.uploadAttachmentToProvider(input, owner)
       reportAiOp(event, 'attachments.uploadToProvider', input, result, undefined, startedAt)
       return result
     } catch (error) {

@@ -16,7 +16,10 @@ import type {
   AiTool
 } from '../../shared/types/ai'
 import type { PluginToolProgress } from '../../shared/types/plugin'
-import { attachmentStore } from './attachments'
+import {
+  attachmentStore,
+  type AttachmentOwnerContext
+} from './attachments'
 import { estimateTokens } from './tokens'
 import { getAllModels } from './models'
 import { getAiSettings } from './config'
@@ -491,16 +494,25 @@ export class AiService {
     this.skillActivationScopeManager = manager
   }
 
-  async uploadAttachment(input: { filePath?: string; buffer?: ArrayBuffer; mimeType: string; purpose?: string }): Promise<AiAttachmentRef> {
-    return await attachmentStore.upload(input)
+  async uploadAttachment(
+    input: { filePath?: string; buffer?: ArrayBuffer; mimeType: string; purpose?: string },
+    owner?: AttachmentOwnerContext
+  ): Promise<AiAttachmentRef> {
+    return await attachmentStore.upload(input, owner)
   }
 
-  async getAttachment(attachmentId: string): Promise<AiAttachmentRef | null> {
-    return attachmentStore.get(attachmentId)
+  async getAttachment(
+    attachmentId: string,
+    owner?: AttachmentOwnerContext
+  ): Promise<AiAttachmentRef | null> {
+    return attachmentStore.get(attachmentId, owner)
   }
 
-  async deleteAttachment(attachmentId: string): Promise<void> {
-    await attachmentStore.delete(attachmentId)
+  async deleteAttachment(
+    attachmentId: string,
+    owner?: AttachmentOwnerContext
+  ): Promise<void> {
+    await attachmentStore.delete(attachmentId, owner)
   }
 
   async generateImages(input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
@@ -737,7 +749,8 @@ export class AiService {
   }
 
   async uploadAttachmentToProvider(
-    input: { attachmentId: string; model?: string; providerId?: string; purpose?: string }
+    input: { attachmentId: string; model?: string; providerId?: string; purpose?: string },
+    owner?: AttachmentOwnerContext
   ): Promise<{ providerId: string; fileId: string; uri?: string }> {
     const providerConfig = resolveUploadProviderConfig({
       model: input.model,
@@ -747,7 +760,8 @@ export class AiService {
     })
     const attachmentMeta = resolveUploadAttachmentMeta({
       attachmentId: input.attachmentId,
-      getAttachment: (attachmentId) => attachmentStore.get(attachmentId)
+      getAttachment: (attachmentId) =>
+        attachmentStore.get(attachmentId, owner)
     })
     return await executeUploadAttachmentOrchestration({
       attachmentId: input.attachmentId,
@@ -756,7 +770,11 @@ export class AiService {
       filename: attachmentMeta.filename,
       mimeType: attachmentMeta.mimeType,
       uploadAttachmentToProviderInternal: async (payload, config) =>
-        await uploadAttachmentToProviderInternalHelper(payload, config)
+        await uploadAttachmentToProviderInternalHelper(
+          payload,
+          config,
+          owner
+        )
     })
   }
 

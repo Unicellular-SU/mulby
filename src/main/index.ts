@@ -2,7 +2,13 @@
 import { IS_VERIFY_MCP, IS_VERIFY_MODE, VERIFY_PLUGIN_DIR } from './verify/verify-bootstrap'
 import { app, BrowserWindow, globalShortcut, crashReporter, dialog, safeStorage } from 'electron'
 import { registerAllHandlers } from './ipc'
-import { setAiCapabilityPolicyResolver, setAiToolExecutor, setAiPluginToolResolver, setAiSkillActivationScopeManager } from './ai'
+import {
+  configureImagePlatform,
+  setAiCapabilityPolicyResolver,
+  setAiToolExecutor,
+  setAiPluginToolResolver,
+  setAiSkillActivationScopeManager
+} from './ai'
 import { aiMcpService, isMcpToolName } from './ai/mcp'
 import {
   AI_RUN_COMMAND_TOOL_NAME,
@@ -76,14 +82,28 @@ import {
   configureAttachmentStore
 } from './ai/attachments'
 import { ElectronImageSecretCodec } from './ai/images/secret-codec'
+import { createImagePlatform } from './ai/images/bootstrap'
+import { getAiSettings } from './ai/config'
+import {
+  resolveExecutionProviderContext
+} from './ai/service/provider-helpers'
 
 patchConsoleWithTimestamp()
-configureAttachmentStore(
-  new AttachmentStore({
-    db,
-    secretCodec: new ElectronImageSecretCodec(safeStorage)
-  })
-)
+const imageSecretCodec = new ElectronImageSecretCodec(safeStorage)
+const persistentAttachmentStore = new AttachmentStore({
+  db,
+  secretCodec: imageSecretCodec
+})
+configureAttachmentStore(persistentAttachmentStore)
+const imagePlatform = createImagePlatform({
+  db,
+  attachmentStore: persistentAttachmentStore,
+  getSettings: getAiSettings,
+  resolveProviderRuntime: resolveExecutionProviderContext,
+  secretCodec: imageSecretCodec,
+  artifactRoot: () => `${app.getPath('userData')}/ai/images`
+})
+configureImagePlatform(imagePlatform)
 
 const APP_DISPLAY_NAME = 'Mulby'
 const isDev = !app.isPackaged
@@ -772,6 +792,13 @@ app.whenReady().then(async () => {
     return
   }
 
+  await imagePlatform.worker.start().catch((error) => {
+    log.error(
+      '[AI Images] Failed to restore persistent image tasks:',
+      error
+    )
+  })
+
   // macOS: 默认隐藏 Dock 图标，只有独立窗口时才显示
   if (process.platform === 'darwin' && app.dock) {
     app.dock.hide()
@@ -1282,6 +1309,7 @@ if (isPrimaryInstance) {
 
   app.on('before-quit', (event) => {
     markMainProcessQuitting()
+    imagePlatform.worker.stop()
     mainWindowManager.flushStateSave()
     app.removeListener('second-instance', handleSecondInstance)
     if (process.platform === 'darwin') {

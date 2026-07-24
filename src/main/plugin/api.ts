@@ -657,12 +657,22 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
       attachments: {
         upload: async (input: { filePath?: string; buffer?: ArrayBuffer; mimeType: string; purpose?: string }) => {
           rejectPluginAiAttachmentFilePath(pluginName, input)
-          return await aiService.uploadAttachment(input)
+          return await aiService.uploadAttachment(input, {
+            ownerPluginId: pluginName
+          })
         },
-        get: async (attachmentId: string) => await aiService.getAttachment(attachmentId),
-        delete: async (attachmentId: string) => await aiService.deleteAttachment(attachmentId),
+        get: async (attachmentId: string) =>
+          await aiService.getAttachment(attachmentId, {
+            ownerPluginId: pluginName
+          }),
+        delete: async (attachmentId: string) =>
+          await aiService.deleteAttachment(attachmentId, {
+            ownerPluginId: pluginName
+          }),
         uploadToProvider: async (input: { attachmentId: string; model?: string; providerId?: string; purpose?: string }) =>
-          await aiService.uploadAttachmentToProvider(input)
+          await aiService.uploadAttachmentToProvider(input, {
+            ownerPluginId: pluginName
+          })
       },
       tokens: {
         estimate: async (input: { model?: string; messages: AiMessage[]; outputText?: string }) => await aiService.estimateTokens(input)
