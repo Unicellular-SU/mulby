@@ -1,4 +1,10 @@
 import type { AiImageTaskEvent } from '../../shared/types/ai'
+import type { DeliverImageTaskEventRequest } from './host-protocol'
+import {
+  createNamespaceProxy,
+  type ApiInvoke,
+  type NamespaceProxy
+} from './host-api-proxy'
 
 export interface ImageTaskEventDelivery {
   handlerId: string
@@ -62,5 +68,76 @@ export function bindImageTaskEventDelivery(
       handlerId,
       event
     })
+  )
+}
+
+export function createImageTaskEventWorkerAiProxy(
+  invoke: ApiInvoke,
+  registry: ImageTaskEventCallbackRegistry
+): NamespaceProxy {
+  const aiProxy = createNamespaceProxy('ai', invoke)
+  return new Proxy(aiProxy, {
+    get(aiTarget, aiProperty) {
+      if (aiProperty !== 'images') {
+        return Reflect.get(aiTarget, aiProperty)
+      }
+      const imagesProxy = createNamespaceProxy(
+        'ai.images',
+        invoke
+      )
+      return new Proxy(imagesProxy, {
+        get(imagesTarget, imagesProperty) {
+          if (imagesProperty !== 'tasks') {
+            return Reflect.get(
+              imagesTarget,
+              imagesProperty
+            )
+          }
+          const tasksProxy = createNamespaceProxy(
+            'ai.images.tasks',
+            invoke
+          )
+          return new Proxy(tasksProxy, {
+            get(tasksTarget, tasksProperty) {
+              if (tasksProperty !== 'onEvent') {
+                return Reflect.get(
+                  tasksTarget,
+                  tasksProperty
+                )
+              }
+              return (
+                callback: ImageTaskEventListener
+              ): (() => void) => {
+                if (typeof callback !== 'function') {
+                  return () => undefined
+                }
+                const handlerId = registry.add(callback)
+                void invoke('ai.images.tasks.onEvent', [
+                  '__image_task_event_on__',
+                  handlerId
+                ])
+                return () => {
+                  registry.remove(callback)
+                  void invoke('ai.images.tasks.onEvent', [
+                    '__image_task_event_off__',
+                    handlerId
+                  ])
+                }
+              }
+            }
+          })
+        }
+      })
+    }
+  }) as NamespaceProxy
+}
+
+export function deliverImageTaskEventToRegistry(
+  registry: ImageTaskEventCallbackRegistry,
+  request: DeliverImageTaskEventRequest
+): Promise<boolean> {
+  return registry.deliver(
+    request.payload.handlerId,
+    request.payload.event
   )
 }

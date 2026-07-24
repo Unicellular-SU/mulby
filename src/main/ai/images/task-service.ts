@@ -171,6 +171,29 @@ function requestSummary(request: AiImageRequest): AiImageRequestSummary {
   }
 }
 
+function persistedRequestAttachmentIds(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Persisted image task request is invalid')
+  }
+  const inputs = (value as { inputs?: unknown }).inputs
+  if (inputs === undefined) return []
+  if (!Array.isArray(inputs)) {
+    throw new Error('Persisted image task inputs are invalid')
+  }
+  return inputs.map((input) => {
+    if (
+      !input ||
+      typeof input !== 'object' ||
+      typeof (input as { attachmentId?: unknown }).attachmentId !==
+        'string' ||
+      !(input as { attachmentId: string }).attachmentId
+    ) {
+      throw new Error('Persisted image task attachment is invalid')
+    }
+    return (input as { attachmentId: string }).attachmentId
+  })
+}
+
 function parseJson<T>(value?: string): T | undefined {
   if (!value) return undefined
   try {
@@ -1305,6 +1328,16 @@ export class ImageTaskService {
     }
     for (const record of this.deps.store.listRecoverable()) {
       try {
+        if (!record.inputLinksMigrated) {
+          const request = JSON.parse(
+            this.deps.codec.decrypt(record.requestEncrypted)
+          ) as unknown
+          this.deps.store.reconcileTaskInputs(
+            record.taskId,
+            record.ownerPluginId,
+            persistedRequestAttachmentIds(request)
+          )
+        }
         if (
           record.submitStartedAt &&
           !record.providerTaskIdEncrypted &&

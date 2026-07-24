@@ -155,7 +155,7 @@ function requestHeaders(
   }
 }
 
-function configuredRequestOrigins(
+function configuredControlOrigins(
   execution: ResolvedImageExecution
 ): Set<string> {
   const origins = new Set<string>()
@@ -175,11 +175,6 @@ function configuredRequestOrigins(
     }
   }
   add(execution.provider.baseURL)
-  for (const endpoint of Object.values(
-    execution.profile.profile.endpoints
-  )) {
-    add(endpoint)
-  }
   for (const origin of
     execution.profile.profile.allowedControlOrigins || []) {
     add(origin)
@@ -189,10 +184,14 @@ function configuredRequestOrigins(
 
 function assertTrustedRequestOrigin(
   value: string,
-  execution: ResolvedImageExecution
+  execution: ResolvedImageExecution,
+  declarativeOrigin?: string
 ): void {
   const origin = new URL(value).origin
-  if (!configuredRequestOrigins(execution).has(origin)) {
+  if (
+    origin !== declarativeOrigin &&
+    !configuredControlOrigins(execution).has(origin)
+  ) {
     throw Object.assign(
       new Error(
         'Image provider task-control URL origin is not declaratively trusted'
@@ -262,6 +261,7 @@ async function executeHttpPlan(input: {
   execution: ResolvedImageExecution
   fetchImpl?: FetchLike
   onSseData?: (value: unknown) => void
+  originKind?: 'control' | 'declarative'
 }): Promise<AdapterHttpResponse> {
   const initialUrl = resolvePlanUrl(
     input.plan.url,
@@ -276,7 +276,13 @@ async function executeHttpPlan(input: {
         input.execution.allowInsecureLocalhost,
       providerOrigin: input.execution.provider.baseURL
     }
-    assertTrustedRequestOrigin(currentUrl, input.execution)
+    assertTrustedRequestOrigin(
+      currentUrl,
+      input.execution,
+      input.originKind === 'declarative'
+        ? initialOrigin
+        : undefined
+    )
     if (new URL(currentUrl).origin !== initialOrigin) {
       throw new Error(
         'Image provider redirect changed origin; credentials were not forwarded'
@@ -442,12 +448,12 @@ export function createImagePlatform(
       } else if (
         pinned.credentialGeneration === 'legacy-unpinned'
       ) {
-        if (configuredKeys.length > 1) {
+        if (configuredKeys.length > 0) {
           throw new Error(
-            'Legacy image task credential cannot be selected safely from a rotated key pool'
+            'Legacy image task credential cannot be selected safely; retry explicitly to pin the current credential'
           )
         }
-        selectedKey = configuredKeys[0]
+        selectedKey = undefined
       } else {
         selectedKey = configuredKeys.find(
           (key) =>
@@ -549,6 +555,7 @@ export function createImagePlatform(
         plan,
         execution: context.execution,
         fetchImpl,
+        originKind: 'declarative',
         onSseData:
           plan.responseMode === 'sse'
             ? (value) => {
@@ -704,7 +711,8 @@ export function createImagePlatform(
           responseMode: 'json'
         },
         execution,
-        fetchImpl
+        fetchImpl,
+        originKind: 'declarative'
       })
       if (response.status < 200 || response.status >= 300) {
         throw Object.assign(

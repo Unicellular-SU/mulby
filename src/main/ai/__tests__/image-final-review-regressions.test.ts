@@ -53,7 +53,8 @@ async function makePlatform(input: {
   }
   return {
     platform: createImagePlatform(options as never),
-    attachments
+    attachments,
+    db
   }
 }
 
@@ -122,6 +123,72 @@ describe('image final-review production regressions', () => {
       false
     )
     assert.equal(platform.tasks.get(task.taskId)?.state, 'blocked')
+  })
+
+  it('does not let a cross-origin upload endpoint authorize a returned status URL', async () => {
+    const profile = {
+      ...getBuiltinImageProfile('async-job-images'),
+      id: 'split-upload-control-origins',
+      endpoints: {
+        ...getBuiltinImageProfile('async-job-images').endpoints,
+        upload: 'https://8.8.8.8/v1/files'
+      }
+    }
+    replaceImageCatalogProfiles([profile])
+    try {
+      const calls: Array<{
+        url: string
+        authorization: string | null
+      }> = []
+      const provider = localProvider(
+        'split-origin-provider',
+        'split-upload-control-origins'
+      )
+      const { platform } = await makePlatform({
+        provider,
+        fetchImpl: async (url, init) => {
+          calls.push({
+            url,
+            authorization: new Headers(init.headers).get(
+              'authorization'
+            )
+          })
+          if (init.method === 'POST') {
+            return Response.json({
+              id: 'provider-task-1',
+              status_url: 'https://8.8.8.8/v1/tasks/provider-task-1'
+            })
+          }
+          return Response.json({ status: 'running' })
+        }
+      })
+      const task = await platform.tasks.submit(
+        {
+          operation: 'generate',
+          model: 'split-origin-provider:image-model',
+          prompt: 'draw'
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+
+      await platform.tasks.processPendingTask(task.taskId)
+
+      assert.equal(
+        calls.some((call) => call.url.includes('/v1/tasks/')),
+        false
+      )
+      assert.equal(
+        calls.some(
+          (call) =>
+            call.url.includes('/v1/tasks/') &&
+            call.authorization === 'Bearer host-secret'
+        ),
+        false
+      )
+      assert.equal(platform.tasks.get(task.taskId)?.state, 'blocked')
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
   })
 
   it('uses the task-pinned credential generation for submit and poll', async () => {
@@ -194,6 +261,42 @@ describe('image final-review production regressions', () => {
     provider.apiKey = 'new-key'
     await platform.worker.runUntilIdle()
     assert.equal(pollCalls, 0)
+    assert.equal(platform.tasks.get(task.taskId)?.state, 'blocked')
+  })
+
+  it('does not guess a rotated single key for a legacy unpinned task', async () => {
+    let providerCalls = 0
+    const provider = localProvider(
+      'legacy-credential-provider',
+      'openai-compatible-images',
+      'rotated-key'
+    )
+    const { platform, db } = await makePlatform({
+      provider,
+      fetchImpl: async () => {
+        providerCalls += 1
+        return Response.json({
+          data: [{ b64_json: ONE_PIXEL_PNG }]
+        })
+      }
+    })
+    const task = await platform.tasks.create(
+      {
+        operation: 'generate',
+        model: 'legacy-credential-provider:image-model',
+        prompt: 'draw'
+      },
+      { ownerPluginId: 'plugin-a' }
+    )
+    db.prepare(
+      `UPDATE ai_image_tasks
+       SET credential_generation = 'legacy-unpinned'
+       WHERE task_id = ?`
+    ).run(task.taskId)
+
+    await platform.tasks.restore()
+
+    assert.equal(providerCalls, 0)
     assert.equal(platform.tasks.get(task.taskId)?.state, 'blocked')
   })
 

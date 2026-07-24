@@ -14,9 +14,12 @@ const runtimeDependencyNames = new Set([
   ...Object.keys(packageJson.optionalDependencies || {})
 ])
 const macResourceUpdatePublicKeyPem = process.env.MULBY_MAC_RESOURCE_UPDATE_PUBLIC_KEY_PEM || ''
+const imageProfileCatalogPublicKeyPem =
+  process.env.MULBY_IMAGE_PROFILE_CATALOG_PUBLIC_KEY_PEM || ''
 const macUnsignedResourceUpdates = process.env.MULBY_MAC_UNSIGNED_RESOURCE_UPDATES === 'true'
 const buildDefines = {
   __MULBY_MAC_RESOURCE_UPDATE_PUBLIC_KEY_PEM__: JSON.stringify(macResourceUpdatePublicKeyPem),
+  __MULBY_IMAGE_PROFILE_CATALOG_PUBLIC_KEY_PEM__: JSON.stringify(imageProfileCatalogPublicKeyPem),
   __MULBY_MAC_UNSIGNED_RESOURCE_UPDATES__: JSON.stringify(macUnsignedResourceUpdates)
 }
 

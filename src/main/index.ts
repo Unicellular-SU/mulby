@@ -83,6 +83,7 @@ import {
 } from './ai/attachments'
 import { ElectronImageSecretCodec } from './ai/images/secret-codec'
 import { createImagePlatform } from './ai/images/bootstrap'
+import { createSystemImageProfileCatalogService } from './ai/images/catalog-runtime'
 import { getAiSettings } from './ai/config'
 import {
   resolveExecutionProviderContext
@@ -101,7 +102,11 @@ const imagePlatform = createImagePlatform({
   getSettings: getAiSettings,
   resolveProviderRuntime: resolveExecutionProviderContext,
   secretCodec: imageSecretCodec,
-  artifactRoot: () => `${app.getPath('userData')}/ai/images`
+  artifactRoot: () => `${app.getPath('userData')}/ai/images`,
+  catalogService: createSystemImageProfileCatalogService({
+    userDataPath: app.getPath('userData'),
+    appVersion: app.getVersion()
+  })
 })
 configureImagePlatform(imagePlatform)
 

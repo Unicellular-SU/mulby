@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "build:bundle": "vite build",
+    "bundle": "pnpm run build:bundle",
     "electron:build": "pnpm run native:build && vite build && electron-builder",
     "electron:build:mac:unsigned": "pnpm run native:build && MULBY_MAC_UNSIGNED_RESOURCE_UPDATES=true vite build && electron-builder --mac --publish never",
     "electron:build:mac:unsigned:prepared": "MULBY_MAC_UNSIGNED_RESOURCE_UPDATES=true vite build && electron-builder --mac --publish never",

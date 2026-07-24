@@ -50,6 +50,65 @@ describe('ImageTaskStore', () => {
     )
   })
 
+  it('idempotently sanitizes historical preview payload plaintext on startup', () => {
+    const db = new DatabaseSync(':memory:')
+    const store = new ImageTaskStore(db, { now: () => 60 })
+    store.insert({
+      taskId: 'legacy-preview-task',
+      ownerPluginId: 'plugin-a',
+      operation: 'generate',
+      model: 'm',
+      providerId: 'p',
+      profileId: 'openai-images',
+      profileVersion: '1',
+      adapterId: 'openai-images',
+      adapterVersion: '1',
+      profileSnapshotEncrypted: Buffer.from('profile'),
+      requestEncrypted: Buffer.from('request'),
+      requestSummaryJson: '{}'
+    })
+    db.prepare(
+      `INSERT INTO ai_image_task_events (
+        event_id, task_id, revision, type, payload_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      'legacy-preview-event',
+      'legacy-preview-task',
+      1,
+      'preview',
+      JSON.stringify({
+        state: 'running',
+        preview: {
+          image: 'data:image/png;base64,c2VjcmV0LXByZXZpZXc=',
+          index: 2,
+          mimeType: 'image/png'
+        }
+      }),
+      60
+    )
+
+    const migrated = new ImageTaskStore(db)
+    const firstPayload =
+      migrated.listEvents('legacy-preview-task')[0].payloadJson
+    assert.doesNotMatch(
+      firstPayload,
+      /data:image|c2VjcmV0LXByZXZpZXc=/
+    )
+    assert.deepEqual(JSON.parse(firstPayload), {
+      preview: {
+        index: 2,
+        mimeType: 'image/png',
+        available: true
+      }
+    })
+
+    const migratedAgain = new ImageTaskStore(db)
+    assert.equal(
+      migratedAgain.listEvents('legacy-preview-task')[0].payloadJson,
+      firstPayload
+    )
+  })
+
   it('sets the submit sentinel once and rejects a second submit claim', () => {
     const db = new DatabaseSync(':memory:')
     const store = new ImageTaskStore(db, { now: () => 100 })

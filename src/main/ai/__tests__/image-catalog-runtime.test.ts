@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict'
+import {
+  generateKeyPairSync,
+  sign
+} from 'node:crypto'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  writeFile
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { describe, it } from 'node:test'
+import type { AiSettings } from '../../../shared/types/ai'
+import { AttachmentStore } from '../attachments'
+import { createImagePlatform } from '../images/bootstrap'
+import {
+  createSystemImageProfileCatalogService,
+  imageProfileCatalogCachePath
+} from '../images/catalog-runtime'
+import {
+  getImageProfile,
+  replaceImageCatalogProfiles
+} from '../images/profile-registry'
+
+describe('system image profile catalog runtime', () => {
+  it('loads a verified cache from the production path and is wired into main startup', async () => {
+    const { publicKey, privateKey } =
+      generateKeyPairSync('ed25519')
+    const userDataPath = await mkdtemp(
+      join(tmpdir(), 'mulby-system-image-catalog-')
+    )
+    const cachePath = imageProfileCatalogCachePath(userDataPath)
+    await mkdir(resolve(cachePath, '..'), { recursive: true })
+    const payload = JSON.stringify({
+      version: 'system-cache-1',
+      minMulbyVersion: '0.9.10',
+      profiles: [
+        {
+          id: 'system-cache-profile',
+          version: '2',
+          adapter: 'openai-images',
+          endpoints: {
+            generate: '/images/generations'
+          }
+        }
+      ]
+    })
+    await writeFile(
+      cachePath,
+      JSON.stringify({
+        payload,
+        signature: sign(
+          null,
+          Buffer.from(payload),
+          privateKey
+        ).toString('base64')
+      }),
+      'utf8'
+    )
+
+    try {
+      const service = createSystemImageProfileCatalogService({
+        userDataPath,
+        appVersion: '0.9.10',
+        publicKey
+      })
+      const db = new DatabaseSync(':memory:')
+      const codec = {
+        isAvailable: () => true,
+        encrypt: (value: string) => Buffer.from(value),
+        decrypt: (value: Buffer) => value.toString()
+      }
+      const platform = createImagePlatform({
+        db,
+        attachmentStore: new AttachmentStore({
+          db,
+          rootDir: join(userDataPath, 'attachments'),
+          secretCodec: codec
+        }),
+        getSettings: () =>
+          ({ providers: [], models: [] }) as AiSettings,
+        resolveProviderRuntime: () => ({
+          providerType: 'unused'
+        }),
+        secretCodec: codec,
+        artifactRoot: () => join(userDataPath, 'artifacts'),
+        catalogService: service
+      })
+
+      await platform.start()
+      assert.equal(getImageProfile('system-cache-profile').version, '2')
+      platform.worker.stop()
+      const mainSource = await readFile(
+        resolve(process.cwd(), 'src/main/index.ts'),
+        'utf8'
+      )
+      assert.match(
+        mainSource,
+        /catalogService:\s*createSystemImageProfileCatalogService/
+      )
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
+  })
+})

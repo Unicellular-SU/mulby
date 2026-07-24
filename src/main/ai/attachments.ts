@@ -473,6 +473,21 @@ export class AttachmentStore implements AttachmentStoreLike {
     if (!row) return
     const targetPath = this.resolveStoredPath(row.relativePath)
     const deleted = this.atomic(() => {
+      const unmigratedTask = this.db
+        .prepare(
+          `SELECT task_id
+           FROM ai_image_tasks
+           WHERE owner_plugin_id = ?
+             AND input_links_migrated = 0
+             AND state NOT IN ('completed', 'failed', 'cancelled')
+           LIMIT 1`
+        )
+        .get(row.ownerPluginId)
+      if (unmigratedTask) {
+        throw new Error(
+          'Attachment deletion is deferred because active image task input relations are not yet safely migrated'
+        )
+      }
       const ownerClause =
         owner.ownerPluginId === '__app__'
           ? ''

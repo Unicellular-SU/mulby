@@ -47,6 +47,7 @@ export interface ImageTaskInsert {
 
 export interface ImageTaskRecord extends ImageTaskInsert {
   credentialGeneration: string
+  inputLinksMigrated: boolean
   state: AiImageTaskState
   revision: number
   progress?: number
@@ -154,6 +155,7 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     adapter_id TEXT NOT NULL,
     adapter_version TEXT NOT NULL,
     credential_generation TEXT NOT NULL DEFAULT 'legacy-unpinned',
+    input_links_migrated INTEGER NOT NULL DEFAULT 0,
     request_encrypted BLOB NOT NULL,
     request_summary_json TEXT NOT NULL,
     state TEXT NOT NULL,
@@ -309,6 +311,7 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
       row.credential_generation === undefined
         ? 'legacy-unpinned'
         : String(row.credential_generation),
+    inputLinksMigrated: Number(row.input_links_migrated || 0) === 1,
     requestEncrypted: Buffer.from(row.request_encrypted as Uint8Array),
     requestSummaryJson: String(row.request_summary_json),
     state: String(row.state) as AiImageTaskState,
@@ -355,6 +358,51 @@ function eventTypeFor(patch: ImageTaskTransitionPatch): AiImageTaskEvent['type']
   return patch.progress !== undefined ? 'progress' : 'state_changed'
 }
 
+function sanitizedPreviewPayload(value: string): string {
+  let preview: Record<string, unknown> = {}
+  try {
+    const payload = JSON.parse(value) as Record<string, unknown>
+    if (
+      payload.preview &&
+      typeof payload.preview === 'object' &&
+      !Array.isArray(payload.preview)
+    ) {
+      preview = payload.preview as Record<string, unknown>
+    }
+  } catch {
+    // Malformed historical payloads are replaced with fail-closed metadata.
+  }
+  const safePreview: Record<string, unknown> = {}
+  if (
+    typeof preview.index === 'number' &&
+    Number.isInteger(preview.index) &&
+    preview.index >= 0
+  ) {
+    safePreview.index = preview.index
+  }
+  if (
+    typeof preview.mimeType === 'string' &&
+    /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(preview.mimeType)
+  ) {
+    safePreview.mimeType = preview.mimeType
+  }
+  for (const key of ['artifactId', 'attachmentId'] as const) {
+    const reference = preview[key]
+    if (
+      typeof reference === 'string' &&
+      /^[A-Za-z0-9._:-]{1,256}$/.test(reference)
+    ) {
+      safePreview[key] = reference
+    }
+  }
+  safePreview.available =
+    preview.available === true ||
+    typeof preview.image === 'string' ||
+    typeof preview.base64 === 'string' ||
+    typeof preview.data === 'string'
+  return JSON.stringify({ preview: safePreview })
+}
+
 export class ImageTaskStore {
   private readonly now: () => number
   private eventListener?: (
@@ -381,6 +429,12 @@ export class ImageTaskStore {
         "ALTER TABLE ai_image_tasks ADD COLUMN credential_generation TEXT NOT NULL DEFAULT 'legacy-unpinned'"
       )
     }
+    if (!columns.includes('input_links_migrated')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN input_links_migrated INTEGER NOT NULL DEFAULT 0'
+      )
+    }
+    this.sanitizeHistoricalPreviewEvents()
   }
 
   setEventListener(
@@ -408,6 +462,29 @@ export class ImageTaskStore {
     }
   }
 
+  private sanitizeHistoricalPreviewEvents(): void {
+    const rows = this.db
+      .prepare(
+        `SELECT event_id, payload_json
+         FROM ai_image_task_events
+         WHERE type = 'preview'`
+      )
+      .all() as Array<Record<string, unknown>>
+    if (rows.length === 0) return
+    this.atomic(() => {
+      const update = this.db.prepare(
+        `UPDATE ai_image_task_events
+         SET payload_json = ?
+         WHERE event_id = ? AND payload_json <> ?`
+      )
+      for (const row of rows) {
+        const previous = String(row.payload_json)
+        const sanitized = sanitizedPreviewPayload(previous)
+        update.run(sanitized, String(row.event_id), sanitized)
+      }
+    })
+  }
+
   insert(input: ImageTaskInsert): ImageTaskRecord {
     const now = this.now()
     this.atomic(() => {
@@ -417,9 +494,10 @@ export class ImageTaskStore {
             task_id, owner_plugin_id, client_tag, operation, model, provider_id,
             profile_id, profile_version, profile_snapshot_encrypted,
             adapter_id, adapter_version, credential_generation,
-            request_encrypted, request_summary_json, state, revision,
+            input_links_migrated, request_encrypted, request_summary_json,
+            state, revision,
             poll_attempt, billed, retry_of, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, 0, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'queued', 0, 0, ?, ?, ?, ?)`
         )
         .run(
           input.taskId,
@@ -463,6 +541,59 @@ export class ImageTaskStore {
     const created = this.get(input.taskId)
     if (!created) throw new Error(`Failed to persist image task: ${input.taskId}`)
     return created
+  }
+
+  reconcileTaskInputs(
+    taskId: string,
+    ownerPluginId: string,
+    attachmentIds: string[]
+  ): void {
+    this.atomic(() => {
+      const task = this.db
+        .prepare(
+          `SELECT task_id FROM ai_image_tasks
+           WHERE task_id = ? AND owner_plugin_id = ?`
+        )
+        .get(taskId, ownerPluginId)
+      if (!task) {
+        throw new Error(
+          'Image task input migration owner does not match the task'
+        )
+      }
+      this.db
+        .prepare(
+          'DELETE FROM ai_image_task_inputs WHERE task_id = ?'
+        )
+        .run(taskId)
+      const insert = this.db.prepare(
+        `INSERT INTO ai_image_task_inputs (task_id, attachment_id)
+         SELECT ?, attachment_id
+         FROM ai_attachments
+         WHERE attachment_id = ? AND owner_plugin_id = ?`
+      )
+      for (const attachmentId of new Set(attachmentIds)) {
+        const result = insert.run(
+          taskId,
+          attachmentId,
+          ownerPluginId
+        )
+        if (Number(result.changes || 0) !== 1) {
+          throw new Error(
+            'Legacy image task input attachment is unavailable or owned by another plugin'
+          )
+        }
+      }
+      const updated = this.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET input_links_migrated = 1
+           WHERE task_id = ? AND owner_plugin_id = ?`
+        )
+        .run(taskId, ownerPluginId)
+      if (Number(updated.changes || 0) !== 1) {
+        throw new Error('Failed to mark image task inputs as migrated')
+      }
+    })
   }
 
   get(taskId: string): ImageTaskRecord | null {

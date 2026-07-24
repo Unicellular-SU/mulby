@@ -24,8 +24,11 @@ import type {
   PluginNetworkRecord
 } from './host-protocol'
 import type { PluginMessage, PluginToolCallContext, PluginToolProgress } from '../../shared/types/plugin'
-import type { AiImageTaskEvent } from '../../shared/types/ai'
-import { ImageTaskEventCallbackRegistry } from './image-task-event-bridge'
+import {
+  createImageTaskEventWorkerAiProxy,
+  deliverImageTaskEventToRegistry,
+  ImageTaskEventCallbackRegistry
+} from './image-task-event-bridge'
 import { createNamespaceProxy } from './host-api-proxy'
 import log from 'electron-log'
 
@@ -303,58 +306,10 @@ function createProxyAPI(): PluginAPI {
       }
 
       if (prop === 'ai') {
-        const aiProxy = createNamespaceProxy('ai', callMainApi)
-        return new Proxy(aiProxy, {
-          get(aiTarget, aiProperty) {
-            if (aiProperty !== 'images') {
-              return Reflect.get(aiTarget, aiProperty)
-            }
-            const imagesProxy = createNamespaceProxy(
-              'ai.images',
-              callMainApi
-            )
-            return new Proxy(imagesProxy, {
-              get(imagesTarget, imagesProperty) {
-                if (imagesProperty !== 'tasks') {
-                  return Reflect.get(imagesTarget, imagesProperty)
-                }
-                const tasksProxy = createNamespaceProxy(
-                  'ai.images.tasks',
-                  callMainApi
-                )
-                return new Proxy(tasksProxy, {
-                  get(tasksTarget, tasksProperty) {
-                    if (tasksProperty !== 'onEvent') {
-                      return Reflect.get(tasksTarget, tasksProperty)
-                    }
-                    return (
-                      callback: (
-                        event: AiImageTaskEvent
-                      ) => void | Promise<void>
-                    ) => {
-                      if (typeof callback !== 'function') {
-                        return () => undefined
-                      }
-                      const handlerId =
-                        imageTaskEventCallbacks.add(callback)
-                      void callMainApi('ai.images.tasks.onEvent', [
-                        '__image_task_event_on__',
-                        handlerId
-                      ])
-                      return () => {
-                        imageTaskEventCallbacks.remove(callback)
-                        void callMainApi('ai.images.tasks.onEvent', [
-                          '__image_task_event_off__',
-                          handlerId
-                        ])
-                      }
-                    }
-                  }
-                })
-              }
-            })
-          }
-        })
+        return createImageTaskEventWorkerAiProxy(
+          callMainApi,
+          imageTaskEventCallbacks
+        )
       }
 
       // 通用命名空间：递归代理，支持任意深度嵌套（如 ai.images.generate）。
@@ -1037,9 +992,9 @@ async function handleDeliverImageTaskEvent(
   request: DeliverImageTaskEventRequest
 ): Promise<void> {
   try {
-    await imageTaskEventCallbacks.deliver(
-      request.payload.handlerId,
-      request.payload.event
+    await deliverImageTaskEventToRegistry(
+      imageTaskEventCallbacks,
+      request
     )
     send({
       id: request.id,
