@@ -172,6 +172,21 @@ function markTaskBasedGatewayStrategies(
   markImageStrategyUnsupportedHelper(imageStrategyCapabilities, cacheKey, 'stream-sse')
 }
 
+/**
+ * 标记 unsupported 的门槛：只有"协议兼容性事实"才允许写入能力缓存——
+ * HTTP 404（路径不存在）、HTTP 400（请求形态不被接受）以及显式格式信号
+ * （'Invalid JSON response'：路由存在但返回非 JSON，等价于该端点不存在）。
+ * 账户/瞬时错误（401/403 quota/429/5xx/网络/超时）永不标记，只按普通失败降级；
+ * 判不准时宁可不标记（保守），避免把配额耗尽这类瞬时状态固化进 7 天能力缓存。
+ */
+function isProtocolCompatibilityFailure(error: unknown): boolean {
+  const classified = classifyAiImageError(error)
+  if (classified.statusCode !== undefined) {
+    return classified.statusCode === 404 || classified.statusCode === 400
+  }
+  return classified.message.includes('Invalid JSON response')
+}
+
 export async function generateImageWithProgress(input: ImagePipelineContext & {
   modelKey: unknown
   prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
@@ -345,7 +360,10 @@ export async function generateImageWithProgress(input: ImagePipelineContext & {
           count: input.n
         })
       }
-      markImageStrategyUnsupportedHelper(input.imageStrategyCapabilities, cacheKey, strategy)
+      // 只有协议兼容性事实才写入能力缓存；账户/瞬时错误（403 quota、429、5xx、网络）仅降级不标记
+      if (isProtocolCompatibilityFailure(error)) {
+        markImageStrategyUnsupportedHelper(input.imageStrategyCapabilities, cacheKey, strategy)
+      }
     }
   }
 
@@ -506,6 +524,19 @@ function isAsyncTaskPollEndpointMiss(error: unknown): boolean {
   return message.startsWith('HTTP 404') || message.includes('Invalid JSON response')
 }
 
+/**
+ * 轮询瞬时错误：401/403（鉴权/配额抖动）、429、5xx、网络错误。
+ * 任务已创建即已计费，这类错误不当轮失败——log 后继续按 interval 轮询直到 timeout。
+ */
+function isAsyncTaskPollTransientError(error: unknown): boolean {
+  const classified = classifyAiImageError(error)
+  if (classified.code === 'AI_IMAGE_NETWORK' || classified.code === 'AI_IMAGE_HTTP_5XX') return true
+  if (classified.code === 'AI_IMAGE_HTTP_4XX') {
+    return classified.statusCode === 401 || classified.statusCode === 403 || classified.statusCode === 429
+  }
+  return false
+}
+
 export async function pollAsyncImageTask(input: {
   taskId: string
   taskStatus?: string
@@ -513,9 +544,12 @@ export async function pollAsyncImageTask(input: {
   abortSignal?: AbortSignal
   onChunk?: (chunk: AiImageGenerateProgressChunk) => void
   n?: number
+  /** 测试用覆盖项；默认 1800ms / 180000ms */
+  intervalMs?: number
+  timeoutMs?: number
 }): Promise<{ images: string[] }> {
-  const intervalMs = 1800
-  const timeoutMs = 180000
+  const intervalMs = input.intervalMs ?? 1800
+  const timeoutMs = input.timeoutMs ?? 180000
   const startedAt = Date.now()
   let latestStatus = input.taskStatus
   const pollUrls = buildAsyncTaskPollUrls(input.transport.baseURL, input.taskId)
@@ -542,6 +576,9 @@ export async function pollAsyncImageTask(input: {
         abortSignal: input.abortSignal
       })
     } catch (error) {
+      if (input.abortSignal?.aborted) {
+        throw error
+      }
       if (pollUrlIndex === 0 && isAsyncTaskPollEndpointMiss(error)) {
         pollUrlIndex = 1
         log.warn('[AI] image:poll:endpoint:fallback', {
@@ -549,6 +586,16 @@ export async function pollAsyncImageTask(input: {
           url: pollUrls[pollUrlIndex],
           message: getErrorMessageForLog(error)
         })
+        continue
+      }
+      // 瞬时错误（401/403/429/5xx/网络）不当轮失败：任务已创建即已计费，放弃 = 白扔钱
+      if (isAsyncTaskPollTransientError(error)) {
+        log.warn('[AI] image:poll:transient', {
+          taskId: input.taskId,
+          message: getErrorMessageForLog(error),
+          retryInMs: intervalMs
+        })
+        await sleep(intervalMs)
         continue
       }
       throw error

@@ -8,6 +8,7 @@ import {
   normalizeBase64Text,
   parseDataUrl
 } from './utils'
+import log from 'electron-log'
 
 export type ImageExecutionStrategy = 'stream-sse' | 'sync-json' | 'async-job' | 'sdk-direct'
 
@@ -72,6 +73,13 @@ export function getImageStrategyOrder(
   if (current?.syncSupported !== false) pushStrategy('sync-json')
   if (current?.asyncSupported !== false) pushStrategy('async-job')
   if (current?.directSupported !== false) pushStrategy('sdk-direct')
+  if (order.length === 0 && current) {
+    // 四项全被标记不可能是合法状态（多为配额/鉴权类错误被误标的残留）：视为缓存损坏，
+    // 清条目并返回全量策略自愈
+    log.warn('[AI] image:strategy:order:poisoned', { cacheKey })
+    imageStrategyCapabilities.delete(cacheKey)
+    return ['stream-sse', 'sync-json', 'async-job', 'sdk-direct']
+  }
   return order
 }
 

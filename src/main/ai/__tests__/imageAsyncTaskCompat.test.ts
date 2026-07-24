@@ -115,19 +115,38 @@ describe('pollAsyncImageTask endpoint fallback', () => {
     }
   })
 
-  it('does not switch endpoints on non-404 request failures', async () => {
+  it('does not switch endpoints on non-transient request failures', async () => {
     const mock = mockFetchRoutes((url) => {
       if (url.endsWith('/async-result/tsk_3')) {
-        return new Response('boom', { status: 500, statusText: 'Internal Server Error' })
+        return new Response('bad request', { status: 400, statusText: 'Bad Request' })
       }
       throw new Error(`unexpected fetch: ${url}`)
     })
     try {
       await assert.rejects(
-        pollAsyncImageTask({ taskId: 'tsk_3', taskStatus: 'pending', transport }),
-        /HTTP 500/
+        pollAsyncImageTask({ taskId: 'tsk_3', taskStatus: 'pending', transport, intervalMs: 1, timeoutMs: 1000 }),
+        /HTTP 400/
       )
       assert.equal(mock.seenUrls.length, 1)
+    } finally {
+      mock.restore()
+    }
+  })
+
+  it('treats 500 as transient and keeps polling instead of failing the round', async () => {
+    let hits = 0
+    const mock = mockFetchRoutes((url) => {
+      if (url.endsWith('/async-result/tsk_4')) {
+        hits += 1
+        if (hits === 1) return new Response('boom', { status: 500, statusText: 'Internal Server Error' })
+        return new Response(JSON.stringify({ status: 'completed', data: [{ b64_json: 'aW1n' }] }), { status: 200 })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    try {
+      const result = await pollAsyncImageTask({ taskId: 'tsk_4', taskStatus: 'pending', transport, intervalMs: 1 })
+      assert.deepEqual(result.images, ['aW1n'])
+      assert.equal(hits, 2)
     } finally {
       mock.restore()
     }
@@ -286,6 +305,184 @@ describe('task-based gateway strategy learning', () => {
       assert.equal(state?.streamSupported, false)
       assert.equal(state?.directSupported, false)
       assert.deepEqual(getImageStrategyOrder(capabilities, cacheKey), ['async-job', 'sync-json'])
+    } finally {
+      mock.restore()
+    }
+  })
+})
+
+describe('strategy marking gate (account/transient errors never poison the cache)', () => {
+  const providerConfig = {
+    id: 'gw',
+    enabled: true,
+    apiKey: 'test-key',
+    baseURL: 'https://gateway.example.com/v1'
+  }
+  const cacheKey = getImageStrategyCacheKey({
+    providerType: 'openai-compatible',
+    providerConfig,
+    modelId: 'gpt-image-1'
+  })
+
+  function mockFetch(handler: (url: string, init?: { method?: string }) => Response) {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: unknown, init?: { method?: string }) => handler(String(input), init)) as typeof fetch
+    return {
+      restore: () => {
+        globalThis.fetch = originalFetch
+      }
+    }
+  }
+
+  it('does not mark any strategy unsupported on 403 quota errors', async () => {
+    const capabilities = new Map<string, ImageStrategyCapabilityState>()
+    const mock = mockFetch(() => new Response('{"error":"quota_not_enough"}', { status: 403, statusText: 'Forbidden' }))
+    try {
+      // 全策略失败（403 + sdk-direct 模型不可用），整体 reject——但一个都不许标记
+      await assert.rejects(
+        generateImageWithProgress({
+          imageStrategyCapabilities: capabilities,
+          resolveCompatBaseURL: (explicit?: string) => explicit || 'https://gateway.example.com/v1',
+          modelKey: { modelId: 'gpt-image-1' },
+          prompt: 'draw',
+          size: '2:3',
+          n: 1,
+          providerType: 'openai-compatible',
+          providerConfig
+        })
+      )
+
+      // 403 是账户/配额问题，不是协议事实：一个都不许标记
+      const state = capabilities.get(cacheKey)
+      assert.equal(state?.streamSupported, undefined)
+      assert.equal(state?.syncSupported, undefined)
+      assert.equal(state?.asyncSupported, undefined)
+      assert.equal(state?.directSupported, undefined)
+      assert.deepEqual(getImageStrategyOrder(capabilities, cacheKey), [
+        'stream-sse',
+        'sync-json',
+        'async-job',
+        'sdk-direct'
+      ])
+    } finally {
+      mock.restore()
+    }
+  })
+
+  it('still marks the strategy on 404 protocol-compatibility failures', async () => {
+    const capabilities = new Map<string, ImageStrategyCapabilityState>()
+    const mock = mockFetch((url, init) => {
+      if (init?.method === 'POST' && url.endsWith('/async/images/generations')) {
+        return new Response(JSON.stringify({ id: 'tsk_1', status: 'pending' }), { status: 200 })
+      }
+      if (init?.method === 'POST' && url.endsWith('/images/generations')) {
+        return new Response('Not Found', { status: 404, statusText: 'Not Found' })
+      }
+      if (url.endsWith('/async-result/tsk_1')) {
+        return new Response(JSON.stringify({ status: 'completed', data: [{ b64_json: 'aW1n' }] }), { status: 200 })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    try {
+      const result = await generateImageWithProgress({
+        imageStrategyCapabilities: capabilities,
+        resolveCompatBaseURL: (explicit?: string) => explicit || 'https://gateway.example.com/v1',
+        modelKey: { modelId: 'gpt-image-1' },
+        prompt: 'draw',
+        size: '2:3',
+        n: 1,
+        providerType: 'openai-compatible',
+        providerConfig
+      })
+      assert.deepEqual(result.images, ['aW1n'])
+      assert.equal(capabilities.get(cacheKey)?.streamSupported, false)
+      assert.equal(capabilities.get(cacheKey)?.syncSupported, false)
+    } finally {
+      mock.restore()
+    }
+  })
+})
+
+describe('pollAsyncImageTask transient resilience', () => {
+  const transport = {
+    baseURL: 'https://gateway.example.com/v1',
+    headers: { Authorization: 'Bearer test-key' }
+  }
+
+  function mockFetch(handler: (url: string) => Response) {
+    const originalFetch = globalThis.fetch
+    const seen: string[] = []
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input)
+      seen.push(url)
+      return handler(url)
+    }) as typeof fetch
+    return {
+      seen,
+      restore: () => {
+        globalThis.fetch = originalFetch
+      }
+    }
+  }
+
+  it('keeps polling through 403/500 transient errors until the task completes', async () => {
+    let hits = 0
+    const mock = mockFetch((url) => {
+      if (url.endsWith('/async-result/tsk_t')) {
+        hits += 1
+        if (hits === 1) return new Response('{"error":"quota_not_enough"}', { status: 403, statusText: 'Forbidden' })
+        if (hits === 2) return new Response('boom', { status: 500, statusText: 'Internal Server Error' })
+        return new Response(JSON.stringify({ status: 'completed', data: [{ b64_json: 'aW1n' }] }), { status: 200 })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    try {
+      const result = await pollAsyncImageTask({
+        taskId: 'tsk_t',
+        taskStatus: 'pending',
+        transport,
+        intervalMs: 1
+      })
+      assert.deepEqual(result.images, ['aW1n'])
+      assert.equal(hits, 3)
+    } finally {
+      mock.restore()
+    }
+  })
+
+  it('still times out when transient errors never recover', async () => {
+    const mock = mockFetch((url) => {
+      if (url.endsWith('/async-result/tsk_x')) {
+        return new Response('{"error":"quota_not_enough"}', { status: 403, statusText: 'Forbidden' })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    try {
+      await assert.rejects(
+        pollAsyncImageTask({ taskId: 'tsk_x', taskStatus: 'pending', transport, intervalMs: 1, timeoutMs: 30 }),
+        /timeout/
+      )
+      assert.ok(mock.seen.length >= 2)
+    } finally {
+      mock.restore()
+    }
+  })
+
+  it('still stops immediately on abort instead of continuing through transient errors', async () => {
+    const controller = new AbortController()
+    const mock = mockFetch((url) => {
+      if (url.endsWith('/async-result/tsk_a')) {
+        controller.abort()
+        return new Response('{"error":"quota_not_enough"}', { status: 403, statusText: 'Forbidden' })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    try {
+      // abort 后不再按瞬时错误续轮：只发过一次 GET，promise 以失败收尾
+      await assert.rejects(
+        pollAsyncImageTask({ taskId: 'tsk_a', taskStatus: 'pending', transport, abortSignal: controller.signal, intervalMs: 1 })
+      )
+      assert.equal(mock.seen.length, 1)
     } finally {
       mock.restore()
     }

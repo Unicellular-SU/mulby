@@ -72,4 +72,45 @@ describe('image strategy capabilities persistence', () => {
       'async-job'
     ])
   })
+
+  it('self-heals a fully-poisoned entry by clearing it and returning the full strategy set', () => {
+    const capabilities = new Map<string, ImageStrategyCapabilityState>()
+    capabilities.set('poisoned', {
+      streamSupported: false,
+      syncSupported: false,
+      asyncSupported: false,
+      directSupported: false,
+      updatedAt: Date.now()
+    })
+
+    assert.deepEqual(getImageStrategyOrder(capabilities, 'poisoned'), [
+      'stream-sse',
+      'sync-json',
+      'async-job',
+      'sdk-direct'
+    ])
+    assert.equal(capabilities.has('poisoned'), false, 'poisoned entry must be deleted on heal')
+  })
+
+  it('drops fully-negated poisoned entries when reading back from the store', () => {
+    const now = Date.now()
+    const store = createInMemoryStore({
+      poisoned: {
+        streamSupported: false,
+        syncSupported: false,
+        asyncSupported: false,
+        directSupported: false,
+        updatedAt: now
+      },
+      valid: { directSupported: false, updatedAt: now }
+    })
+    const capabilities = createPersistedImageStrategyCapabilities(store.deps)
+
+    assert.equal(capabilities.has('poisoned'), false)
+    assert.deepEqual(getImageStrategyOrder(capabilities, 'valid'), [
+      'stream-sse',
+      'sync-json',
+      'async-job'
+    ])
+  })
 })

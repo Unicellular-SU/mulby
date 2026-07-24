@@ -60,12 +60,19 @@ export function createPersistedImageStrategyCapabilities(
     }, debounceMs)
   }
 
-  // 读回并丢弃已过期条目；用原型 set 绕开 override，不为读回数据触发落盘
+  // 读回并丢弃已过期条目与"四项全不支持"的历史中毒条目（全标记不可能是合法状态，
+  // 多为配额/鉴权类错误被误标的残留）；用原型 set 绕开 override，不为读回数据触发落盘
   const persisted = deps.read()
   if (persisted && typeof persisted === 'object') {
     for (const [key, state] of Object.entries(persisted)) {
       if (!state || typeof state !== 'object') continue
       if (now() - Number(state.updatedAt || 0) > IMAGE_STRATEGY_CACHE_TTL_MS) continue
+      if (
+        state.streamSupported === false &&
+        state.syncSupported === false &&
+        state.asyncSupported === false &&
+        state.directSupported === false
+      ) continue
       Map.prototype.set.call(map, key, state)
     }
   }
