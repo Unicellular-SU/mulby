@@ -223,6 +223,11 @@ export const BUILTIN_IMAGE_PROFILES: Record<string, AiImageProviderProfile> = {
   }
 }
 
+const VERIFIED_CATALOG_IMAGE_PROFILES = new Map<
+  string,
+  AiImageProviderProfile
+>()
+
 function cloneCapabilities(source: AiImageCapabilities): AiImageCapabilities {
   return capabilities(
     source.operations,
@@ -255,6 +260,25 @@ export function getBuiltinImageProfile(id: string): AiImageProviderProfile {
   const profile = BUILTIN_IMAGE_PROFILES[id]
   if (!profile) throw new Error(`Unknown image provider profile: ${id}`)
   return cloneProfile(profile)
+}
+
+export function replaceImageCatalogProfiles(
+  profiles: AiImageProviderProfile[]
+): void {
+  const next = new Map<string, AiImageProviderProfile>()
+  for (const profile of profiles) {
+    next.set(profile.id, cloneProfile(profile))
+  }
+  VERIFIED_CATALOG_IMAGE_PROFILES.clear()
+  for (const [id, profile] of next) {
+    VERIFIED_CATALOG_IMAGE_PROFILES.set(id, profile)
+  }
+}
+
+export function getImageProfile(id: string): AiImageProviderProfile {
+  const catalogProfile = VERIFIED_CATALOG_IMAGE_PROFILES.get(id)
+  if (catalogProfile) return cloneProfile(catalogProfile)
+  return getBuiltinImageProfile(id)
 }
 
 function defaultProfileId(provider: AiProviderConfig): string {
@@ -398,7 +422,7 @@ export function resolveImageProfile(input: {
     modelImages?.profileId ||
     providerImages?.profileId ||
     defaultProfileId(provider)
-  const profile = getBuiltinImageProfile(profileId)
+  const profile = getImageProfile(profileId)
 
   const pinnedVersion =
     provider.images?.profileVersion || providerImages?.profileVersion
