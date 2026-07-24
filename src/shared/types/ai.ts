@@ -398,6 +398,236 @@ export type AiImageSizeFormat = 'pixels' | 'ratio' | 'omit'
  */
 export type AiImageEditTransport = 'multipart' | 'uploads'
 
+export type AiImageOperation = 'generate' | 'edit' | 'inpaint' | 'variation'
+export type AiImageInputRole = 'source' | 'reference' | 'mask'
+export type AiImageResolution = 'auto' | '512' | '1K' | '2K' | '4K'
+export type AiImageOutputFormat = 'png' | 'jpeg' | 'webp'
+export type AiImageBackground = 'auto' | 'opaque' | 'transparent'
+
+export interface AiImageOutputOptions {
+  aspectRatio?: string
+  exactSize?: { width: number; height: number }
+  resolution?: AiImageResolution
+  quality?: string
+  format?: AiImageOutputFormat
+  background?: AiImageBackground
+  count?: number
+}
+
+export interface AiImageRequest {
+  operation: AiImageOperation
+  model: string
+  prompt: string
+  clientTag?: string
+  inputs?: Array<{
+    attachmentId: string
+    role: AiImageInputRole
+  }>
+  output?: AiImageOutputOptions
+  providerOptions?: Record<string, unknown>
+}
+
+export interface AiImageProviderOptionSchema {
+  type: 'string' | 'number' | 'boolean'
+  description?: string
+  enum?: Array<string | number | boolean>
+  minimum?: number
+  maximum?: number
+}
+
+export interface AiImageCapabilities {
+  operations: AiImageOperation[]
+  input: {
+    maxSourceImages: number
+    maxReferenceImages: number
+    supportsMask: boolean
+    acceptedMimeTypes: string[]
+    maxBytesPerImage?: number
+  }
+  output: {
+    sizeMode: 'exact' | 'ratio' | 'resolution' | 'omit'
+    exactSizes?: Array<{ width: number; height: number }>
+    aspectRatios?: string[]
+    resolutions?: AiImageResolution[]
+    formats?: AiImageOutputFormat[]
+    qualities?: string[]
+    backgrounds?: AiImageBackground[]
+    maxCount: number
+  }
+  lifecycle: {
+    mode: 'sync' | 'stream' | 'async'
+    nativePreview: boolean
+    cancellable: boolean
+  }
+  providerOptions?: Record<string, AiImageProviderOptionSchema>
+}
+
+export interface AiImageCapabilityOverrides {
+  operations?: AiImageOperation[]
+  input?: Partial<AiImageCapabilities['input']>
+  output?: Partial<AiImageCapabilities['output']>
+  lifecycle?: Partial<AiImageCapabilities['lifecycle']>
+  providerOptions?: Record<string, AiImageProviderOptionSchema>
+}
+
+export interface AiImageProviderConfig {
+  profileId: string
+  profileVersion?: string
+  endpointOverrides?: {
+    generate?: string
+    edit?: string
+    upload?: string
+    poll?: string
+    cancel?: string
+  }
+  capabilityOverrides?: AiImageCapabilityOverrides
+}
+
+export interface AiImageModelConfig {
+  profileId?: string
+  capabilityOverrides?: AiImageCapabilityOverrides
+}
+
+export type AiImageTaskState =
+  | 'queued'
+  | 'preparing'
+  | 'submitting'
+  | 'submitted'
+  | 'running'
+  | 'cancelling'
+  | 'downloading'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'blocked'
+  | 'unknown'
+
+export interface AiImageRequestSummary {
+  operation: AiImageOperation
+  model: string
+  clientTag?: string
+  inputCount: number
+  output?: AiImageOutputOptions
+}
+
+export interface AiImageArtifact {
+  artifactId: string
+  attachmentId: string
+  mimeType: string
+  size: number
+  width?: number
+  height?: number
+  sha256: string
+  createdAt: string
+}
+
+export interface AiImageUsage {
+  inputTokens?: number
+  outputTokens?: number
+  generatedImages?: number
+  source: 'provider' | 'estimated'
+}
+
+export type AiImageTaskErrorCode =
+  | 'invalid_request'
+  | 'unsupported_operation'
+  | 'unsupported_parameter'
+  | 'auth_failed'
+  | 'permission_denied'
+  | 'rate_limited'
+  | 'quota_exceeded'
+  | 'content_policy'
+  | 'input_upload_failed'
+  | 'provider_rejected'
+  | 'provider_unavailable'
+  | 'submit_ambiguous'
+  | 'provider_task_not_found'
+  | 'poll_failed'
+  | 'download_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'internal_error'
+
+export interface AiImageTaskError {
+  code: AiImageTaskErrorCode
+  phase: 'validate' | 'prepare' | 'submit' | 'poll' | 'cancel' | 'download'
+  message: string
+  retryable: boolean
+  billed: 'yes' | 'no' | 'unknown'
+  providerCode?: string
+  httpStatus?: number
+  details?: Record<string, unknown>
+}
+
+export interface AiImageTask {
+  taskId: string
+  clientTag?: string
+  request: AiImageRequestSummary
+  state: AiImageTaskState
+  revision: number
+  progress?: number
+  artifacts: AiImageArtifact[]
+  error?: AiImageTaskError
+  usage?: AiImageUsage
+  billed: 'yes' | 'no' | 'unknown'
+  retryOf?: string
+  cancellation?: {
+    scope: 'provider' | 'local'
+    remoteMayContinue: boolean
+    requestedAt: string
+  }
+  createdAt: string
+  updatedAt: string
+  completedAt?: string
+}
+
+export interface AiImagePreview {
+  image: string
+  index?: number
+  mimeType?: string
+}
+
+export interface AiImageTaskEvent {
+  eventId: string
+  taskId: string
+  revision: number
+  type: 'state_changed' | 'progress' | 'preview' | 'artifact_ready' | 'warning' | 'terminal'
+  state: AiImageTaskState
+  progress?: number
+  preview?: AiImagePreview
+  artifact?: AiImageArtifact
+  error?: AiImageTaskError
+  timestamp: number
+}
+
+export interface AiImageValidationIssue {
+  code: AiImageTaskErrorCode
+  message: string
+  path?: string
+}
+
+export interface AiImageProviderDescription {
+  providerId: string
+  model?: string
+  profile: {
+    id: string
+    version: string
+    adapter: string
+  }
+  capabilities: AiImageCapabilities
+  capabilitySources: Record<string, string>
+  warnings: AiImageValidationIssue[]
+  requiresConfirmation: boolean
+}
+
+export interface AiImageValidationResult {
+  valid: boolean
+  normalized?: AiImageRequest
+  errors: AiImageValidationIssue[]
+  warnings: AiImageValidationIssue[]
+  provider?: AiImageProviderDescription
+}
+
 export interface AiModel {
   id: string
   label: string
@@ -423,6 +653,10 @@ export interface AiModel {
    * 再缺省为 multipart（OpenAI 标准，现状默认）。
    */
   imageEditTransport?: AiImageEditTransport
+  /**
+   * 图片协议与模型能力覆盖。旧图片字段在迁移期继续保留并双写。
+   */
+  images?: AiImageModelConfig
   /**
    * 模型声明支持的 endpoint 类型列表（可选）。
    */
@@ -520,6 +754,10 @@ export interface AiProviderConfig {
    * 认证仍用本供应商的 headers/Authorization，自定义图床需接受同一套凭据。
    */
   imageUploadsURL?: string
+  /**
+   * 图片协议、端点和能力配置。旧图片字段在迁移期继续保留并双写。
+   */
+  images?: AiImageProviderConfig
 }
 
 export interface AiSettings {
@@ -652,6 +890,32 @@ export interface AiApi {
       /** 调用方自带请求 ID；传入后可用 ai.abort(requestId) 中止本次 edit */
       requestId?: string
     }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
+    providers?: {
+      describe: (input: { providerId?: string; model?: string }) => Promise<AiImageProviderDescription>
+    }
+    validateInput?: (request: AiImageRequest) => Promise<AiImageValidationResult>
+    tasks?: {
+      submit: (request: AiImageRequest) => Promise<AiImageTask>
+      get: (input: { taskId: string }) => Promise<AiImageTask | null>
+      list: (input?: {
+        states?: AiImageTaskState[]
+        clientTag?: string
+        limit?: number
+        cursor?: string
+      }) => Promise<{ tasks: AiImageTask[]; nextCursor?: string }>
+      cancel: (input: { taskId: string }) => Promise<AiImageTask>
+      retry: (input: {
+        taskId: string
+        confirmBillableRisk?: boolean
+      }) => Promise<{ task: AiImageTask; createdNewTask: boolean }>
+      subscribe: (input: {
+        taskId?: string
+        clientTag?: string
+        sinceRevision?: number
+      }) => Promise<{ subscriptionId: string; snapshots: AiImageTask[] }>
+      unsubscribe: (input: { subscriptionId: string }) => Promise<void>
+      onEvent: (listener: (event: AiImageTaskEvent) => void) => () => void
+    }
   }
   tooling: {
     webSearch: {
