@@ -40,7 +40,10 @@ import type {
   AiImageProviderProfile,
   ResolvedImageProfile
 } from './provider-profile'
-import { normalizeImageRequest } from './request-normalizer'
+import {
+  normalizeImageRequest,
+  parseExactSize
+} from './request-normalizer'
 import type { ImageSecretCodec } from './secret-codec'
 import type {
   ImageTaskRecord,
@@ -263,10 +266,24 @@ export class ImageTaskService {
     }
     let request = normalizeImageRequest(input)
     const execution = await this.deps.resolveExecution(request)
+    const sizeMode =
+      execution.profile.capabilities.output.sizeMode
+    const legacyExactSize = parseExactSize(options.legacySize)
+    if (legacyExactSize && sizeMode === 'exact') {
+      request = {
+        ...request,
+        output: {
+          ...request.output,
+          exactSize: legacyExactSize,
+          aspectRatio: undefined,
+          resolution: undefined
+        }
+      }
+    }
     if (
       options.legacySize &&
       !options.legacyAspectRatio &&
-      execution.profile.capabilities.output.sizeMode === 'ratio' &&
+      sizeMode === 'ratio' &&
       request.output?.exactSize
     ) {
       const { width, height } = request.output.exactSize

@@ -358,6 +358,89 @@ describe('image platform bootstrap', () => {
     })
   })
 
+  it('uses the legacy exact size when an edit also supplies an aspect ratio', async () => {
+    const root = await mkdtemp(
+      join(tmpdir(), 'mulby-image-legacy-edit-size-')
+    )
+    const db = new DatabaseSync(':memory:')
+    const provider = {
+      id: 'local-gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: 'http://127.0.0.1:4567/v1',
+      images: {
+        profileId: 'openai-compatible-images'
+      }
+    }
+    const settings = {
+      providers: [provider],
+      models: []
+    } as AiSettings
+    const attachmentStore = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      secretCodec: codec
+    })
+    const calls: Array<{
+      url: string
+      body: BodyInit | null | undefined
+    }> = []
+    const platform = createImagePlatform({
+      db,
+      attachmentStore,
+      getSettings: () => settings,
+      resolveProviderRuntime: () => ({
+        providerType: 'openai-compatible',
+        providerConfig: provider
+      }),
+      secretCodec: codec,
+      artifactRoot: () => join(root, 'artifacts'),
+      fetchImpl: async (url, init) => {
+        calls.push({ url, body: init.body })
+        return new Response(
+          JSON.stringify({
+            data: [{ b64_json: ONE_PIXEL_PNG }]
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          }
+        )
+      }
+    })
+    const facade = new LegacyImageFacade({
+      tasks: platform.tasks,
+      attachments: attachmentStore,
+      worker: platform.worker
+    })
+    const source = await attachmentStore.upload(
+      {
+        buffer: Buffer.from(ONE_PIXEL_PNG, 'base64').buffer,
+        mimeType: 'image/png'
+      },
+      { ownerPluginId: '__app__' }
+    )
+
+    const result = await facade.edit({
+      model: 'local-gateway:image-model',
+      prompt: 'ink the panel',
+      imageAttachmentId: source.attachmentId,
+      size: '1024x1536',
+      aspectRatio: '2:3'
+    })
+
+    assert.equal(calls.length, 1)
+    assert.equal(
+      calls[0].url,
+      'http://127.0.0.1:4567/v1/images/edits'
+    )
+    assert.ok(calls[0].body instanceof FormData)
+    assert.equal(calls[0].body.get('model'), 'image-model')
+    assert.equal(calls[0].body.get('size'), '1024x1536')
+    assert.deepEqual(result.images, [ONE_PIXEL_PNG])
+  })
+
   it('maps legacy manga sizes to Gemini ratios for generate and edit', async () => {
     const root = await mkdtemp(join(tmpdir(), 'mulby-image-gemini-legacy-'))
     const db = new DatabaseSync(':memory:')
