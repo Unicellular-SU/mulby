@@ -193,6 +193,12 @@ describe('image platform bootstrap', () => {
       new Headers(calls[0].init.headers).get('authorization'),
       'Bearer host-secret'
     )
+    assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+      model: 'image-model',
+      prompt: 'draw',
+      n: 1,
+      size: '1024x1024'
+    })
     assert.equal(task.state, 'completed')
     assert.equal(task.artifacts.length, 1)
     assert.ok(

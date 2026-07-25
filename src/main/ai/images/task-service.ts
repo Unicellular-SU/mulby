@@ -35,6 +35,7 @@ import {
   isAmbiguousDispatchError
 } from './errors'
 import type { ImageEventHub } from './event-hub'
+import { providerImageModelId } from './model-id'
 import type {
   AiImageProviderProfile,
   ResolvedImageProfile
@@ -954,7 +955,10 @@ export class ImageTaskService {
         ((value) => this.defaultPrepareInputs(value))
       )({ taskId, request, owner, execution })
       const context: AdapterSubmitContext = {
-        request,
+        request: {
+          ...request,
+          model: providerImageModelId(request.model)
+        },
         profile: execution.profile.profile,
         provider: execution.provider,
         inputs

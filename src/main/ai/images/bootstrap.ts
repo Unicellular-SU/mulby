@@ -33,6 +33,7 @@ import {
   listAvailableImageProfileIds,
   resolveImageProfile
 } from './profile-registry'
+import { providerImageModelId } from './model-id'
 import type { AiImageProviderProfile } from './provider-profile'
 import type { ImageSecretCodec } from './secret-codec'
 import {
@@ -108,15 +109,6 @@ export interface ImagePlatform {
   validate(
     request: AiImageRequest
   ): Promise<AiImageValidationResult>
-}
-
-function modelToken(model: string): string {
-  const separator = model.includes(':')
-    ? ':'
-    : model.includes('/')
-      ? '/'
-      : undefined
-  return separator ? model.split(separator, 2)[1] || model : model
 }
 
 function resolvePlanUrl(
@@ -592,7 +584,7 @@ export function createImagePlatform(
     )
     const model = resolveImageModelKey(
       runtime,
-      modelToken(plan.modelId)
+      providerImageModelId(plan.modelId)
     )
     if (!model) {
       throw new Error(
