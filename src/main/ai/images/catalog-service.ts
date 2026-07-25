@@ -166,6 +166,7 @@ const ERROR_CODES = new Set<AiImageTaskErrorCode>([
   'input_upload_failed',
   'provider_rejected',
   'provider_unavailable',
+  'network_policy',
   'submit_ambiguous',
   'provider_task_not_found',
   'poll_failed',

@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
-import { permanentImageDownloadError } from './errors'
+import { permanentImageUrlPolicyError } from './errors'
 
 export interface ImageUrlGuardOptions {
   allowInsecureLocalhost?: boolean
@@ -106,15 +106,15 @@ export async function validateImageUrl(
   try {
     url = new URL(value)
   } catch {
-    throw permanentImageDownloadError('Invalid image result URL')
+    throw permanentImageUrlPolicyError('Invalid image result URL')
   }
   if (url.username || url.password) {
-    throw permanentImageDownloadError(
+    throw permanentImageUrlPolicyError(
       'Image result URL may not contain credentials'
     )
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw permanentImageDownloadError(
+    throw permanentImageUrlPolicyError(
       'Image result URL must use HTTP or HTTPS'
     )
   }
@@ -141,12 +141,12 @@ export async function validateImageUrl(
   )
   const trustedProviderHost = isTrustedProviderHost(url, options)
   if (containsBlockedAddress && !trustedProviderHost) {
-    throw permanentImageDownloadError(
+    throw permanentImageUrlPolicyError(
       'Image result URL resolves to a private network'
     )
   }
   if (url.protocol !== 'https:' && !trustedProviderHost) {
-    throw permanentImageDownloadError(
+    throw permanentImageUrlPolicyError(
       'Image result URL must use HTTPS'
     )
   }

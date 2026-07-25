@@ -156,4 +156,25 @@ describe('image task submission safety', () => {
     assert.equal(task.error?.code, 'provider_unavailable')
     assert.equal(task.error?.providerCode, 'ECONNREFUSED')
   })
+
+  it('reports a pre-dispatch URL policy rejection as unbilled network policy', async () => {
+    const harness = createImageTaskHarness()
+    harness.onSubmit = () => {
+      throw Object.assign(new Error('blocked URL'), {
+        imageUrlPolicyViolation: true,
+        imageErrorRetryable: false,
+        dispatched: false
+      })
+    }
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    assert.equal(task.state, 'failed')
+    assert.equal(task.error?.code, 'network_policy')
+    assert.equal(task.error?.phase, 'submit')
+    assert.equal(task.error?.retryable, false)
+    assert.equal(task.billed, 'no')
+  })
 })

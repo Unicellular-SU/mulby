@@ -10,12 +10,28 @@ export type PermanentImageDownloadError = Error & {
   imageErrorRetryable: false
 }
 
+export type ImageUrlPolicyError = Error & {
+  imageUrlPolicyViolation: true
+  imageErrorRetryable: false
+  dispatched: false
+}
+
 export function permanentImageDownloadError(
   message: string
 ): PermanentImageDownloadError {
   return Object.assign(new Error(message), {
     imageErrorCode: 'download_failed' as const,
     imageErrorRetryable: false as const
+  })
+}
+
+export function permanentImageUrlPolicyError(
+  message: string
+): ImageUrlPolicyError {
+  return Object.assign(new Error(message), {
+    imageUrlPolicyViolation: true as const,
+    imageErrorRetryable: false as const,
+    dispatched: false as const
   })
 }
 
@@ -54,6 +70,8 @@ function stableMessage(code: AiImageTaskErrorCode): string {
       return 'Image request was rejected by the provider content policy'
     case 'provider_unavailable':
       return 'Image provider is unavailable'
+    case 'network_policy':
+      return 'Image network address was rejected by the security policy'
     case 'submit_ambiguous':
       return 'Image submission may have reached the provider; automatic resubmission is disabled'
     case 'provider_task_not_found':
@@ -110,6 +128,29 @@ export function classifyImageError(
     typeof value.imageErrorCode === 'string'
       ? (value.imageErrorCode as AiImageTaskErrorCode)
       : undefined
+
+  if (value.imageUrlPolicyViolation === true) {
+    const code: AiImageTaskErrorCode =
+      input.phase === 'download'
+        ? 'download_failed'
+        : input.phase === 'prepare'
+          ? 'input_upload_failed'
+          : input.phase === 'poll'
+            ? 'poll_failed'
+            : 'network_policy'
+    return {
+      code,
+      phase: input.phase,
+      message: stableMessage(code),
+      retryable: false,
+      billed:
+        input.phase === 'validate' ||
+        input.phase === 'prepare' ||
+        input.phase === 'submit'
+          ? 'no'
+          : 'unknown'
+    }
+  }
 
   if (mappedCode) {
     return {
