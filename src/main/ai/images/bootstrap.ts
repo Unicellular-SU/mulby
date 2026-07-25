@@ -277,7 +277,7 @@ async function executeHttpPlan(input: {
     const guardOptions = {
       allowInsecureLocalhost:
         input.execution.allowInsecureLocalhost,
-      providerOrigin: input.execution.provider.baseURL
+      providerOrigin: currentUrl
     }
     assertTrustedRequestOrigin(
       currentUrl,

@@ -38,16 +38,6 @@ function ipv4Octets(address: string): number[] {
   return address.split('.').map(Number)
 }
 
-function isLoopbackAddress(address: string): boolean {
-  const normalized = normalizeHostname(address)
-  if (normalized === '::1') return true
-  if (isIP(normalized) === 4) return ipv4Octets(normalized)[0] === 127
-  if (normalized.toLowerCase().startsWith('::ffff:')) {
-    return isLoopbackAddress(normalized.slice('::ffff:'.length))
-  }
-  return false
-}
-
 function isPrivateOrReservedAddress(address: string): boolean {
   const normalized = normalizeHostname(address)
   const family = isIP(normalized)
@@ -86,26 +76,26 @@ function isPrivateOrReservedAddress(address: string): boolean {
   return true
 }
 
-function isMatchingLocalProvider(
+function isProxySyntheticAddress(address: string): boolean {
+  const normalized = normalizeHostname(address)
+  if (isIP(normalized) !== 4) return false
+  const [a, b] = ipv4Octets(normalized)
+  return a === 198 && (b === 18 || b === 19)
+}
+
+function isTrustedProviderHost(
   url: URL,
-  addresses: Array<{ address: string }>,
   options: ImageUrlGuardOptions
 ): boolean {
-  if (!options.allowInsecureLocalhost || !options.providerOrigin) return false
-  let providerOrigin: string
+  if (!options.providerOrigin) return false
   try {
-    providerOrigin = new URL(options.providerOrigin).origin
+    return (
+      normalizeHostname(url.hostname) ===
+      normalizeHostname(new URL(options.providerOrigin).hostname)
+    )
   } catch {
     return false
   }
-  if (url.origin !== providerOrigin) return false
-  const hostname = normalizeHostname(url.hostname)
-  return (
-    hostname === 'localhost' ||
-    isLoopbackAddress(hostname) ||
-    (addresses.length > 0 &&
-      addresses.every((entry) => isLoopbackAddress(entry.address)))
-  )
 }
 
 export async function validateImageUrl(
@@ -140,16 +130,22 @@ export async function validateImageUrl(
   if (addresses.length === 0) {
     throw new Error('Image result URL hostname did not resolve')
   }
-  const containsPrivateAddress = addresses.some((entry) =>
-    isPrivateOrReservedAddress(entry.address)
+  const hostnameIsAddress = isIP(hostname) !== 0
+  const containsBlockedAddress = addresses.some(
+    (entry) =>
+      isPrivateOrReservedAddress(entry.address) &&
+      !(
+        !hostnameIsAddress &&
+        isProxySyntheticAddress(entry.address)
+      )
   )
-  const localExemption = isMatchingLocalProvider(url, addresses, options)
-  if (containsPrivateAddress && !localExemption) {
+  const trustedProviderHost = isTrustedProviderHost(url, options)
+  if (containsBlockedAddress && !trustedProviderHost) {
     throw permanentImageDownloadError(
       'Image result URL resolves to a private network'
     )
   }
-  if (url.protocol !== 'https:' && !localExemption) {
+  if (url.protocol !== 'https:' && !trustedProviderHost) {
     throw permanentImageDownloadError(
       'Image result URL must use HTTPS'
     )

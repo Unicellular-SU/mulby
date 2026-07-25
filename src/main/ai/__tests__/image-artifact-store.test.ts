@@ -88,6 +88,106 @@ describe('image artifact storage', () => {
     )
   })
 
+  it('downloads a trusted local result redirected through a cross-origin fake-IP', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mulby-artifact-fake-ip-'))
+    const db = new DatabaseSync(':memory:')
+    const tasks = new ImageTaskStore(db)
+    insertTask(tasks)
+    const attachments = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      randomId: () => 'attachment-fake-ip'
+    })
+    const responses = [
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://cdn.example/final.png' }
+      }),
+      new Response(PNG_1X1, {
+        status: 200,
+        headers: { 'content-type': 'image/png' }
+      })
+    ]
+    const authorizationHeaders: Array<string | null> = []
+
+    const result = await downloadImageArtifact({
+      taskId: 'task-1',
+      ownerPluginId: 'plugin-a',
+      url: 'http://127.0.0.1:9000/start',
+      attachmentStore: attachments,
+      taskStore: tasks,
+      tempDir: join(root, 'temp'),
+      guardOptions: {
+        providerOrigin: 'http://127.0.0.1:8000/v1',
+        lookup: async (host) =>
+          host === 'cdn.example'
+            ? [{ address: '198.18.0.29', family: 4 }]
+            : [{ address: '127.0.0.1', family: 4 }]
+      },
+      fetchImpl: async (_url, init) => {
+        authorizationHeaders.push(
+          new Headers(init.headers).get('authorization')
+        )
+        return responses.shift() as Response
+      },
+      randomId: () => 'artifact-fake-ip'
+    })
+
+    assert.equal(result.mimeType, 'image/png')
+    assert.equal(result.size, PNG_1X1.length)
+    assert.deepEqual(authorizationHeaders, [null, null])
+    assert.deepEqual(
+      await attachments.read('attachment-fake-ip', {
+        ownerPluginId: 'plugin-a'
+      }),
+      PNG_1X1
+    )
+  })
+
+  it('blocks a redirect to a cross-origin private address before fetching it', async () => {
+    const root = await mkdtemp(
+      join(tmpdir(), 'mulby-artifact-private-redirect-')
+    )
+    const db = new DatabaseSync(':memory:')
+    const tasks = new ImageTaskStore(db)
+    insertTask(tasks)
+    const attachments = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments')
+    })
+    let fetchCalls = 0
+
+    await assert.rejects(
+      () =>
+        downloadImageArtifact({
+          taskId: 'task-1',
+          ownerPluginId: 'plugin-a',
+          url: 'https://provider.example/start',
+          attachmentStore: attachments,
+          taskStore: tasks,
+          tempDir: join(root, 'temp'),
+          guardOptions: {
+            providerOrigin: 'https://provider.example/v1',
+            lookup: async (host) =>
+              host === 'internal.example'
+                ? [{ address: '10.0.0.8', family: 4 }]
+                : [{ address: '93.184.216.34', family: 4 }]
+          },
+          fetchImpl: async () => {
+            fetchCalls += 1
+            return new Response(null, {
+              status: 302,
+              headers: {
+                location: 'https://internal.example/final.png'
+              }
+            })
+          }
+        }),
+      /private network/
+    )
+    assert.equal(fetchCalls, 1)
+  })
+
   it('removes partial downloads after abort', async () => {
     const root = await mkdtemp(join(tmpdir(), 'mulby-artifact-abort-'))
     const db = new DatabaseSync(':memory:')

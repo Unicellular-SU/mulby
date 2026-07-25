@@ -130,8 +130,7 @@ describe('image platform bootstrap', () => {
       apiKey: 'host-secret',
       baseURL: 'http://127.0.0.1:4567/v1',
       images: {
-        profileId: 'openai-compatible-images',
-        allowInsecureLocalhost: true
+        profileId: 'openai-compatible-images'
       }
     }
     const settings = {
@@ -201,6 +200,86 @@ describe('image platform bootstrap', () => {
         ownerPluginId: 'plugin-a'
       })
     )
+  })
+
+  it('trusts a declaratively configured private control endpoint', async () => {
+    const root = await mkdtemp(
+      join(tmpdir(), 'mulby-image-private-control-')
+    )
+    const db = new DatabaseSync(':memory:')
+    const provider = {
+      id: 'private-control-gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: 'https://gateway.example/v1',
+      images: { profileId: 'private-control-profile' }
+    }
+    const settings = {
+      providers: [provider],
+      models: []
+    } as AiSettings
+    const attachmentStore = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      secretCodec: codec
+    })
+    const profile = {
+      ...getBuiltinImageProfile('openai-compatible-images'),
+      id: 'private-control-profile',
+      endpoints: {
+        generate:
+          'http://192.168.1.20:8080/images/generations',
+        edit: '/images/edits'
+      }
+    }
+    const calls: string[] = []
+    replaceImageCatalogProfiles([profile])
+    try {
+      const platform = createImagePlatform({
+        db,
+        attachmentStore,
+        getSettings: () => settings,
+        resolveProviderRuntime: () => ({
+          providerType: 'openai-compatible',
+          providerConfig: provider
+        }),
+        secretCodec: codec,
+        artifactRoot: () => join(root, 'artifacts'),
+        fetchImpl: async (url) => {
+          calls.push(url)
+          return new Response(
+            JSON.stringify({
+              data: [{ b64_json: ONE_PIXEL_PNG }]
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            }
+          )
+        }
+      })
+
+      const task = await platform.tasks.submit(
+        {
+          operation: 'generate',
+          model: 'private-control-gateway:image-model',
+          prompt: 'draw',
+          output: {
+            exactSize: { width: 1024, height: 1024 },
+            count: 1
+          }
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+
+      assert.deepEqual(calls, [
+        'http://192.168.1.20:8080/images/generations'
+      ])
+      assert.equal(task.state, 'completed')
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
   })
 
   it('routes a legacy generate call through one production task submission', async () => {
