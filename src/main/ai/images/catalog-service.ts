@@ -16,8 +16,13 @@ import type {
   AiImageTaskErrorCode,
   AiImageTaskState
 } from '../../../shared/types/ai'
-import type { AiImageProviderProfile } from './provider-profile'
+import type {
+  AiImageProtocolBinding,
+  AiImageProviderProfile,
+  AiImageProviderProfileV2
+} from './provider-profile'
 import {
+  BUILTIN_IMAGE_PROFILES,
   getBuiltinImageProfile,
   replaceImageCatalogProfiles
 } from './profile-registry'
@@ -27,11 +32,21 @@ export interface SignedImageProfileCatalogUpdate {
   signature: string
 }
 
+export interface ImageProtocolCatalogV2 {
+  version: string
+  minMulbyVersion: string
+  maxMulbyVersion?: string
+  profiles: AiImageProviderProfileV2[]
+  bindings: AiImageProtocolBinding[]
+}
+
 export interface ImageProfileCatalog {
   version: string
   minMulbyVersion: string
   maxMulbyVersion?: string
   profiles: AiImageProviderProfile[]
+  protocolProfiles: AiImageProviderProfileV2[]
+  bindings: AiImageProtocolBinding[]
 }
 
 interface ImageProfileCatalogServiceOptions {
@@ -57,6 +72,7 @@ const PROFILE_FIELDS = new Set([
   'endpoints',
   'request',
   'response',
+  'submissionSafety',
   'statusMapping',
   'errorRules',
   'allowedControlOrigins'
@@ -67,6 +83,7 @@ const ENDPOINT_FIELDS = new Set([
   'variation',
   'upload',
   'poll',
+  'recover',
   'cancel'
 ])
 const REQUEST_FIELDS = new Set([
@@ -74,14 +91,80 @@ const REQUEST_FIELDS = new Set([
   'editTransport',
   'responseMode'
 ])
+const REQUEST_V2_FIELDS = new Set([
+  'encoding',
+  'responseMode',
+  'fieldMappings',
+  'referenceImages',
+  'upload'
+])
+const FIELD_MAPPING_FIELDS = new Set([
+  'source',
+  'constant',
+  'target',
+  'transport',
+  'transform',
+  'omitIfEmpty'
+])
+const REFERENCE_IMAGE_FIELDS = new Set([
+  'mode',
+  'target',
+  'maxCount'
+])
+const UPLOAD_MAPPING_FIELDS = new Set([
+  'encoding',
+  'fileField',
+  'fieldMappings',
+  'response'
+])
+const UPLOAD_RESPONSE_FIELDS = new Set([
+  'fileIdPath',
+  'urlPath',
+  'expiresAtPath'
+])
 const RESPONSE_FIELDS = new Set([
   'lifecycle',
   'outputsPaths',
   'taskIdPath',
   'statusPath',
+  'progressPath',
   'statusUrlPath',
   'resultUrlPath',
-  'cancelUrlPath'
+  'cancelUrlPath',
+  'errorCodePath',
+  'errorMessagePath'
+])
+const RESPONSE_PATH_FIELDS = [
+  'taskIdPath',
+  'statusPath',
+  'progressPath',
+  'statusUrlPath',
+  'resultUrlPath',
+  'cancelUrlPath',
+  'errorCodePath',
+  'errorMessagePath'
+]
+const BINDING_FIELDS = new Set([
+  'id',
+  'profileId',
+  'profileVersion',
+  'match',
+  'canonicalModelId',
+  'endpointOverrides',
+  'capabilityOverrides',
+  'requestOverrides'
+])
+const BINDING_MATCH_FIELDS = new Set([
+  'origins',
+  'basePathPrefixes',
+  'modelsDevProviderIds',
+  'providerTypes',
+  'providerModelIds',
+  'canonicalModelIds',
+  'modelAliases',
+  'families',
+  'requiresInputModalities',
+  'requiresOutputModalities'
 ])
 const CAPABILITY_FIELDS = new Set([
   'operations',
@@ -126,7 +209,48 @@ const ERROR_RULE_FIELDS = new Set([
   'retryable'
 ])
 
-const ADAPTERS = new Set(['openai-images', 'gemini-images'])
+const ADAPTERS = new Set([
+  'openai-images',
+  'gemini-images',
+  'declarative-http-images'
+])
+const MAPPING_SOURCES = new Set([
+  'model',
+  'prompt',
+  'output.count',
+  'output.exactSize',
+  'output.aspectRatio',
+  'output.resolution',
+  'output.format',
+  'output.quality',
+  'output.background',
+  'preparedInputs.urls',
+  'task.id',
+  'request.clientTag'
+])
+const MAPPING_TRANSFORMS = new Set([
+  'identity',
+  'string',
+  'number',
+  'boolean',
+  'array',
+  'size-wxh',
+  'aspect-ratio'
+])
+const IDEMPOTENCY_HEADERS = new Set([
+  'idempotency-key',
+  'x-idempotency-key',
+  'x-request-id',
+  'x-correlation-id'
+])
+const SAFE_DOT_PATH =
+  /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z][A-Za-z0-9_-]*)*$/
+const FORBIDDEN_PATH_SEGMENTS = new Set([
+  '__proto__',
+  'prototype',
+  'constructor'
+])
+const WILDCARD_ORIGIN = /^\*\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/
 const OPERATIONS = new Set([
   'generate',
   'edit',
@@ -293,15 +417,343 @@ function validateResponse(value: unknown): void {
   if (response.outputsPaths !== undefined) {
     stringArray(response.outputsPaths, 'response outputsPaths')
   }
-  for (const key of [
-    'taskIdPath',
-    'statusPath',
-    'statusUrlPath',
-    'resultUrlPath',
-    'cancelUrlPath'
-  ]) {
+  for (const key of RESPONSE_PATH_FIELDS) {
     optionalString(response[key], `response ${key}`)
   }
+}
+
+function safeDotPath(value: string, label: string): void {
+  if (!SAFE_DOT_PATH.test(value)) {
+    throw new Error(`${label} must be a safe dot path`)
+  }
+  for (const segment of value.split('.')) {
+    if (FORBIDDEN_PATH_SEGMENTS.has(segment)) {
+      throw new Error(
+        `${label} contains forbidden path segment: ${segment}`
+      )
+    }
+  }
+}
+
+function validateFieldMappings(value: unknown): void {
+  if (!Array.isArray(value)) {
+    throw new Error('request fieldMappings must be an array')
+  }
+  for (const item of value) {
+    const mapping = object(item, 'field mapping')
+    allowedKeys(mapping, FIELD_MAPPING_FIELDS, 'field mapping')
+    if (
+      (mapping.source === undefined) ===
+      (mapping.constant === undefined)
+    ) {
+      throw new Error(
+        'field mapping requires exactly one of source or constant'
+      )
+    }
+    if (
+      mapping.source !== undefined &&
+      !MAPPING_SOURCES.has(String(mapping.source))
+    ) {
+      throw new Error(
+        `unsupported mapping source: ${String(mapping.source)}`
+      )
+    }
+    if (
+      mapping.constant !== undefined &&
+      !['string', 'number', 'boolean'].includes(
+        typeof mapping.constant
+      )
+    ) {
+      throw new Error(
+        'field mapping constant must be a string, number or boolean'
+      )
+    }
+    safeDotPath(
+      requiredString(mapping.target, 'mapping target'),
+      'mapping target'
+    )
+    if (
+      mapping.transport !== 'json' &&
+      mapping.transport !== 'multipart'
+    ) {
+      throw new Error('invalid mapping transport')
+    }
+    if (
+      mapping.transform !== undefined &&
+      !MAPPING_TRANSFORMS.has(String(mapping.transform))
+    ) {
+      throw new Error(
+        `unsupported mapping transform: ${String(mapping.transform)}`
+      )
+    }
+    optionalBoolean(mapping.omitIfEmpty, 'mapping omitIfEmpty')
+  }
+}
+
+function validateReferenceImages(value: unknown): void {
+  const referenceImages = object(value, 'referenceImages')
+  allowedKeys(
+    referenceImages,
+    REFERENCE_IMAGE_FIELDS,
+    'referenceImages'
+  )
+  if (
+    referenceImages.mode !== 'inline-multipart' &&
+    referenceImages.mode !== 'uploaded-urls'
+  ) {
+    throw new Error('invalid referenceImages mode')
+  }
+  safeDotPath(
+    requiredString(referenceImages.target, 'referenceImages target'),
+    'referenceImages target'
+  )
+  optionalNumber(
+    referenceImages.maxCount,
+    'referenceImages maxCount'
+  )
+}
+
+function validateUploadMapping(value: unknown): void {
+  const upload = object(value, 'upload mapping')
+  allowedKeys(upload, UPLOAD_MAPPING_FIELDS, 'upload mapping')
+  if (upload.encoding !== 'multipart') {
+    throw new Error('upload mapping encoding must be multipart')
+  }
+  safeDotPath(
+    requiredString(upload.fileField, 'upload fileField'),
+    'upload fileField'
+  )
+  if (upload.fieldMappings !== undefined) {
+    validateFieldMappings(upload.fieldMappings)
+  }
+  const response = object(upload.response, 'upload response')
+  allowedKeys(response, UPLOAD_RESPONSE_FIELDS, 'upload response')
+  safeDotPath(
+    requiredString(
+      response.fileIdPath,
+      'upload response fileIdPath'
+    ),
+    'upload response fileIdPath'
+  )
+  safeDotPath(
+    requiredString(response.urlPath, 'upload response urlPath'),
+    'upload response urlPath'
+  )
+  if (response.expiresAtPath !== undefined) {
+    safeDotPath(
+      requiredString(
+        response.expiresAtPath,
+        'upload response expiresAtPath'
+      ),
+      'upload response expiresAtPath'
+    )
+  }
+}
+
+function validateRequestV2(
+  value: unknown,
+  partial: boolean
+): void {
+  const request = object(value, 'profile request')
+  allowedKeys(request, REQUEST_V2_FIELDS, 'request')
+  if (
+    (!partial || request.encoding !== undefined) &&
+    request.encoding !== 'json' &&
+    request.encoding !== 'multipart'
+  ) {
+    throw new Error('invalid request encoding')
+  }
+  if (
+    (!partial || request.responseMode !== undefined) &&
+    request.responseMode !== 'json' &&
+    request.responseMode !== 'sse'
+  ) {
+    throw new Error('invalid request responseMode')
+  }
+  if (!partial || request.fieldMappings !== undefined) {
+    validateFieldMappings(request.fieldMappings)
+  }
+  if (request.referenceImages !== undefined) {
+    validateReferenceImages(request.referenceImages)
+  }
+  if (request.upload !== undefined) {
+    validateUploadMapping(request.upload)
+  }
+}
+
+function validateResponseV2(value: unknown): void {
+  const response = object(value, 'profile response')
+  allowedKeys(response, RESPONSE_FIELDS, 'response')
+  if (!LIFECYCLES.has(String(response.lifecycle))) {
+    throw new Error('invalid response lifecycle')
+  }
+  stringArray(response.outputsPaths, 'response outputsPaths')
+  for (const outputPath of response.outputsPaths as string[]) {
+    safeDotPath(outputPath, 'response outputsPaths')
+  }
+  for (const key of RESPONSE_PATH_FIELDS) {
+    if (response[key] !== undefined) {
+      safeDotPath(
+        requiredString(response[key], `response ${key}`),
+        `response ${key}`
+      )
+    }
+  }
+}
+
+function validateSubmissionSafety(value: unknown): void {
+  const safety = object(value, 'submission safety')
+  const mode = requiredString(
+    safety.mode,
+    'submission safety mode'
+  )
+  if (mode === 'none') {
+    allowedKeys(safety, new Set(['mode']), 'submission safety')
+    return
+  }
+  if (mode === 'idempotency') {
+    allowedKeys(
+      safety,
+      new Set(['mode', 'location', 'target']),
+      'submission safety'
+    )
+    const location = requiredString(
+      safety.location,
+      'submission safety location'
+    )
+    if (location !== 'header' && location !== 'json') {
+      throw new Error('invalid submission safety location')
+    }
+    const target = requiredString(
+      safety.target,
+      'submission safety target'
+    )
+    if (location === 'header') {
+      if (!IDEMPOTENCY_HEADERS.has(target.toLowerCase())) {
+        throw new Error(
+          `protected header not allowed for submission safety: ${target}`
+        )
+      }
+    } else {
+      safeDotPath(target, 'submission safety target')
+    }
+    return
+  }
+  if (mode === 'lookup') {
+    allowedKeys(
+      safety,
+      new Set([
+        'mode',
+        'requestTarget',
+        'recoverEndpoint',
+        'recoverIdSource',
+        'consistencyWindowMs',
+        'authoritativeNotFound'
+      ]),
+      'submission safety'
+    )
+    safeDotPath(
+      requiredString(
+        safety.requestTarget,
+        'submission safety requestTarget'
+      ),
+      'submission safety requestTarget'
+    )
+    const recoverEndpoint = requiredString(
+      safety.recoverEndpoint,
+      'submission safety recoverEndpoint'
+    )
+    if (!recoverEndpoint.includes('{recoveryId}')) {
+      throw new Error(
+        'submission safety recoverEndpoint must contain {recoveryId}'
+      )
+    }
+    if (
+      safety.recoverIdSource !== 'task.id' &&
+      safety.recoverIdSource !== 'request.clientTag'
+    ) {
+      throw new Error('invalid submission safety recoverIdSource')
+    }
+    if (
+      typeof safety.consistencyWindowMs !== 'number' ||
+      !Number.isFinite(safety.consistencyWindowMs)
+    ) {
+      throw new Error(
+        'submission safety consistencyWindowMs must be a finite number'
+      )
+    }
+    if (typeof safety.authoritativeNotFound !== 'boolean') {
+      throw new Error(
+        'submission safety authoritativeNotFound must be a boolean'
+      )
+    }
+    return
+  }
+  throw new Error(`unsupported submission safety mode: ${mode}`)
+}
+
+function validateOriginPattern(value: string): void {
+  if (value.startsWith('*.')) {
+    if (!WILDCARD_ORIGIN.test(value)) {
+      throw new Error(`invalid binding origin pattern: ${value}`)
+    }
+    return
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw new Error(`invalid binding origin: ${value}`)
+  }
+  if (
+    parsed.origin !== value.replace(/\/$/, '') ||
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+  ) {
+    throw new Error('binding origins must be HTTP(S) origins')
+  }
+}
+
+function validateBinding(value: unknown): JsonObject {
+  const binding = object(value, 'binding')
+  allowedKeys(binding, BINDING_FIELDS, 'binding')
+  requiredString(binding.id, 'binding id')
+  requiredString(binding.profileId, 'binding profileId')
+  requiredString(
+    binding.profileVersion,
+    'binding profileVersion'
+  )
+  const match = object(binding.match, 'binding match')
+  allowedKeys(match, BINDING_MATCH_FIELDS, 'binding match')
+  for (const key of BINDING_MATCH_FIELDS) {
+    if (match[key] !== undefined) {
+      stringArray(match[key], `binding match ${key}`)
+    }
+  }
+  for (const origin of (match.origins || []) as string[]) {
+    validateOriginPattern(origin)
+  }
+  for (const prefix of (match.basePathPrefixes ||
+    []) as string[]) {
+    if (!prefix.startsWith('/')) {
+      throw new Error(
+        'binding match basePathPrefixes must start with /'
+      )
+    }
+  }
+  optionalString(
+    binding.canonicalModelId,
+    'binding canonicalModelId'
+  )
+  if (binding.endpointOverrides !== undefined) {
+    validateEndpoints(binding.endpointOverrides)
+  }
+  if (binding.capabilityOverrides !== undefined) {
+    validateCapabilities(binding.capabilityOverrides)
+  }
+  if (binding.requestOverrides !== undefined) {
+    validateRequestV2(binding.requestOverrides, true)
+  }
+  return binding
 }
 
 function validateInputCapabilities(value: unknown): void {
@@ -449,6 +901,105 @@ function validateErrorRules(value: unknown): void {
   }
 }
 
+function isProtocolProfileV2(profile: JsonObject): boolean {
+  if (profile.adapter === 'declarative-http-images') return true
+  const request = profile.request
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    return false
+  }
+  return (
+    (request as JsonObject).encoding !== undefined ||
+    (request as JsonObject).fieldMappings !== undefined ||
+    (request as JsonObject).referenceImages !== undefined ||
+    (request as JsonObject).upload !== undefined
+  )
+}
+
+function validateProfileV2(profile: JsonObject): void {
+  const capabilities = object(
+    profile.capabilities,
+    'profile capabilities'
+  )
+  validateCapabilities(capabilities)
+  for (const section of [
+    'operations',
+    'input',
+    'output',
+    'lifecycle'
+  ]) {
+    if (capabilities[section] === undefined) {
+      throw new Error(
+        `profile capabilities ${section} is required`
+      )
+    }
+  }
+  const input = capabilities.input as JsonObject
+  for (const key of [
+    'maxSourceImages',
+    'maxReferenceImages',
+    'supportsMask',
+    'acceptedMimeTypes'
+  ]) {
+    if (input[key] === undefined) {
+      throw new Error(
+        `profile capabilities input ${key} is required`
+      )
+    }
+  }
+  const output = capabilities.output as JsonObject
+  for (const key of ['sizeMode', 'maxCount']) {
+    if (output[key] === undefined) {
+      throw new Error(
+        `profile capabilities output ${key} is required`
+      )
+    }
+  }
+  const lifecycle = capabilities.lifecycle as JsonObject
+  for (const key of ['mode', 'nativePreview', 'cancellable']) {
+    if (lifecycle[key] === undefined) {
+      throw new Error(
+        `profile capabilities lifecycle ${key} is required`
+      )
+    }
+  }
+  const endpoints = object(
+    profile.endpoints,
+    'profile endpoints'
+  )
+  validateEndpoints(endpoints)
+  if (profile.request === undefined) {
+    throw new Error('profile request is required')
+  }
+  validateRequestV2(profile.request, false)
+  if (profile.response === undefined) {
+    throw new Error('profile response is required')
+  }
+  validateResponseV2(profile.response)
+  const request = profile.request as JsonObject
+  const response = profile.response as JsonObject
+  if (
+    response.lifecycle === 'async' &&
+    response.statusUrlPath === undefined &&
+    !String(endpoints.poll || '').includes('{providerTaskId}')
+  ) {
+    throw new Error(
+      'async image profile requires a response statusUrlPath or a poll endpoint containing {providerTaskId}'
+    )
+  }
+  const referenceImages = request.referenceImages as
+    | JsonObject
+    | undefined
+  if (
+    referenceImages?.mode === 'uploaded-urls' &&
+    (endpoints.upload === undefined ||
+      request.upload === undefined)
+  ) {
+    throw new Error(
+      "referenceImages mode 'uploaded-urls' requires an upload endpoint and an upload mapping"
+    )
+  }
+}
+
 function validateProfile(value: unknown): JsonObject {
   const profile = object(value, 'profile')
   allowedKeys(profile, PROFILE_FIELDS, 'profile')
@@ -458,17 +1009,24 @@ function validateProfile(value: unknown): JsonObject {
   if (!ADAPTERS.has(adapter)) {
     throw new Error(`unsupported image adapter: ${adapter}`)
   }
-  if (profile.capabilities !== undefined) {
-    validateCapabilities(profile.capabilities)
+  if (isProtocolProfileV2(profile)) {
+    validateProfileV2(profile)
+  } else {
+    if (profile.capabilities !== undefined) {
+      validateCapabilities(profile.capabilities)
+    }
+    if (profile.endpoints !== undefined) {
+      validateEndpoints(profile.endpoints)
+    }
+    if (profile.request !== undefined) {
+      validateRequest(profile.request)
+    }
+    if (profile.response !== undefined) {
+      validateResponse(profile.response)
+    }
   }
-  if (profile.endpoints !== undefined) {
-    validateEndpoints(profile.endpoints)
-  }
-  if (profile.request !== undefined) {
-    validateRequest(profile.request)
-  }
-  if (profile.response !== undefined) {
-    validateResponse(profile.response)
+  if (profile.submissionSafety !== undefined) {
+    validateSubmissionSafety(profile.submissionSafety)
   }
   if (profile.statusMapping !== undefined) {
     validateStatusMapping(profile.statusMapping)
@@ -525,7 +1083,7 @@ function normalizeProfile(raw: JsonObject): AiImageProviderProfile {
     lifecycle?: Partial<AiImageCapabilities['lifecycle']>
     providerOptions?: AiImageCapabilities['providerOptions']
   }
-  return {
+  const normalized: AiImageProviderProfile = {
     ...base,
     id,
     version,
@@ -619,8 +1177,29 @@ function normalizeProfile(raw: JsonObject): AiImageProviderProfile {
       ? [...(raw.allowedControlOrigins as string[])]
       : base.allowedControlOrigins
         ? [...base.allowedControlOrigins]
-        : undefined
+        : undefined,
+    submissionSafety: raw.submissionSafety
+      ? (JSON.parse(
+          JSON.stringify(raw.submissionSafety)
+        ) as AiImageProviderProfile['submissionSafety'])
+      : base.submissionSafety
   }
+  if (
+    normalized.response.lifecycle === 'async' &&
+    !normalized.response.statusUrlPath &&
+    !normalized.endpoints.poll?.includes('{providerTaskId}')
+  ) {
+    throw new Error(
+      'async image profile requires a response statusUrlPath or a poll endpoint containing {providerTaskId}'
+    )
+  }
+  return normalized
+}
+
+function normalizeProfileV2(raw: JsonObject): AiImageProviderProfileV2 {
+  return JSON.parse(
+    JSON.stringify(raw)
+  ) as AiImageProviderProfileV2
 }
 
 function parseVersion(value: string): [number, number, number] {
@@ -654,7 +1233,8 @@ function parseCatalog(payload: string, appVersion: string): ImageProfileCatalog 
       'version',
       'minMulbyVersion',
       'maxMulbyVersion',
-      'profiles'
+      'profiles',
+      'bindings'
     ]),
     'catalog'
   )
@@ -688,20 +1268,72 @@ function parseCatalog(payload: string, appVersion: string): ImageProfileCatalog 
     throw new Error('catalog Mulby version range is invalid')
   }
   const ids = new Set<string>()
-  const profiles = catalog.profiles.map((value) => {
+  const profiles: AiImageProviderProfile[] = []
+  const protocolProfiles: AiImageProviderProfileV2[] = []
+  for (const value of catalog.profiles as unknown[]) {
     const raw = validateProfile(value)
     const id = raw.id as string
     if (ids.has(id)) {
       throw new Error(`duplicate image profile id: ${id}`)
     }
     ids.add(id)
-    return normalizeProfile(raw)
-  })
+    if (isProtocolProfileV2(raw)) {
+      protocolProfiles.push(normalizeProfileV2(raw))
+    } else {
+      profiles.push(normalizeProfile(raw))
+    }
+  }
+  const bindings: AiImageProtocolBinding[] = []
+  if (catalog.bindings !== undefined) {
+    if (!Array.isArray(catalog.bindings)) {
+      throw new Error('catalog bindings must be an array')
+    }
+    const bindingIds = new Set<string>()
+    for (const value of catalog.bindings as unknown[]) {
+      const raw = validateBinding(value)
+      const id = raw.id as string
+      if (bindingIds.has(id)) {
+        throw new Error(`duplicate image binding id: ${id}`)
+      }
+      bindingIds.add(id)
+      bindings.push(
+        JSON.parse(JSON.stringify(raw)) as AiImageProtocolBinding
+      )
+    }
+  }
+  const availableProfiles = new Map<string, Set<string>>()
+  const addProfileReference = (id: string, profileVersion: string) => {
+    const versions = availableProfiles.get(id) || new Set<string>()
+    versions.add(profileVersion)
+    availableProfiles.set(id, versions)
+  }
+  for (const profile of profiles) {
+    addProfileReference(profile.id, profile.version)
+  }
+  for (const profile of protocolProfiles) {
+    addProfileReference(profile.id, profile.version)
+  }
+  for (const profile of Object.values(BUILTIN_IMAGE_PROFILES)) {
+    addProfileReference(profile.id, profile.version)
+  }
+  for (const binding of bindings) {
+    if (
+      !availableProfiles
+        .get(binding.profileId)
+        ?.has(binding.profileVersion)
+    ) {
+      throw new Error(
+        `image binding ${binding.id} references unavailable profile: ${binding.profileId}@${binding.profileVersion}`
+      )
+    }
+  }
   return {
     version,
     minMulbyVersion,
     maxMulbyVersion,
-    profiles
+    profiles,
+    protocolProfiles,
+    bindings
   }
 }
 

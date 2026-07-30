@@ -182,3 +182,270 @@ describe('signed image profile catalog', () => {
     assert.equal((await reloaded.load())?.version, 'disk-1')
   })
 })
+
+describe('image protocol catalog v2', () => {
+  function createInstaller() {
+    const { publicKey, privateKey } =
+      generateKeyPairSync('ed25519')
+    const service = new ImageProfileCatalogService({
+      publicKey,
+      appVersion: '0.9.10',
+      readCached: async () => undefined,
+      writeCached: async () => undefined
+    })
+    return {
+      installCatalog: (catalog: unknown) =>
+        service.installSignedUpdate(
+          signed(JSON.stringify(catalog), privateKey)
+        )
+    }
+  }
+
+  interface CatalogProfileJson {
+    id: string
+    version: string
+    adapter: string
+    capabilities: Record<string, unknown>
+    endpoints: Record<string, string>
+    request: Record<string, unknown>
+    response: Record<string, unknown>
+    submissionSafety: Record<string, unknown>
+  }
+
+  function asyncJsonProfile(): CatalogProfileJson {
+    return {
+      id: 'async-json-image-task-v1',
+      version: '1',
+      adapter: 'declarative-http-images',
+      capabilities: {
+        operations: ['generate'],
+        input: {
+          maxSourceImages: 0,
+          maxReferenceImages: 4,
+          supportsMask: false,
+          acceptedMimeTypes: ['image/png', 'image/jpeg']
+        },
+        output: {
+          sizeMode: 'ratio',
+          aspectRatios: ['1:1', '3:4'],
+          maxCount: 4
+        },
+        lifecycle: {
+          mode: 'async',
+          nativePreview: false,
+          cancellable: true
+        }
+      },
+      endpoints: {
+        generate: '/images/generations',
+        poll: '/images/generations/{providerTaskId}'
+      },
+      request: {
+        encoding: 'json',
+        responseMode: 'json',
+        fieldMappings: [
+          { source: 'model', target: 'model', transport: 'json' },
+          { source: 'prompt', target: 'prompt', transport: 'json' },
+          {
+            source: 'task.id',
+            target: 'client_business_id',
+            transport: 'json'
+          }
+        ]
+      },
+      response: {
+        lifecycle: 'async',
+        taskIdPath: 'id',
+        statusPath: 'status',
+        outputsPaths: ['result.data']
+      },
+      submissionSafety: {
+        mode: 'lookup',
+        requestTarget: 'client_business_id',
+        recoverEndpoint: '/images/generations/{recoveryId}',
+        recoverIdSource: 'task.id',
+        consistencyWindowMs: 30000,
+        authoritativeNotFound: true
+      }
+    }
+  }
+
+  function catalogWithRequest(
+    mutation: Record<string, unknown>
+  ) {
+    const profile = asyncJsonProfile()
+    return {
+      version: 'v2-mutation',
+      minMulbyVersion: '0.9.10',
+      profiles: [
+        {
+          ...profile,
+          request: { ...profile.request, ...mutation }
+        }
+      ]
+    }
+  }
+
+  function catalogWithSafety(
+    submissionSafety: Record<string, unknown>
+  ) {
+    return {
+      version: 'v2-safety',
+      minMulbyVersion: '0.9.10',
+      profiles: [{ ...asyncJsonProfile(), submissionSafety }]
+    }
+  }
+
+  it('rejects unsafe field mappings and protected idempotency headers', async () => {
+    const { installCatalog } = createInstaller()
+    for (const mutation of [
+      {
+        fieldMappings: [
+          { source: 'process.env', target: 'prompt', transport: 'json' }
+        ]
+      },
+      {
+        fieldMappings: [
+          {
+            source: 'prompt',
+            target: '__proto__.polluted',
+            transport: 'json'
+          }
+        ]
+      },
+      {
+        fieldMappings: [
+          {
+            source: 'prompt',
+            target: 'prompt',
+            transport: 'json',
+            transform: 'eval'
+          }
+        ]
+      }
+    ]) {
+      await assert.rejects(
+        () => installCatalog(catalogWithRequest(mutation)),
+        /mapping|source|target|transform/i
+      )
+    }
+
+    await assert.rejects(
+      () =>
+        installCatalog(
+          catalogWithSafety({
+            mode: 'idempotency',
+            location: 'header',
+            target: 'Authorization'
+          })
+        ),
+      /protected header/i
+    )
+  })
+
+  it('installs a signed async profile with a resolvable binding', async () => {
+    const { installCatalog } = createInstaller()
+    const installed = await installCatalog({
+      version: 'v2-test',
+      minMulbyVersion: '0.9.10',
+      profiles: [asyncJsonProfile()],
+      bindings: [
+        {
+          id: 'gateway-image',
+          profileId: 'async-json-image-task-v1',
+          profileVersion: '1',
+          match: {
+            origins: ['https://gateway.example'],
+            providerModelIds: ['image-model'],
+            requiresOutputModalities: ['image']
+          }
+        }
+      ]
+    })
+    assert.equal(installed.bindings[0]?.id, 'gateway-image')
+  })
+
+  it('accepts whitelisted idempotency headers', async () => {
+    const { installCatalog } = createInstaller()
+    const installed = await installCatalog(
+      catalogWithSafety({
+        mode: 'idempotency',
+        location: 'header',
+        target: 'Idempotency-Key'
+      })
+    )
+    assert.equal(
+      installed.protocolProfiles[0]?.submissionSafety?.mode,
+      'idempotency'
+    )
+  })
+
+  it('enforces async, upload and binding invariants fail-closed', async () => {
+    const { installCatalog } = createInstaller()
+
+    const asyncWithoutPoll = asyncJsonProfile()
+    asyncWithoutPoll.endpoints = {
+      generate: '/images/generations'
+    }
+    await assert.rejects(
+      () =>
+        installCatalog({
+          version: 'v2-async',
+          minMulbyVersion: '0.9.10',
+          profiles: [asyncWithoutPoll]
+        }),
+      /statusUrlPath|providerTaskId|poll/i
+    )
+
+    await assert.rejects(
+      () =>
+        installCatalog(
+          catalogWithSafety({
+            mode: 'lookup',
+            requestTarget: 'client_business_id',
+            recoverEndpoint: '/images/generations',
+            recoverIdSource: 'task.id',
+            consistencyWindowMs: 30000,
+            authoritativeNotFound: true
+          })
+        ),
+      /recoverEndpoint|recoveryId/i
+    )
+
+    const uploadReferenceProfile = asyncJsonProfile()
+    uploadReferenceProfile.request = {
+      ...uploadReferenceProfile.request,
+      referenceImages: {
+        mode: 'uploaded-urls',
+        target: 'image_urls'
+      }
+    }
+    await assert.rejects(
+      () =>
+        installCatalog({
+          version: 'v2-upload',
+          minMulbyVersion: '0.9.10',
+          profiles: [uploadReferenceProfile]
+        }),
+      /upload/i
+    )
+
+    await assert.rejects(
+      () =>
+        installCatalog({
+          version: 'v2-binding',
+          minMulbyVersion: '0.9.10',
+          profiles: [asyncJsonProfile()],
+          bindings: [
+            {
+              id: 'dangling',
+              profileId: 'missing-profile',
+              profileVersion: '1',
+              match: {}
+            }
+          ]
+        }),
+      /binding|profile/i
+    )
+  })
+})
