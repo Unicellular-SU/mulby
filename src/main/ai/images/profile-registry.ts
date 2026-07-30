@@ -173,6 +173,7 @@ export const BUILTIN_IMAGE_PROFILES: Record<string, AiImageProviderProfile> = {
       lifecycle: 'async',
       taskIdPath: 'id',
       statusPath: 'status',
+      progressPath: 'progress',
       statusUrlPath: 'status_url',
       resultUrlPath: 'result_url',
       cancelUrlPath: 'cancel_url'

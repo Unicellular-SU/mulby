@@ -66,6 +66,27 @@ describe('OpenAI images adapter', () => {
     )
   })
 
+  it('passes through poll progress for the builtin async profile', () => {
+    const adapter = createOpenAiImagesAdapter()
+    const profile = getBuiltinImageProfile('async-job-images')
+    assert.ok(adapter.parsePoll)
+    const parsed = adapter.parsePoll(
+      {
+        status: 200,
+        headers: new Headers(),
+        body: { id: 'task-1', status: 'running', progress: 0.4 }
+      },
+      profile,
+      {
+        providerTaskId: 'task-1',
+        statusUrl: 'https://gateway.example/tasks/task-1'
+      }
+    )
+    assert.equal(parsed.kind, 'pending')
+    assert.equal(parsed.kind === 'pending' ? parsed.state : undefined, 'running')
+    assert.equal(parsed.kind === 'pending' ? parsed.progress : undefined, 0.4)
+  })
+
   it('routes explicit upload-reference edits to the configured generation endpoint', () => {
     const adapter = createOpenAiImagesAdapter()
     const profile = getBuiltinImageProfile('legacy-openai-compatible')
