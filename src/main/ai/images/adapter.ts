@@ -56,6 +56,25 @@ export interface AdapterHttpResponse {
   body: unknown
 }
 
+// Execution details are always passed explicitly; adapters never read a
+// module-level "current provider".
+export interface AdapterSubmitParseContext {
+  provider: AiProviderConfig
+  bindingId?: string
+}
+
+export interface AdapterUploadContext {
+  endpoint: string
+  prepared: PreparedImageInput
+  profile: AiImageProviderProfile
+}
+
+export interface AdapterUploadResult {
+  fileId: string
+  uri: string
+  expiresAt: number
+}
+
 export interface AdapterImageOutput {
   base64?: string
   url?: string
@@ -98,7 +117,8 @@ export interface AiImageAdapter {
   buildSubmit(context: AdapterSubmitContext): AdapterSubmitPlan
   parseSubmit(
     response: AdapterHttpResponse,
-    profile: AiImageProviderProfile
+    profile: AiImageProviderProfile,
+    context?: AdapterSubmitParseContext
   ): AdapterSubmitResult
   buildPoll?(
     handle: ProviderTaskHandle,
@@ -113,6 +133,11 @@ export interface AiImageAdapter {
     handle: ProviderTaskHandle,
     profile: AiImageProviderProfile
   ): AdapterHttpPlan
+  buildUpload?(context: AdapterUploadContext): AdapterHttpPlan
+  parseUpload?(
+    response: AdapterHttpResponse,
+    profile: AiImageProviderProfile
+  ): AdapterUploadResult
   parseStreamEvent?(
     event: unknown,
     profile: AiImageProviderProfile

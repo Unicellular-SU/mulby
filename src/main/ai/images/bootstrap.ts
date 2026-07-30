@@ -25,6 +25,7 @@ import type {
   AiImageAdapter
 } from './adapter'
 import { ImageAdapterRegistry } from './adapter'
+import { createDeclarativeHttpImagesAdapter } from './adapters/declarative-http-images'
 import { createGeminiImagesAdapter } from './adapters/gemini-images'
 import { createOpenAiImagesAdapter } from './adapters/openai-images'
 import { validateImageRequest } from './capability-validator'
@@ -366,7 +367,8 @@ function parseSseSubmit(
   if (last !== undefined) {
     return adapter.parseSubmit(
       { ...response, body: last },
-      execution.profile.profile
+      execution.profile.profile,
+      { provider: execution.provider }
     )
   }
   throw new Error('Image provider stream did not contain a result')
@@ -397,7 +399,8 @@ export function createImagePlatform(
   const eventHub = new ImageEventHub()
   const adapters = new ImageAdapterRegistry([
     createOpenAiImagesAdapter(),
-    createGeminiImagesAdapter()
+    createGeminiImagesAdapter(),
+    createDeclarativeHttpImagesAdapter()
   ])
   const fetchImpl = options.fetchImpl
 
@@ -571,7 +574,8 @@ export function createImagePlatform(
       }
       return adapter.parseSubmit(
         response,
-        context.execution.profile.profile
+        context.execution.profile.profile,
+        { provider: context.execution.provider }
       )
     }
 

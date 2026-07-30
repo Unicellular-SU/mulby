@@ -21,6 +21,7 @@ import type {
   AdapterSubmitContext,
   AdapterSubmitPlan,
   AdapterSubmitResult,
+  AdapterUploadResult,
   AiImageAdapter,
   PreparedImageInput,
   ProviderTaskHandle
@@ -58,11 +59,7 @@ export interface ResolvedImageExecution {
   allowInsecureLocalhost?: boolean
 }
 
-export interface ImageInputUploadResult {
-  fileId: string
-  uri: string
-  expiresAt: number
-}
+export type ImageInputUploadResult = AdapterUploadResult
 
 export type ImageTaskLifecycleResult =
   | AdapterPollResult
@@ -972,6 +969,7 @@ export class ImageTaskService {
         ((value) => this.defaultPrepareInputs(value))
       )({ taskId, request, owner, execution })
       const context: AdapterSubmitContext = {
+        taskId,
         request: {
           ...request,
           model: providerImageModelId(request.model)

@@ -2,16 +2,29 @@ import type {
   AdapterHttpResponse,
   AdapterHttpPlan,
   AdapterImageOutput,
-  AdapterPollResult,
   AdapterStreamEvent,
   AdapterSubmitContext,
+  AdapterSubmitParseContext,
   AdapterSubmitPlan,
   AdapterSubmitResult,
+  AdapterPollResult,
   AiImageAdapter,
   PreparedImageInput,
   ProviderTaskHandle
 } from '../adapter'
-import type { AiImageProviderProfile } from '../provider-profile'
+import {
+  buildDeclarativeSubmit,
+  type DeclarativeSubmitPlan
+} from '../declarative-mapper'
+import {
+  extractDeclarativePoll,
+  extractDeclarativeSubmit
+} from '../declarative-response'
+import type {
+  AiImageFieldMapping,
+  AiImageProviderProfile,
+  AiImageRequestMappingV2
+} from '../provider-profile'
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -39,6 +52,9 @@ function safeProviderCode(body: unknown): string | undefined {
     : undefined
 }
 
+// Non-2xx responses keep the v1 error-envelope handling (provider code +
+// declarative errorRules); the 2xx structure is parsed by the shared
+// extractor, which fails closed on any shape mismatch.
 function providerHttpError(
   response: AdapterHttpResponse,
   profile: AiImageProviderProfile,
@@ -159,156 +175,216 @@ function endpointFor(
   return resolveEndpoint(context.provider.baseURL, endpoint)
 }
 
-function imageSize(context: AdapterSubmitContext): string | undefined {
-  const output = context.request.output
-  if (context.profile.request.sizeMode === 'exact' && output?.exactSize) {
-    return `${output.exactSize.width}x${output.exactSize.height}`
+function sizeFieldMapping(
+  profile: AiImageProviderProfile,
+  transport: 'json' | 'multipart'
+): AiImageFieldMapping | undefined {
+  switch (profile.request.sizeMode) {
+    case 'exact':
+      return {
+        source: 'output.exactSize',
+        target: 'size',
+        transport,
+        transform: 'size-wxh',
+        omitIfEmpty: true
+      }
+    case 'ratio':
+      return {
+        source: 'output.aspectRatio',
+        target: 'size',
+        transport,
+        transform: 'aspect-ratio',
+        omitIfEmpty: true
+      }
+    case 'resolution':
+      return {
+        source: 'output.resolution',
+        target: 'size',
+        transport,
+        transform: 'string',
+        omitIfEmpty: true
+      }
+    default:
+      return undefined
   }
-  if (context.profile.request.sizeMode === 'ratio') {
-    return output?.aspectRatio
-  }
-  if (context.profile.request.sizeMode === 'resolution') {
-    return output?.resolution
-  }
-  return undefined
 }
 
-function assignOutputOptions(
-  target: Record<string, unknown>,
-  context: AdapterSubmitContext
-): void {
-  const output = context.request.output
-  const size = imageSize(context)
-  if (size) target.size = size
-  if (output?.quality) target.quality = output.quality
-  if (output?.format) target.output_format = output.format
-  if (output?.background) target.background = output.background
-
-  for (const name of Object.keys(context.profile.capabilities.providerOptions || {})) {
-    if (context.request.providerOptions?.[name] !== undefined) {
-      target[name] = context.request.providerOptions[name]
+// Deterministic local conversion of a v1 OpenAI-family profile into the
+// shared declarative mapping. Pinned snapshots from before v2 mappings existed
+// always resolve through this compatibility mapping; nothing is read remotely.
+export function openAiV1CompatibilityMapping(
+  profile: AiImageProviderProfile,
+  transport: 'json' | 'multipart'
+): AiImageRequestMappingV2 {
+  const size = sizeFieldMapping(profile, transport)
+  const fieldMappings: AiImageFieldMapping[] = [
+    { source: 'model', target: 'model', transport },
+    { source: 'prompt', target: 'prompt', transport },
+    {
+      source: 'output.count',
+      target: 'n',
+      transport,
+      transform: 'number',
+      omitIfEmpty: true
+    },
+    ...(size ? [size] : []),
+    {
+      source: 'output.quality',
+      target: 'quality',
+      transport,
+      transform: 'string',
+      omitIfEmpty: true
+    },
+    {
+      source: 'output.format',
+      target: 'output_format',
+      transport,
+      transform: 'string',
+      omitIfEmpty: true
+    },
+    {
+      source: 'output.background',
+      target: 'background',
+      transport,
+      transform: 'string',
+      omitIfEmpty: true
     }
-  }
-}
-
-function appendInput(form: FormData, input: PreparedImageInput): void {
-  if (!input.data) {
-    throw new Error(`Prepared image input has no bytes: ${input.attachmentId}`)
-  }
-  const name = input.role === 'mask' ? 'mask' : 'image'
-  const blob = new Blob([input.data], {
-    type: input.mimeType || 'application/octet-stream'
-  })
-  form.append(name, blob, input.filename || `${input.attachmentId}.bin`)
-}
-
-function buildJsonSubmit(context: AdapterSubmitContext): AdapterSubmitPlan {
-  const body: Record<string, unknown> = {
-    model: context.request.model,
-    prompt: context.request.prompt,
-    n: context.request.output?.count || 1
-  }
-  if (context.profile.request.editTransport === 'uploads') {
-    const imageUrls = context.inputs
-      .filter((input) => input.role !== 'mask')
-      .map((input) => input.providerUrl)
-    if (
-      imageUrls.length !== context.inputs.filter((input) => input.role !== 'mask').length
-    ) {
-      throw new Error('Upload-reference image edit requires prepared provider URLs')
-    }
-    body.image_urls = imageUrls
-  }
-  assignOutputOptions(body, context)
+  ]
   return {
-    kind: 'http',
-    url: endpointFor(context, context.request.operation),
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    responseMode: context.profile.request.responseMode || 'json'
-  }
-}
-
-function buildMultipartSubmit(context: AdapterSubmitContext): AdapterSubmitPlan {
-  const form = new FormData()
-  form.set('model', context.request.model)
-  form.set('prompt', context.request.prompt)
-  form.set('n', String(context.request.output?.count || 1))
-  for (const input of context.inputs) appendInput(form, input)
-  const extra: Record<string, unknown> = {}
-  assignOutputOptions(extra, context)
-  for (const [name, value] of Object.entries(extra)) {
-    form.set(name, String(value))
-  }
-  return {
-    kind: 'http',
-    url: endpointFor(context, context.request.operation),
-    method: 'POST',
-    headers: {},
-    body: form,
-    responseMode: context.profile.request.responseMode || 'json'
-  }
-}
-
-function templateUrl(template: string, taskId: string): string {
-  if (!template.includes('{taskId}')) {
-    throw new Error('Image task endpoint template must include {taskId}')
-  }
-  return template.replaceAll('{taskId}', encodeURIComponent(taskId))
-}
-
-function asyncHandle(
-  body: unknown,
-  profile: AiImageProviderProfile
-): ProviderTaskHandle {
-  const providerTaskId = getPath(body, profile.response.taskIdPath)
-  if (typeof providerTaskId !== 'string' || !providerTaskId) {
-    throw new Error('Async image response did not include a provider task ID')
-  }
-  const returnedStatusUrl = getPath(body, profile.response.statusUrlPath)
-  const statusUrl =
-    typeof returnedStatusUrl === 'string' && returnedStatusUrl
-      ? returnedStatusUrl
-      : profile.endpoints.poll
-        ? templateUrl(profile.endpoints.poll, providerTaskId)
-        : undefined
-  if (!statusUrl) {
-    throw new Error(
-      'Async image response requires a status URL or poll endpoint template'
-    )
-  }
-  const returnedResultUrl = getPath(body, profile.response.resultUrlPath)
-  const returnedCancelUrl = getPath(body, profile.response.cancelUrlPath)
-  return {
-    providerTaskId,
-    statusUrl,
-    ...(typeof returnedResultUrl === 'string' && returnedResultUrl
-      ? { resultUrl: returnedResultUrl }
-      : {}),
-    ...(typeof returnedCancelUrl === 'string' && returnedCancelUrl
-      ? { cancelUrl: returnedCancelUrl }
-      : profile.endpoints.cancel
-        ? { cancelUrl: templateUrl(profile.endpoints.cancel, providerTaskId) }
+    encoding: transport,
+    responseMode: profile.request.responseMode || 'json',
+    fieldMappings,
+    ...(transport === 'json' && profile.request.editTransport === 'uploads'
+      ? {
+          referenceImages: {
+            mode: 'uploaded-urls' as const,
+            target: 'image_urls'
+          }
+        }
+      : transport === 'multipart'
+        ? {
+            referenceImages: {
+              mode: 'inline-multipart' as const,
+              target: 'image'
+            }
+          }
         : {})
   }
 }
 
+// The v1 adapter always wrote `n` (defaulting to 1); the declarative mapper
+// only sees declared sources, so the legacy default is applied up front.
+function withLegacyCountDefault(
+  context: AdapterSubmitContext
+): AdapterSubmitContext {
+  return {
+    ...context,
+    request: {
+      ...context.request,
+      output: {
+        ...context.request.output,
+        count: context.request.output?.count || 1
+      }
+    }
+  }
+}
+
+// The declarative reference mapping has a single target and cannot route
+// masks; v1 multipart submissions appended them under `mask`.
+function appendMaskInputs(
+  plan: DeclarativeSubmitPlan,
+  masks: PreparedImageInput[]
+): DeclarativeSubmitPlan {
+  if (masks.length === 0) return plan
+  const form = plan.body
+  if (!(form instanceof FormData)) {
+    throw new Error('OpenAI image mask inputs require multipart encoding')
+  }
+  for (const mask of masks) {
+    if (!mask.data) {
+      throw new Error(`Prepared image input has no bytes: ${mask.attachmentId}`)
+    }
+    form.append(
+      'mask',
+      new Blob([mask.data], {
+        type: mask.mimeType || 'application/octet-stream'
+      }),
+      mask.filename || `${mask.attachmentId}.bin`
+    )
+  }
+  return plan
+}
+
+// Declared providerOptions are copied verbatim (json) or stringified
+// (multipart), matching the v1 adapter; the mapper has no source for them.
+function applyProviderOptions(
+  plan: DeclarativeSubmitPlan,
+  context: AdapterSubmitContext
+): DeclarativeSubmitPlan {
+  const names = Object.keys(
+    context.profile.capabilities.providerOptions || {}
+  ).filter((name) => context.request.providerOptions?.[name] !== undefined)
+  if (names.length === 0) return plan
+  if (typeof plan.body === 'string') {
+    const body = JSON.parse(plan.body) as Record<string, unknown>
+    for (const name of names) {
+      body[name] = context.request.providerOptions?.[name]
+    }
+    return { ...plan, body: JSON.stringify(body) }
+  }
+  const form = plan.body
+  if (!(form instanceof FormData)) return plan
+  for (const name of names) {
+    form.set(name, String(context.request.providerOptions?.[name]))
+  }
+  return plan
+}
+
+function buildSubmit(context: AdapterSubmitContext): AdapterSubmitPlan {
+  const transport =
+    context.request.operation === 'generate' ||
+    context.profile.request.editTransport === 'uploads'
+      ? ('json' as const)
+      : ('multipart' as const)
+  const mapping = openAiV1CompatibilityMapping(context.profile, transport)
+  const effectiveContext = withLegacyCountDefault(context)
+  const masks =
+    transport === 'multipart'
+      ? context.inputs.filter((input) => input.role === 'mask')
+      : []
+  const plan = buildDeclarativeSubmit({
+    taskId: context.taskId || '',
+    endpoint: endpointFor(context, context.request.operation),
+    context: {
+      ...effectiveContext,
+      // The v1 adapter never applied submissionSafety; the idempotency and
+      // recovery wiring is owned by the recovery contract task.
+      profile: { ...effectiveContext.profile, submissionSafety: undefined },
+      inputs:
+        masks.length > 0
+          ? effectiveContext.inputs.filter((input) => input.role !== 'mask')
+          : effectiveContext.inputs
+    },
+    mapping
+  })
+  return applyProviderOptions(appendMaskInputs(plan, masks), context)
+}
+
 function parseSubmit(
   response: AdapterHttpResponse,
-  profile: AiImageProviderProfile
+  profile: AiImageProviderProfile,
+  context?: AdapterSubmitParseContext
 ): AdapterSubmitResult {
   if (response.status < 200 || response.status >= 300) {
     throw providerHttpError(response, profile, 'Image provider')
   }
-  if (profile.response.lifecycle === 'async') {
-    return { kind: 'async', handle: asyncHandle(response.body, profile) }
-  }
-  const outputs = extractOutputs(response.body, profile)
-  if (outputs.length === 0) {
-    throw new Error('Image provider response did not contain any outputs')
-  }
-  return { kind: 'completed', outputs }
+  return extractDeclarativeSubmit({
+    status: response.status,
+    body: response.body,
+    profile,
+    providerBaseURL: context?.provider.baseURL,
+    bindingId: context?.bindingId
+  })
 }
 
 function buildHandleRequest(
@@ -332,43 +408,12 @@ function parsePoll(
   if (response.status < 200 || response.status >= 300) {
     throw providerHttpError(response, profile, 'Image task poll')
   }
-  const statusValue = getPath(response.body, profile.response.statusPath)
-  const state =
-    typeof statusValue === 'string'
-      ? profile.statusMapping?.[statusValue.toLowerCase()]
-      : undefined
-  if (state === 'failed') {
-    return {
-      kind: 'failed',
-      error: {
-        code: 'provider_rejected',
-        phase: 'poll',
-        message: 'Image provider task failed',
-        retryable: false,
-        billed: 'unknown'
-      }
-    }
-  }
-  if (state === 'cancelled') return { kind: 'cancelled' }
-
-  const outputs = extractOutputs(response.body, profile)
-  if (state === 'downloading' || outputs.length > 0) {
-    if (outputs.length === 0 && handle.resultUrl) {
-      return {
-        kind: 'completed',
-        outputs: [{ url: handle.resultUrl }]
-      }
-    }
-    if (outputs.length > 0) return { kind: 'completed', outputs }
-  }
-
-  const progressValue = getPath(response.body, 'progress')
-  return {
-    kind: 'pending',
-    state:
-      state === 'cancelling' || state === 'running' ? state : 'submitted',
-    ...(typeof progressValue === 'number' ? { progress: progressValue } : {})
-  }
+  return extractDeclarativePoll({
+    status: response.status,
+    body: response.body,
+    profile,
+    handle
+  })
 }
 
 function parseStreamEvent(
@@ -399,15 +444,7 @@ export function createOpenAiImagesAdapter(): AiImageAdapter {
   return {
     id: 'openai-images',
     version: '1',
-    buildSubmit(context) {
-      if (
-        context.request.operation === 'generate' ||
-        context.profile.request.editTransport === 'uploads'
-      ) {
-        return buildJsonSubmit(context)
-      }
-      return buildMultipartSubmit(context)
-    },
+    buildSubmit,
     parseSubmit,
     buildPoll(handle) {
       return buildHandleRequest(handle.statusUrl, 'GET')

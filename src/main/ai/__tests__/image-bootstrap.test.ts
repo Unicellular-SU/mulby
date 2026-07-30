@@ -8,6 +8,7 @@ import type { AiSettings } from '../../../shared/types/ai'
 import { AttachmentStore } from '../attachments'
 import { createImagePlatform } from '../images/bootstrap'
 import { LegacyImageFacade } from '../images/legacy-facade'
+import type { AiImageProviderProfile } from '../images/provider-profile'
 import {
   getBuiltinImageProfile,
   replaceImageCatalogProfiles
@@ -613,6 +614,150 @@ describe('image platform bootstrap', () => {
 
       assert.equal(submitCalls, 1)
       assert.equal(pollCalls, 1)
+      assert.equal(
+        platform.tasks.get(task.taskId, {
+          ownerPluginId: 'plugin-a'
+        })?.state,
+        'completed'
+      )
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
+  })
+
+  it('resolves the declarative HTTP adapter and submits through its declared mapping', async () => {
+    const root = await mkdtemp(
+      join(tmpdir(), 'mulby-image-declarative-adapter-')
+    )
+    const db = new DatabaseSync(':memory:')
+    const provider = {
+      id: 'declarative-gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: 'http://127.0.0.1:4567/v1',
+      images: {
+        profileId: 'declarative-async-profile',
+        allowInsecureLocalhost: true
+      }
+    }
+    const settings = {
+      providers: [provider],
+      models: []
+    } as AiSettings
+    const attachmentStore = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      secretCodec: codec
+    })
+    // Catalog v2 shape: the declarative request mapping lives in `request`.
+    const profile = {
+      ...getBuiltinImageProfile('async-job-images'),
+      id: 'declarative-async-profile',
+      adapter: 'declarative-http-images',
+      endpoints: {
+        generate: '/images/generations',
+        edit: '/images/generations',
+        poll: '/images/generations/{providerTaskId}'
+      },
+      request: {
+        encoding: 'json',
+        responseMode: 'json',
+        fieldMappings: [
+          { source: 'model', target: 'model', transport: 'json' },
+          { source: 'prompt', target: 'prompt', transport: 'json' },
+          {
+            source: 'output.count',
+            target: 'n',
+            transport: 'json',
+            transform: 'number',
+            omitIfEmpty: true
+          },
+          {
+            source: 'task.id',
+            target: 'client_business_id',
+            transport: 'json'
+          }
+        ]
+      } as unknown as AiImageProviderProfile['request']
+    }
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    replaceImageCatalogProfiles([profile])
+    try {
+      const platform = createImagePlatform({
+        db,
+        attachmentStore,
+        getSettings: () => settings,
+        resolveProviderRuntime: () => ({
+          providerType: 'openai-compatible',
+          providerConfig: provider
+        }),
+        secretCodec: codec,
+        artifactRoot: () => join(root, 'artifacts'),
+        fetchImpl: async (url, init) => {
+          calls.push({ url, init })
+          if (init.method === 'POST') {
+            return new Response(
+              JSON.stringify({
+                id: 'provider-task-1',
+                status: 'queued',
+                status_url:
+                  'http://127.0.0.1:4567/v1/images/generations/provider-task-1'
+              }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+              }
+            )
+          }
+          return new Response(
+            JSON.stringify({
+              id: 'provider-task-1',
+              status: 'completed',
+              data: [{ b64_json: ONE_PIXEL_PNG }]
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            }
+          )
+        }
+      })
+
+      const task = await platform.tasks.submit(
+        {
+          operation: 'generate',
+          model: 'declarative-gateway:image-model',
+          prompt: 'draw',
+          output: {
+            exactSize: { width: 1024, height: 1024 },
+            count: 1
+          }
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+
+      assert.equal(task.state, 'submitted')
+      assert.equal(calls.length, 1)
+      assert.equal(
+        calls[0].url,
+        'http://127.0.0.1:4567/v1/images/generations'
+      )
+      assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+        model: 'image-model',
+        prompt: 'draw',
+        n: 1,
+        client_business_id: task.taskId
+      })
+
+      await platform.worker.runUntilIdle()
+
+      assert.equal(calls.length, 2)
+      assert.equal(
+        calls[1].url,
+        'http://127.0.0.1:4567/v1/images/generations/provider-task-1'
+      )
+      assert.equal(calls[1].init.method, 'GET')
       assert.equal(
         platform.tasks.get(task.taskId, {
           ownerPluginId: 'plugin-a'
