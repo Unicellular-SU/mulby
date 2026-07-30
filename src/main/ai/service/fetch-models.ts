@@ -2,6 +2,7 @@ import type { AiModel, AiProviderConfig } from '../../../shared/types/ai'
 import { getAiSettings } from '../config'
 import { getProviderType } from '../providers'
 import { getProviderMethodAdapter } from '../providerMethodAdapters'
+import { getModelDevIdentity } from '../modelSpecs'
 import { buildProviderIdCounts } from '../../../shared/ai/providerValidation'
 import { getProviderProtocolCapabilityRule } from '../../../shared/ai/providerCapabilityGovernance'
 import { getSystemDefaultModels } from '../../../shared/ai/systemModels'
@@ -33,6 +34,43 @@ function getSystemFallbackModels(providerId: string): AiModel[] {
   const normalizedProviderId = String(providerId || '').trim()
   if (!normalizedProviderId) return []
   return getSystemDefaultModels().filter((model) => String(model.providerRef || '') === normalizedProviderId)
+}
+
+/**
+ * 非计费 /models 发现结果附加 models.dev 目录元数据（catalogIdentity + modalities）。
+ * 只在确定性命中（exact-provider-model / unique-alias）时附加；ambiguous 的诊断
+ * 候选留在 identity.candidates，不附加到模型，也绝不自动写入 images.profileId
+ * （output 含 image 只是图片模型候选信号，Profile 绑定由后续 resolver 决定）。
+ */
+function withModelsDevCatalogMetadata(
+  model: AiModel,
+  hints: { providerInstanceId?: string; providerType?: string }
+): AiModel {
+  const identity = getModelDevIdentity(model.id, hints)
+  if (!identity) return model
+  if (identity.match !== 'exact-provider-model' && identity.match !== 'unique-alias') {
+    return model
+  }
+  const catalogIdentity: NonNullable<AiModel['catalogIdentity']> = {
+    source: 'models.dev',
+    providerModelId: identity.providerModelId,
+    match: identity.match
+  }
+  if (identity.modelsDevProviderId) catalogIdentity.providerId = identity.modelsDevProviderId
+  if (identity.canonicalModelId) catalogIdentity.canonicalModelId = identity.canonicalModelId
+  if (identity.family) catalogIdentity.family = identity.family
+  return {
+    ...model,
+    catalogIdentity,
+    ...(identity.modalities
+      ? {
+          modalities: {
+            input: [...identity.modalities.input],
+            output: [...identity.modalities.output]
+          }
+        }
+      : {})
+  }
 }
 
 export async function executeFetchModels(
@@ -101,12 +139,17 @@ export async function executeFetchModels(
         }
         const payload = await res.json()
         const modelIds = parseModelIds(payload)
-        const models = modelIds.map((id) => ({
-          id: `${providerId}:${id}`,
-          label: id,
-          description: '',
-          providerRef: providerId
-        }))
+        const models = modelIds.map((id) =>
+          withModelsDevCatalogMetadata(
+            {
+              id: `${providerId}:${id}`,
+              label: id,
+              description: '',
+              providerRef: providerId
+            },
+            { providerInstanceId: providerId, providerType }
+          )
+        )
         console.info('[AI] fetchModels:success', { count: models.length })
         return { models }
       } catch (err) {

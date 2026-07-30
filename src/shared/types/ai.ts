@@ -665,6 +665,28 @@ export interface AiModel {
    */
   images?: AiImageModelConfig
   /**
+   * models.dev 目录身份（只读元数据，非协议路由）。仅由非计费 /models 拉取在
+   * 确定性命中（exact / unique-alias）时附加；ambiguous 只保留诊断候选，不附加，
+   * 且绝不因此自动写入 images.profileId。
+   */
+  catalogIdentity?: {
+    source: 'models.dev'
+    providerId?: string
+    providerModelId: string
+    canonicalModelId?: string
+    family?: string
+    match: 'exact-provider-model' | 'unique-alias' | 'ambiguous'
+  }
+  /**
+   * models.dev 输入/输出模态事实（只读元数据）。聊天视觉能力只由 input 含
+   * 'image' 授予；output 含 'image' 只表示可作为图片模型候选，不自动绑定图片
+   * Profile。audio/video 仅为目录事实记录，不创建音视频生成 API 或 UI。
+   */
+  modalities?: {
+    input: Array<'text' | 'image' | 'audio' | 'video' | 'pdf'>
+    output: Array<'text' | 'image' | 'audio' | 'video' | 'pdf'>
+  }
+  /**
    * 模型声明支持的 endpoint 类型列表（可选）。
    */
   supportedEndpointTypes?: AiEndpointType[]

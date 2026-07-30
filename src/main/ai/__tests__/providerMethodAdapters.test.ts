@@ -1,6 +1,40 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { getProviderMethodAdapter } from '../providerMethodAdapters'
+
+const require = createRequire(import.meta.url)
+const electronModulePath = require.resolve('electron')
+const originalElectronExport = require.cache[electronModulePath]?.exports
+const userDataPath = mkdtempSync(join(tmpdir(), 'mulby-ai-provider-method-adapters-'))
+
+// fetch-models → config 需要 electron app.getPath；与 streamUsage.test.ts 相同的 mock 方式
+;(require.cache as Record<string, NodeJS.Module | undefined>)[electronModulePath] = {
+  id: electronModulePath,
+  filename: electronModulePath,
+  loaded: true,
+  exports: {
+    app: {
+      getPath: () => userDataPath
+    }
+  },
+  children: [],
+  paths: [],
+  parent: null,
+  path: '',
+  require,
+  isPreloading: false
+} as unknown as NodeJS.Module
+
+process.on('exit', () => {
+  if (originalElectronExport !== undefined && require.cache[electronModulePath]) {
+    require.cache[electronModulePath]!.exports = originalElectronExport
+  }
+  rmSync(userDataPath, { recursive: true, force: true })
+})
 
 function assistantMessage(content: string) {
   return { role: 'assistant' as const, content }
@@ -214,5 +248,42 @@ describe('providerMethodAdapters', () => {
     assert.deepEqual(calledEndpoints, ['/models', '/api/v1/models'])
     assert.equal(result.models.length, 1)
     assert.equal(result.models[0]?.id, 'or:model-b')
+  })
+
+  it('fetchModels: /models discovery attaches models.dev identity only, never an image profile', async (t) => {
+    const { executeFetchModels } = await import('../service/fetch-models')
+    const originalFetch = globalThis.fetch
+    t.after(() => {
+      globalThis.fetch = originalFetch
+    })
+    // 'stablediffusionxl' 在打包 models.dev 快照里是唯一别名，命中
+    // poe/stabilityai/stablediffusionxl（input: text+image，output: image）
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: [{ id: 'stablediffusionxl' }] }), {
+        status: 200,
+        statusText: 'OK'
+      })) as typeof fetch
+
+    const result = await executeFetchModels(
+      { providerId: 'demo', apiKey: 'test-key' },
+      {
+        resolveProviderById: () => ({
+          id: 'demo',
+          type: 'openai-compatible',
+          enabled: true,
+          apiKey: 'test-key',
+          baseURL: 'https://example.test/v1'
+        }),
+        resolveCompatBaseURL: () => 'https://example.test/v1'
+      }
+    )
+
+    assert.equal(result.models.length, 1)
+    assert.equal(result.models[0]?.catalogIdentity?.match, 'unique-alias')
+    assert.deepEqual(result.models[0]?.modalities, {
+      input: ['text', 'image'],
+      output: ['image']
+    })
+    assert.equal(result.models[0]?.images?.profileId, undefined)
   })
 })

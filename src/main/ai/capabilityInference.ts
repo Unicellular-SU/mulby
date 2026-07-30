@@ -221,6 +221,9 @@ export function inferCapability(
   // reasoning (true OR false) — this corrects the previous over-reporting that came
   // from the permissive default + a possibly-stale name regex (e.g. deepseek-chat).
   // For tool_call / vision it only GRANTS (never revokes name/catalog hits).
+  // Exception: an explicit `model.modalities` record (models.dev facts attached by
+  // the /models fetch) is authoritative for vision — vision is granted from INPUT
+  // modalities only, never from image OUTPUT.
   const dev = getModelDevCaps(model.id)
   if (type === 'reasoning' && dev) {
     return dev.reasoning
@@ -246,6 +249,9 @@ export function inferCapability(
       return matchesAny(candidates, REASONING_REGEX) || undefined
     case 'vision':
       if (isDedicatedImageModel(candidates)) return false
+      // 显式模态记录是输入能力的权威来源：仅 input 含 image 才授予聊天视觉；
+      // output 含 image 只是图片模型候选信号，与视觉输入无关。
+      if (model.modalities) return model.modalities.input.includes('image')
       if (dev?.vision) return true
       return matchesAny(candidates, VISION_REGEX) || undefined
     case 'web_search':
