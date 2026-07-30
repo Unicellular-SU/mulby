@@ -16,6 +16,7 @@ export interface PreparedImageInput {
 }
 
 export interface AdapterSubmitContext {
+  taskId?: string
   request: AiImageRequest
   profile: AiImageProviderProfile
   provider: AiProviderConfig
