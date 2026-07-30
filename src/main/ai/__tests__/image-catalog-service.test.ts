@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { ImageProfileCatalogService } from '../images/catalog-service'
-import { getImageProfile } from '../images/profile-registry'
+import {
+  getImageProfile,
+  getImageProtocolBindings,
+  replaceImageCatalogBindings,
+  replaceImageCatalogProfiles
+} from '../images/profile-registry'
 
 function signed(
   payload: string,
@@ -180,6 +185,103 @@ describe('signed image profile catalog', () => {
       cachePath
     })
     assert.equal((await reloaded.load())?.version, 'disk-1')
+  })
+})
+
+describe('signed image profile catalog atomic activation', () => {
+  const profile = (id: string) => ({
+    id,
+    version: '1',
+    adapter: 'openai-images'
+  })
+  const binding = (id: string, profileId: string) => ({
+    id,
+    profileId,
+    profileVersion: '1',
+    match: {}
+  })
+
+  it('activates profiles and bindings atomically', async () => {
+    const { publicKey, privateKey } =
+      generateKeyPairSync('ed25519')
+    const service = new ImageProfileCatalogService({
+      publicKey,
+      appVersion: '0.9.10',
+      readCached: async () => undefined,
+      writeCached: async () => undefined
+    })
+    const signedCatalog = (catalog: object) =>
+      signed(
+        JSON.stringify({ minMulbyVersion: '0.9.10', ...catalog }),
+        privateKey
+      )
+
+    try {
+      await service.installSignedUpdate(
+        signedCatalog({
+          version: 'catalog-1',
+          profiles: [profile('profile-1')],
+          bindings: [binding('binding-1', 'profile-1')]
+        })
+      )
+      assert.equal(getImageProtocolBindings()[0]?.id, 'binding-1')
+
+      const leaked = getImageProtocolBindings()
+      leaked[0]!.id = 'mutated-by-caller'
+      assert.equal(getImageProtocolBindings()[0]?.id, 'binding-1')
+
+      await assert.rejects(
+        () =>
+          service.installSignedUpdate(
+            signedCatalog({
+              version: 'catalog-2',
+              profiles: [profile('profile-2')],
+              bindings: [binding('broken', 'missing-profile')]
+            })
+          ),
+        /missing-profile/
+      )
+      assert.equal(getImageProtocolBindings()[0]?.id, 'binding-1')
+      assert.equal(getImageProfile('profile-1').id, 'profile-1')
+    } finally {
+      replaceImageCatalogProfiles([])
+      replaceImageCatalogBindings([])
+    }
+  })
+
+  it('does not activate a verified catalog when the cache write fails', async () => {
+    const { publicKey, privateKey } =
+      generateKeyPairSync('ed25519')
+    const service = new ImageProfileCatalogService({
+      publicKey,
+      appVersion: '0.9.10',
+      readCached: async () => undefined,
+      writeCached: async () => {
+        throw new Error('disk full')
+      }
+    })
+    try {
+      await assert.rejects(
+        () =>
+          service.installSignedUpdate(
+            signed(JSON.stringify({
+              version: 'catalog-write-fail',
+              minMulbyVersion: '0.9.10',
+              profiles: [profile('write-fail-profile')],
+              bindings: [
+                binding('write-fail-binding', 'write-fail-profile')
+              ]
+            }), privateKey)
+          ),
+        /disk full/
+      )
+      assert.equal(getImageProtocolBindings().length, 0)
+      assert.throws(() => getImageProfile('write-fail-profile'))
+      assert.equal(service.getLastKnownGood(), undefined)
+    } finally {
+      replaceImageCatalogProfiles([])
+      replaceImageCatalogBindings([])
+    }
   })
 })
 

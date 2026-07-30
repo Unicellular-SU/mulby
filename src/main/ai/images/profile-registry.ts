@@ -230,26 +230,70 @@ export const BUILTIN_IMAGE_PROFILES: Record<string, AiImageProviderProfile> = {
   }
 }
 
-const VERIFIED_CATALOG_IMAGE_PROFILES = new Map<
-  string,
-  AiImageProviderProfile
->()
-
 /**
- * 签名目录校验后的 bindings（Task 14 负责从目录服务接线）。
- * 未安装目录时为空数组，binding 匹配自然落空回退。
+ * 已验签目录的原子快照：profiles 与 bindings 作为同一个已验证版本一起切换。
+ * 替换时先完整 clone 出 next 快照，再一次赋值换掉引用，读侧永远只看到完整的一代。
  */
-const VERIFIED_CATALOG_IMAGE_BINDINGS: AiImageProtocolBinding[] = []
+interface ActiveImageProtocolCatalog {
+  version: string
+  profiles: ReadonlyMap<string, AiImageProviderProfile>
+  bindings: readonly AiImageProtocolBinding[]
+}
+
+const EMPTY_ACTIVE_IMAGE_PROTOCOL_CATALOG: ActiveImageProtocolCatalog = {
+  version: '',
+  profiles: new Map(),
+  bindings: []
+}
+
+let activeImageProtocolCatalog: ActiveImageProtocolCatalog =
+  EMPTY_ACTIVE_IMAGE_PROTOCOL_CATALOG
+
+function cloneBinding(
+  binding: AiImageProtocolBinding
+): AiImageProtocolBinding {
+  return JSON.parse(JSON.stringify(binding)) as AiImageProtocolBinding
+}
+
+export function replaceImageProtocolCatalog(input: {
+  version: string
+  profiles: AiImageProviderProfile[]
+  bindings: AiImageProtocolBinding[]
+}): void {
+  const profiles = new Map<string, AiImageProviderProfile>()
+  for (const profile of input.profiles) {
+    profiles.set(profile.id, cloneProfile(profile))
+  }
+  const next: ActiveImageProtocolCatalog = {
+    version: input.version,
+    profiles,
+    bindings: input.bindings.map(cloneBinding)
+  }
+  activeImageProtocolCatalog = next
+}
+
+export function replaceImageCatalogProfiles(
+  profiles: AiImageProviderProfile[]
+): void {
+  replaceImageProtocolCatalog({
+    version: activeImageProtocolCatalog.version,
+    profiles,
+    bindings: [...activeImageProtocolCatalog.bindings]
+  })
+}
 
 export function replaceImageCatalogBindings(
   bindings: AiImageProtocolBinding[]
 ): void {
-  VERIFIED_CATALOG_IMAGE_BINDINGS.length = 0
-  for (const binding of bindings) {
-    VERIFIED_CATALOG_IMAGE_BINDINGS.push(
-      JSON.parse(JSON.stringify(binding)) as AiImageProtocolBinding
-    )
-  }
+  replaceImageProtocolCatalog({
+    version: activeImageProtocolCatalog.version,
+    profiles: [...activeImageProtocolCatalog.profiles.values()],
+    bindings
+  })
+}
+
+export function getImageProtocolBindings(): AiImageProtocolBinding[] {
+  return activeImageProtocolCatalog.bindings.map(cloneBinding)
 }
 
 function cloneCapabilities(source: AiImageCapabilities): AiImageCapabilities {
@@ -289,23 +333,10 @@ export function getBuiltinImageProfile(id: string): AiImageProviderProfile {
   return cloneProfile(profile)
 }
 
-export function replaceImageCatalogProfiles(
-  profiles: AiImageProviderProfile[]
-): void {
-  const next = new Map<string, AiImageProviderProfile>()
-  for (const profile of profiles) {
-    next.set(profile.id, cloneProfile(profile))
-  }
-  VERIFIED_CATALOG_IMAGE_PROFILES.clear()
-  for (const [id, profile] of next) {
-    VERIFIED_CATALOG_IMAGE_PROFILES.set(id, profile)
-  }
-}
-
 export function listAvailableImageProfileIds(): string[] {
   return [
     ...Object.keys(BUILTIN_IMAGE_PROFILES),
-    ...VERIFIED_CATALOG_IMAGE_PROFILES.keys()
+    ...activeImageProtocolCatalog.profiles.keys()
   ].filter(
     (profileId, index, profileIds) =>
       profileId !== 'custom' &&
@@ -314,7 +345,7 @@ export function listAvailableImageProfileIds(): string[] {
 }
 
 export function getImageProfile(id: string): AiImageProviderProfile {
-  const catalogProfile = VERIFIED_CATALOG_IMAGE_PROFILES.get(id)
+  const catalogProfile = activeImageProtocolCatalog.profiles.get(id)
   if (catalogProfile) return cloneProfile(catalogProfile)
   return getBuiltinImageProfile(id)
 }
@@ -499,7 +530,7 @@ export function resolveImageProfile(input: {
       provider,
       providerModelId: providerModelIdOf(model),
       identity: catalogIdentityOf(model),
-      bindings: VERIFIED_CATALOG_IMAGE_BINDINGS
+      bindings: [...activeImageProtocolCatalog.bindings]
     })
     diagnostic = resolution.diagnostic
     if (resolution.binding) {

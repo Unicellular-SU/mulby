@@ -24,7 +24,7 @@ import type {
 import {
   BUILTIN_IMAGE_PROFILES,
   getBuiltinImageProfile,
-  replaceImageCatalogProfiles
+  replaceImageProtocolCatalog
 } from './profile-registry'
 
 export interface SignedImageProfileCatalogUpdate {
@@ -59,7 +59,7 @@ interface ImageProfileCatalogServiceOptions {
   writeCached?: (
     update: SignedImageProfileCatalogUpdate
   ) => Promise<void>
-  activate?: (profiles: AiImageProviderProfile[]) => void
+  activate?: (catalog: ImageProfileCatalog) => void
 }
 
 type JsonObject = Record<string, unknown>
@@ -1346,7 +1346,7 @@ function cloneCatalog(
 export class ImageProfileCatalogService {
   private lastKnownGood?: ImageProfileCatalog
   private readonly activate: (
-    profiles: AiImageProviderProfile[]
+    catalog: ImageProfileCatalog
   ) => void
 
   constructor(
@@ -1360,7 +1360,15 @@ export class ImageProfileCatalogService {
         'Image profile catalog requires cachePath or cache callbacks'
       )
     }
-    this.activate = options.activate || replaceImageCatalogProfiles
+    this.activate =
+      options.activate ||
+      ((catalog) => {
+        replaceImageProtocolCatalog({
+          version: catalog.version,
+          profiles: catalog.profiles,
+          bindings: catalog.bindings
+        })
+      })
   }
 
   getLastKnownGood(): ImageProfileCatalog | undefined {
@@ -1374,7 +1382,7 @@ export class ImageProfileCatalogService {
       const cached = await this.readCached()
       if (!cached) return this.getLastKnownGood()
       const catalog = this.verifyAndParse(cached)
-      this.activate(catalog.profiles)
+      this.activate(catalog)
       this.lastKnownGood = catalog
       return cloneCatalog(catalog)
     } catch {
@@ -1385,9 +1393,12 @@ export class ImageProfileCatalogService {
   async installSignedUpdate(
     update: SignedImageProfileCatalogUpdate
   ): Promise<ImageProfileCatalog> {
+    // 只有验签、版本、schema 与引用完整性全部通过后，才按
+    // 写临时缓存 → rename → 原子激活 registry → 更新内存 last-known-good 的顺序提交；
+    // 任何一步失败都保留已有 catalog。
     const catalog = this.verifyAndParse(update)
     await this.writeCached(update)
-    this.activate(catalog.profiles)
+    this.activate(catalog)
     this.lastKnownGood = catalog
     return cloneCatalog(catalog)
   }

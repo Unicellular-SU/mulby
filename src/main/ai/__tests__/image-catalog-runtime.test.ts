@@ -22,6 +22,8 @@ import {
 } from '../images/catalog-runtime'
 import {
   getImageProfile,
+  getImageProtocolBindings,
+  replaceImageCatalogBindings,
   replaceImageCatalogProfiles
 } from '../images/profile-registry'
 
@@ -44,6 +46,16 @@ describe('system image profile catalog runtime', () => {
           adapter: 'openai-images',
           endpoints: {
             generate: '/images/generations'
+          }
+        }
+      ],
+      bindings: [
+        {
+          id: 'system-cache-binding',
+          profileId: 'system-cache-profile',
+          profileVersion: '2',
+          match: {
+            origins: ['https://gateway.example']
           }
         }
       ]
@@ -92,6 +104,10 @@ describe('system image profile catalog runtime', () => {
 
       await platform.start()
       assert.equal(getImageProfile('system-cache-profile').version, '2')
+      assert.equal(
+        getImageProtocolBindings()[0]?.id,
+        'system-cache-binding'
+      )
       platform.worker.stop()
       const mainSource = await readFile(
         resolve(process.cwd(), 'src/main/index.ts'),
@@ -103,6 +119,7 @@ describe('system image profile catalog runtime', () => {
       )
     } finally {
       replaceImageCatalogProfiles([])
+      replaceImageCatalogBindings([])
     }
   })
 })
