@@ -550,6 +550,8 @@ export type AiImageTaskErrorCode =
   | 'provider_task_not_found'
   | 'poll_failed'
   | 'download_failed'
+  | 'protocol_response_mismatch'
+  | 'reconcile_failed'
   | 'legacy_result_too_large'
   | 'cancelled'
   | 'timeout'

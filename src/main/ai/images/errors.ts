@@ -2,6 +2,7 @@ import type {
   AiImageTaskError,
   AiImageTaskErrorCode
 } from '../../../shared/types/ai'
+import { redactImageDiagnostic } from './redaction'
 
 type ErrorPhase = AiImageTaskError['phase']
 
@@ -14,6 +15,43 @@ export type ImageUrlPolicyError = Error & {
   imageUrlPolicyViolation: true
   imageErrorRetryable: false
   dispatched: false
+}
+
+export type ProtocolResponseMismatchError = Error & {
+  imageErrorCode: 'protocol_response_mismatch'
+  imageErrorRetryable: false
+  dispatched: true
+  details: Record<string, unknown>
+}
+
+export function protocolResponseMismatch(input: {
+  httpStatus: number
+  lifecycle: 'sync' | 'stream' | 'async'
+  expectedPaths: string[]
+  body: unknown
+  profileId: string
+  bindingId?: string
+}): ProtocolResponseMismatchError {
+  const topLevelKeys =
+    input.body && typeof input.body === 'object' && !Array.isArray(input.body)
+      ? Object.keys(input.body as Record<string, unknown>).sort().slice(0, 32)
+      : []
+  return Object.assign(
+    new Error('Image provider response does not match the resolved protocol'),
+    {
+      imageErrorCode: 'protocol_response_mismatch' as const,
+      imageErrorRetryable: false as const,
+      dispatched: true as const,
+      details: {
+        httpStatus: input.httpStatus,
+        lifecycle: input.lifecycle,
+        expectedPaths: input.expectedPaths,
+        topLevelKeys,
+        profileId: input.profileId,
+        bindingId: input.bindingId
+      }
+    }
+  )
 }
 
 export function permanentImageDownloadError(
@@ -80,6 +118,10 @@ function stableMessage(code: AiImageTaskErrorCode): string {
       return 'Image provider task polling failed'
     case 'download_failed':
       return 'Generated image download failed'
+    case 'protocol_response_mismatch':
+      return 'Image provider response does not match the resolved protocol'
+    case 'reconcile_failed':
+      return 'Image task reconciliation failed'
     case 'input_upload_failed':
       return 'Image input upload failed'
     case 'cancelled':
@@ -114,6 +156,18 @@ const PROVEN_PRE_DISPATCH_CODES = new Set([
 export function isAmbiguousDispatchError(error: unknown): boolean {
   const value = errorRecord(error)
   return value.dispatched === true
+}
+
+// Structure summaries attached to errors are diagnostics: keep only the
+// redacted shape so keys like `prompt` survive but values never do.
+function redactedDetails(
+  value: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  const details = value.details
+  if (!details || typeof details !== 'object' || Array.isArray(details)) {
+    return undefined
+  }
+  return redactImageDiagnostic(details) as Record<string, unknown>
 }
 
 export function classifyImageError(
@@ -153,6 +207,7 @@ export function classifyImageError(
   }
 
   if (mappedCode) {
+    const details = redactedDetails(value)
     return {
       code: mappedCode,
       phase: input.phase,
@@ -160,7 +215,8 @@ export function classifyImageError(
       retryable: value.imageErrorRetryable === true,
       billed: status && status < 500 ? 'no' : 'unknown',
       providerCode: rawCode,
-      httpStatus: status
+      httpStatus: status,
+      ...(details ? { details } : {})
     }
   }
 
