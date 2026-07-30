@@ -6,9 +6,15 @@ import type {
   AiProviderConfig
 } from '../../../shared/types/ai'
 import type {
+  AiImageProtocolBinding,
   AiImageProviderProfile,
   ResolvedImageProfile
 } from './provider-profile'
+import {
+  resolveImageProtocolBinding,
+  type ImageProtocolIdentityInput,
+  type ImageProtocolResolutionDiagnostic
+} from './protocol-resolver'
 
 const OPENAI_INPUT: AiImageCapabilities['input'] = {
   maxSourceImages: 1,
@@ -228,6 +234,23 @@ const VERIFIED_CATALOG_IMAGE_PROFILES = new Map<
   AiImageProviderProfile
 >()
 
+/**
+ * 签名目录校验后的 bindings（Task 14 负责从目录服务接线）。
+ * 未安装目录时为空数组，binding 匹配自然落空回退。
+ */
+const VERIFIED_CATALOG_IMAGE_BINDINGS: AiImageProtocolBinding[] = []
+
+export function replaceImageCatalogBindings(
+  bindings: AiImageProtocolBinding[]
+): void {
+  VERIFIED_CATALOG_IMAGE_BINDINGS.length = 0
+  for (const binding of bindings) {
+    VERIFIED_CATALOG_IMAGE_BINDINGS.push(
+      JSON.parse(JSON.stringify(binding)) as AiImageProtocolBinding
+    )
+  }
+}
+
 function cloneCapabilities(source: AiImageCapabilities): AiImageCapabilities {
   return capabilities(
     source.operations,
@@ -411,10 +434,42 @@ export function migrateLegacyImageConfig(input: {
   }
 }
 
+/** 实际发给 provider 的模型 ID：优先 models.dev 身份，否则剥掉 `instanceId:` 前缀。 */
+function providerModelIdOf(model?: AiModel): string | undefined {
+  const catalogId = model?.catalogIdentity?.providerModelId
+  if (catalogId) return catalogId
+  const id = model?.id
+  if (!id) return undefined
+  const colon = id.indexOf(':')
+  const raw = colon > 0 ? id.slice(colon + 1) : id
+  return raw || undefined
+}
+
+/** Task 3 附加的 models.dev 目录身份（确定性命中才有 canonical/family）。 */
+function catalogIdentityOf(
+  model?: AiModel
+): ImageProtocolIdentityInput | undefined {
+  const identity = model?.catalogIdentity
+  if (!identity) return undefined
+  return {
+    match: identity.match,
+    providerModelId: identity.providerModelId,
+    modelsDevProviderId: identity.providerId,
+    canonicalModelId: identity.canonicalModelId,
+    family: identity.family,
+    modalities: model?.modalities,
+    candidates: identity.canonicalModelId ? [identity.canonicalModelId] : []
+  }
+}
+
+export interface ImageProfileResolution extends ResolvedImageProfile {
+  diagnostic?: ImageProtocolResolutionDiagnostic
+}
+
 export function resolveImageProfile(input: {
   provider: AiProviderConfig
   model?: AiModel
-}): ResolvedImageProfile {
+}): ImageProfileResolution {
   const { provider, model } = input
   const providerLegacy = Boolean(
     provider.images?.profileId === 'legacy-openai-compatible' ||
@@ -432,10 +487,48 @@ export function resolveImageProfile(input: {
   const migrated = legacy ? migrateLegacyImageConfig(input) : undefined
   const providerImages = provider.images || migrated?.providerImages
   const modelImages = model?.images || migrated?.modelImages
+  const explicitProfileId =
+    modelImages?.profileId || providerImages?.profileId
+
+  // 显式 model/provider 配置（含 legacy 迁移）优先；都未配置时才做目录 binding 匹配。
+  let binding: AiImageProtocolBinding | undefined
+  let diagnostic: ImageProtocolResolutionDiagnostic | undefined
+  if (!explicitProfileId) {
+    const resolution = resolveImageProtocolBinding({
+      provider,
+      providerModelId: providerModelIdOf(model),
+      identity: catalogIdentityOf(model),
+      bindings: VERIFIED_CATALOG_IMAGE_BINDINGS
+    })
+    diagnostic = resolution.diagnostic
+    if (resolution.binding) {
+      let available = false
+      try {
+        available =
+          getImageProfile(resolution.binding.profileId).version ===
+          resolution.binding.profileVersion
+      } catch {
+        available = false
+      }
+      if (available) {
+        binding = resolution.binding
+      } else {
+        diagnostic = {
+          ...resolution.diagnostic,
+          matchedBindingId: undefined,
+          profileId: undefined,
+          profileVersion: undefined,
+          unresolvedReasons: [
+            ...resolution.diagnostic.unresolvedReasons,
+            'profile_version_unavailable'
+          ]
+        }
+      }
+    }
+  }
+
   const profileId =
-    modelImages?.profileId ||
-    providerImages?.profileId ||
-    defaultProfileId(provider)
+    explicitProfileId || binding?.profileId || defaultProfileId(provider)
   const profile = getImageProfile(profileId)
 
   const pinnedVersion =
@@ -444,6 +537,13 @@ export function resolveImageProfile(input: {
     throw new Error(
       `Image profile ${profile.id} version ${pinnedVersion} is not available`
     )
+  }
+
+  if (binding?.endpointOverrides) {
+    profile.endpoints = {
+      ...profile.endpoints,
+      ...binding.endpointOverrides
+    }
   }
 
   if (providerImages?.endpointOverrides) {
@@ -472,6 +572,10 @@ export function resolveImageProfile(input: {
 
   let resolvedCapabilities = mergeCapabilities(
     profile.capabilities,
+    binding?.capabilityOverrides
+  )
+  resolvedCapabilities = mergeCapabilities(
+    resolvedCapabilities,
     providerImages?.capabilityOverrides
   )
   resolvedCapabilities = mergeCapabilities(
@@ -520,10 +624,12 @@ export function resolveImageProfile(input: {
   }
 
   const providerType = provider.type || provider.id
+  // 未匹配到已验证 binding 的 custom/new-api 网关保守回退，要求显式确认，不做生成探测。
   const requiresConfirmation =
     !provider.images &&
     !legacy &&
-    providerType === 'custom'
+    !binding &&
+    (providerType === 'custom' || providerType === 'new-api')
 
   return {
     profile,
@@ -531,7 +637,14 @@ export function resolveImageProfile(input: {
     capabilitySources,
     requiresConfirmation,
     warnings: requiresConfirmation
-      ? ['Custom image gateways require an explicit protocol profile']
-      : []
+      ? [
+          providerType === 'new-api'
+            ? 'New-api image gateways require an explicit protocol profile'
+            : 'Custom image gateways require an explicit protocol profile'
+        ]
+      : [],
+    ...(diagnostic
+      ? { diagnostic: { ...diagnostic, capabilitySources } }
+      : {})
   }
 }

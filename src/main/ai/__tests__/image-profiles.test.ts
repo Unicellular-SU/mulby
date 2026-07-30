@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { AiProviderConfig } from '../../../shared/types/ai'
 import { validateImageRequest } from '../images/capability-validator'
+import type { AiImageProtocolBinding } from '../images/provider-profile'
 import {
   getBuiltinImageProfile,
+  replaceImageCatalogBindings,
   replaceImageCatalogProfiles,
   resolveImageProfile
 } from '../images/profile-registry'
@@ -101,5 +104,105 @@ describe('image profile resolution', () => {
     )
     assert.equal(result.valid, false)
     assert.equal(result.errors[0]?.code, 'unsupported_operation')
+  })
+})
+
+describe('image protocol binding integration', () => {
+  const gatewayProvider: AiProviderConfig = {
+    id: 'gateway',
+    type: 'new-api',
+    enabled: true,
+    baseURL: 'https://image.gateway.example/v1'
+  }
+  const gatewayBinding: AiImageProtocolBinding = {
+    id: 'gateway-async',
+    profileId: 'async-job-images',
+    profileVersion: '1',
+    match: {
+      origins: ['https://image.gateway.example'],
+      providerModelIds: ['nano-banana-2']
+    },
+    endpointOverrides: { poll: '/v1/tasks/{providerTaskId}' },
+    capabilityOverrides: { output: { maxCount: 2 } }
+  }
+  const gatewayModel = {
+    id: 'gateway:nano-banana-2',
+    label: 'Image',
+    description: ''
+  }
+
+  it('resolves a verified catalog binding when nothing is explicitly configured', () => {
+    replaceImageCatalogBindings([gatewayBinding])
+    try {
+      const resolved = resolveImageProfile({
+        provider: gatewayProvider,
+        model: gatewayModel
+      })
+      assert.equal(resolved.profile.id, 'async-job-images')
+      assert.equal(resolved.profile.endpoints.poll, '/v1/tasks/{providerTaskId}')
+      assert.equal(resolved.capabilities.output.maxCount, 2)
+      assert.equal(resolved.requiresConfirmation, false)
+      assert.equal(resolved.diagnostic?.matchedBindingId, 'gateway-async')
+      assert.deepEqual(resolved.diagnostic?.unresolvedReasons, [])
+    } finally {
+      replaceImageCatalogBindings([])
+    }
+  })
+
+  it('prefers an explicit model profile over catalog bindings', () => {
+    replaceImageCatalogBindings([gatewayBinding])
+    try {
+      const resolved = resolveImageProfile({
+        provider: gatewayProvider,
+        model: {
+          ...gatewayModel,
+          images: { profileId: 'openai-compatible-images' }
+        }
+      })
+      assert.equal(resolved.profile.id, 'openai-compatible-images')
+      assert.equal(resolved.profile.endpoints.poll, undefined)
+      assert.equal(resolved.diagnostic, undefined)
+    } finally {
+      replaceImageCatalogBindings([])
+    }
+  })
+
+  it('prefers an explicit provider profile over catalog bindings', () => {
+    replaceImageCatalogBindings([gatewayBinding])
+    try {
+      const resolved = resolveImageProfile({
+        provider: {
+          ...gatewayProvider,
+          images: { profileId: 'multipart-images' }
+        },
+        model: gatewayModel
+      })
+      assert.equal(resolved.profile.id, 'multipart-images')
+      assert.equal(resolved.diagnostic, undefined)
+    } finally {
+      replaceImageCatalogBindings([])
+    }
+  })
+
+  it('requires confirmation and diagnostics for unknown new-api gateways', () => {
+    const resolved = resolveImageProfile({
+      provider: gatewayProvider,
+      model: { id: 'gateway:unknown-model', label: 'Image', description: '' }
+    })
+    assert.equal(resolved.profile.id, 'openai-compatible-images')
+    assert.equal(resolved.requiresConfirmation, true)
+    assert.equal(
+      resolved.diagnostic?.unresolvedReasons.includes('no_matching_binding'),
+      true
+    )
+  })
+
+  it('keeps verified built-in defaults for unmatched official providers', () => {
+    const resolved = resolveImageProfile({
+      provider: { id: 'openai', type: 'openai', enabled: true },
+      model: { id: 'openai:gpt-image-1', label: 'Image', description: '' }
+    })
+    assert.equal(resolved.profile.id, 'openai-images')
+    assert.equal(resolved.requiresConfirmation, false)
   })
 })
