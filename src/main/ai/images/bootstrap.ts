@@ -5,8 +5,10 @@ import type {
   AiImageProviderDescription,
   AiImageRequest,
   AiImageValidationResult,
+  AiModel,
   AiProviderConfig,
-  AiSettings
+  AiSettings,
+  ImageProtocolResolutionDiagnostic
 } from '../../../shared/types/ai'
 import {
   getRotatedApiKey,
@@ -14,6 +16,7 @@ import {
 } from '../../../shared/ai/apiKeyPool'
 import { resolveProviderBaseURL } from '../../../shared/ai/providerDefaults'
 import type { AttachmentStoreLike } from '../attachments'
+import { getModelDevIdentity } from '../modelSpecs'
 import { createProviderRuntime, resolveImageModelKey } from '../providerRuntime'
 import { buildApiKeyScope } from '../service/utils'
 import type {
@@ -32,7 +35,9 @@ import { validateImageRequest } from './capability-validator'
 import { ImageEventHub } from './event-hub'
 import {
   listAvailableImageProfileIds,
-  resolveImageProfile
+  resolveImageProfile,
+  toPublicImageProtocolDiagnostic,
+  type ImageProfileResolution
 } from './profile-registry'
 import { providerImageModelId } from './model-id'
 import type { AiImageProviderProfile } from './provider-profile'
@@ -54,6 +59,75 @@ import type {
   ImageProfileCatalog,
   SignedImageProfileCatalogUpdate
 } from './catalog-service'
+
+// Task 10：运行时 binding 解析结果随 execution 一起传递。字段仅由本文件的
+// resolveExecution 填充（pinned 路径不填充）；task-service 只透传 execution，
+// 不读取这些字段，因此其定义保持在本模块以维持 task-service 的稳定依赖面。
+declare module './task-service' {
+  interface ResolvedImageExecution {
+    /** 本次解析命中的已验签 catalog binding ID（未命中/pinned 路径为 undefined）。 */
+    bindingId?: string
+    /** 脱敏后的公共解析诊断（显式/固定 Profile 路径为 undefined）。 */
+    resolution?: ImageProtocolResolutionDiagnostic
+  }
+}
+
+/**
+ * 运行时 models.dev 身份补全：已保存的 `AiModel.catalogIdentity` 优先；
+ * 未保存时查 models.dev 目录快照（本地打包/磁盘缓存，非计费、绝不探测
+ * provider 的图片生成端点）。仅确定性命中（exact / unique-alias）附加身份；
+ * ambiguous / none 不伪造身份。Pinned 路径不经过此函数，不重算 binding。
+ */
+function withRuntimeImageModelIdentity(
+  model: AiModel | undefined,
+  hints: {
+    modelId?: string
+    providerInstanceId?: string
+    providerType?: string
+  }
+): AiModel | undefined {
+  if (model?.catalogIdentity) return model
+  const identity = getModelDevIdentity(hints.modelId, {
+    providerInstanceId: hints.providerInstanceId,
+    providerType: hints.providerType
+  })
+  if (
+    !identity ||
+    (identity.match !== 'exact-provider-model' &&
+      identity.match !== 'unique-alias')
+  ) {
+    return model
+  }
+  const catalogIdentity: NonNullable<AiModel['catalogIdentity']> = {
+    source: 'models.dev',
+    providerModelId: identity.providerModelId,
+    match: identity.match
+  }
+  if (identity.modelsDevProviderId) {
+    catalogIdentity.providerId = identity.modelsDevProviderId
+  }
+  if (identity.canonicalModelId) {
+    catalogIdentity.canonicalModelId = identity.canonicalModelId
+  }
+  if (identity.family) catalogIdentity.family = identity.family
+  const base: AiModel = model || {
+    id: hints.modelId || '',
+    label: identity.providerModelId,
+    description: ''
+  }
+  return {
+    ...base,
+    catalogIdentity,
+    ...(identity.modalities
+      ? {
+          modalities: {
+            input: [...identity.modalities.input],
+            output: [...identity.modalities.output]
+          } as AiModel['modalities']
+        }
+      : {})
+  }
+}
 
 interface ProviderRuntimeResolution {
   providerType: string
@@ -368,7 +442,7 @@ function parseSseSubmit(
     return adapter.parseSubmit(
       { ...response, body: last },
       execution.profile.profile,
-      { provider: execution.provider }
+      { provider: execution.provider, bindingId: execution.bindingId }
     )
   }
   throw new Error('Image provider stream did not contain a result')
@@ -480,10 +554,19 @@ export function createImagePlatform(
       baseURL: resolvedBaseURL || configured.baseURL,
       apiKey: selectedKey
     }
-    const model = options
+    const configuredModel = options
       .getSettings()
       .models?.find((candidate) => candidate.id === request.model)
-    const profile = pinned
+    // 非 pinned 路径在运行时补全 models.dev 身份（本地目录快照，零生成探测）；
+    // pinned 路径继续使用加密固定的 Profile 快照，不因新 catalog 重算 binding。
+    const model = pinned
+      ? configuredModel
+      : withRuntimeImageModelIdentity(configuredModel, {
+          modelId: request.model,
+          providerInstanceId: String(configured.id),
+          providerType: runtime.providerType
+        })
+    const resolved: ImageProfileResolution = pinned
       ? {
           profile: pinned.profileSnapshot,
           capabilities: pinned.profileSnapshot.capabilities,
@@ -497,7 +580,7 @@ export function createImagePlatform(
           warnings: []
         }
       : resolveImageProfile({ provider, model })
-    const adapterId = pinned?.adapterId || profile.profile.adapter
+    const adapterId = pinned?.adapterId || resolved.profile.adapter
     const adapter = adapters.get(adapterId)
     if (
       pinned &&
@@ -505,15 +588,22 @@ export function createImagePlatform(
     ) {
       throw new Error('Pinned image adapter is unavailable')
     }
+    const diagnostic = resolved.diagnostic
     return {
       provider,
-      profile,
+      profile: resolved,
       adapter,
       credentialGeneration: selectedKey
         ? createHash('sha256').update(selectedKey).digest('hex')
         : 'no-credential',
       allowInsecureLocalhost:
-        provider.images?.allowInsecureLocalhost === true
+        provider.images?.allowInsecureLocalhost === true,
+      ...(diagnostic?.matchedBindingId
+        ? { bindingId: diagnostic.matchedBindingId }
+        : {}),
+      ...(diagnostic
+        ? { resolution: toPublicImageProtocolDiagnostic(diagnostic) }
+        : {})
     }
   }
 
@@ -575,7 +665,10 @@ export function createImagePlatform(
       return adapter.parseSubmit(
         response,
         context.execution.profile.profile,
-        { provider: context.execution.provider }
+        {
+          provider: context.execution.provider,
+          bindingId: context.execution.bindingId
+        }
       )
     }
 
@@ -689,6 +782,27 @@ export function createImagePlatform(
       endpoint,
       execution
     }) => {
+      const adapter = execution.adapter
+      // 声明式上传：固定 adapter 的 buildUpload/parseUpload 按 Profile 的
+      // upload mapping 构造与解析；不在这里硬编码字段名或响应路径。
+      if (adapter.buildUpload && adapter.parseUpload) {
+        const response = await executeHttpPlan({
+          plan: adapter.buildUpload({
+            endpoint,
+            prepared,
+            profile: execution.profile.profile
+          }),
+          execution,
+          fetchImpl,
+          originKind: 'declarative'
+        })
+        return adapter.parseUpload(
+          response,
+          execution.profile.profile
+        )
+      }
+      // Legacy compatibility mapping：旧 v1 Profile（openai-images adapter）
+      // 没有 upload mapping，保留既有字段/路径解析以保证旧固定任务可恢复。
       if (!prepared.data) {
         throw new Error('Image upload input has no bytes')
       }
@@ -754,6 +868,19 @@ export function createImagePlatform(
   })
   const worker = new ImageTaskWorker({ store, service: tasks })
 
+  // describe/validate 与 submit 共用同一个 resolver；解析诊断（已脱敏为
+  // 公共结构）随描述一起返回，全程零图片生成探测。
+  const describeResolvedExecution = (
+    execution: ResolvedImageExecution,
+    model?: string
+  ): AiImageProviderDescription => {
+    const description = tasks.describeExecution(execution, model)
+    if (execution.resolution) {
+      description.resolution = execution.resolution
+    }
+    return description
+  }
+
   const describe = async (input: {
     providerId?: string
     model?: string
@@ -779,7 +906,7 @@ export function createImagePlatform(
       undefined,
       input.providerId
     )
-    return tasks.describeExecution(execution, input.model)
+    return describeResolvedExecution(execution, input.model)
   }
 
   const validate = async (
@@ -800,7 +927,7 @@ export function createImagePlatform(
             message
           }))
         ],
-        provider: tasks.describeExecution(
+        provider: describeResolvedExecution(
           execution,
           request.model
         )

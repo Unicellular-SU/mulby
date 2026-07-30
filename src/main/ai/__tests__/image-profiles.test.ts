@@ -7,7 +7,8 @@ import {
   getBuiltinImageProfile,
   replaceImageCatalogBindings,
   replaceImageCatalogProfiles,
-  resolveImageProfile
+  resolveImageProfile,
+  toPublicImageProtocolDiagnostic
 } from '../images/profile-registry'
 import * as imageProfiles from '../images/profile-registry'
 
@@ -144,6 +145,40 @@ describe('image protocol binding integration', () => {
       assert.equal(resolved.requiresConfirmation, false)
       assert.equal(resolved.diagnostic?.matchedBindingId, 'gateway-async')
       assert.deepEqual(resolved.diagnostic?.unresolvedReasons, [])
+    } finally {
+      replaceImageCatalogBindings([])
+    }
+  })
+
+  it('exposes the matched binding in a sanitized public diagnostic', () => {
+    replaceImageCatalogBindings([gatewayBinding])
+    try {
+      const resolved = resolveImageProfile({
+        provider: gatewayProvider,
+        model: gatewayModel
+      })
+      assert.ok(resolved.diagnostic)
+      const resolution = toPublicImageProtocolDiagnostic(resolved.diagnostic)
+      assert.equal(resolution.matchedBindingId, 'gateway-async')
+      assert.equal(resolution.profileId, 'async-job-images')
+      assert.equal(resolution.providerId, 'gateway')
+      assert.equal(
+        resolution.configuredOrigin,
+        'https://image.gateway.example'
+      )
+      assert.equal(resolution.providerModelId, 'nano-banana-2')
+      assert.deepEqual(resolution.unresolvedReasons, [])
+      const matched = resolution.candidates.find(
+        (candidate) => candidate.bindingId === 'gateway-async'
+      )
+      assert.deepEqual(matched, {
+        bindingId: 'gateway-async',
+        matched: true,
+        reason: 'matched'
+      })
+      // 公共诊断不携带内部评分/密钥/完整 URL。
+      assert.equal('score' in resolution.candidates[0], false)
+      assert.equal('profileId' in resolution.candidates[0], false)
     } finally {
       replaceImageCatalogBindings([])
     }

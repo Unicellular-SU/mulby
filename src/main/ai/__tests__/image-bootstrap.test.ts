@@ -4,14 +4,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
-import type { AiSettings } from '../../../shared/types/ai'
+import type { AiImageRequest, AiSettings } from '../../../shared/types/ai'
 import { AttachmentStore } from '../attachments'
 import { createImagePlatform } from '../images/bootstrap'
 import { LegacyImageFacade } from '../images/legacy-facade'
-import type { AiImageProviderProfile } from '../images/provider-profile'
+import type {
+  AiImageProtocolBinding,
+  AiImageProviderProfile
+} from '../images/provider-profile'
 import {
   getBuiltinImageProfile,
-  replaceImageCatalogProfiles
+  replaceImageCatalogProfiles,
+  replaceImageProtocolCatalog
 } from '../images/profile-registry'
 
 const ONE_PIXEL_PNG =
@@ -22,6 +26,13 @@ const codec = {
   encrypt: (value: string) => Buffer.from(value),
   decrypt: (value: Buffer) => value.toString()
 }
+
+const generationRequest = (): AiImageRequest => ({
+  operation: 'generate',
+  model: 'gateway:nano-banana-2',
+  prompt: 'draw a panel',
+  output: { exactSize: { width: 1024, height: 1024 }, count: 1 }
+})
 
 describe('image platform bootstrap', () => {
   it('disables SDK retries for Gemini image submission', async () => {
@@ -766,6 +777,115 @@ describe('image platform bootstrap', () => {
       )
     } finally {
       replaceImageCatalogProfiles([])
+    }
+  })
+
+  it('resolves the same binding for describe and submit without a paid probe', async () => {
+    // 验签目录快照（原子激活 profiles + bindings）：new-api 网关的异步图片协议。
+    const gatewayAsyncImageProfile = {
+      ...getBuiltinImageProfile('async-job-images'),
+      id: 'gateway-async-image-profile',
+      adapter: 'declarative-http-images',
+      endpoints: {
+        generate: '/images/generations',
+        edit: '/images/generations',
+        poll: '/tasks/{providerTaskId}'
+      },
+      request: {
+        encoding: 'json',
+        responseMode: 'json',
+        fieldMappings: [
+          { source: 'model', target: 'model', transport: 'json' },
+          { source: 'prompt', target: 'prompt', transport: 'json' },
+          {
+            source: 'output.count',
+            target: 'n',
+            transport: 'json',
+            transform: 'number',
+            omitIfEmpty: true
+          }
+        ]
+      } as unknown as AiImageProviderProfile['request']
+    }
+    const gatewayAsyncImageBinding: AiImageProtocolBinding = {
+      id: 'gateway-async-image',
+      profileId: 'gateway-async-image-profile',
+      profileVersion: '1',
+      match: {
+        origins: ['https://gateway.example'],
+        providerTypes: ['new-api'],
+        providerModelIds: ['nano-banana-2']
+      }
+    }
+    replaceImageProtocolCatalog({
+      version: 'test-catalog',
+      profiles: [gatewayAsyncImageProfile],
+      bindings: [gatewayAsyncImageBinding]
+    })
+    try {
+      const provider = {
+        id: 'gateway',
+        type: 'new-api',
+        enabled: true,
+        apiKey: 'host-secret',
+        baseURL: 'https://gateway.example/v1'
+      }
+      const settings = {
+        providers: [provider],
+        models: [
+          {
+            id: 'gateway:nano-banana-2',
+            label: 'nano-banana-2',
+            description: '',
+            providerRef: 'gateway',
+            modalities: {
+              input: ['text', 'image'],
+              output: ['image']
+            }
+          }
+        ]
+      } as AiSettings
+      let fetchCalls = 0
+      const platform = createImagePlatform({
+        db: new DatabaseSync(':memory:'),
+        attachmentStore: {} as never,
+        getSettings: () => settings,
+        resolveProviderRuntime: () => ({
+          providerType: 'new-api',
+          providerConfig: provider
+        }),
+        secretCodec: codec,
+        artifactRoot: () => '/tmp/mulby-image-binding-test',
+        fetchImpl: async (_url, init) => {
+          fetchCalls += 1
+          assert.equal(init?.method, 'POST')
+          return new Response(
+            JSON.stringify({
+              id: 'provider-task-1',
+              status: 'queued'
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' }
+            }
+          )
+        }
+      })
+
+      const description = await platform.describe({
+        providerId: 'gateway',
+        model: 'gateway:nano-banana-2'
+      })
+      assert.equal(fetchCalls, 0)
+      assert.equal(description.resolution?.matchedBindingId, 'gateway-async-image')
+
+      const task = await platform.tasks.submit(generationRequest(), {
+        ownerPluginId: 'plugin-a'
+      })
+      assert.equal(fetchCalls, 1)
+      assert.equal(task.state, 'submitted')
+    } finally {
+      replaceImageProtocolCatalog({ version: '', profiles: [], bindings: [] })
     }
   })
 })

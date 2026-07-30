@@ -615,6 +615,29 @@ export interface AiImageValidationIssue {
   path?: string
 }
 
+/**
+ * 图片协议运行时解析的公共诊断（跨 IPC 暴露给系统 UI / 插件）。
+ * 所有字段都是结构化 ID、规范化 Origin 与原因码：不含 API Key、prompt、
+ * 完整请求 URL 或内部 specificity 评分，可直接序列化与记录。
+ */
+export interface ImageProtocolResolutionDiagnostic {
+  providerId: string
+  configuredOrigin: string
+  providerModelId: string
+  canonicalModelId?: string
+  modelsDevProviderId?: string
+  matchedBindingId?: string
+  profileId?: string
+  profileVersion?: string
+  capabilitySources: Record<string, string>
+  candidates: Array<{
+    bindingId: string
+    matched: boolean
+    reason: string
+  }>
+  unresolvedReasons: string[]
+}
+
 export interface AiImageProviderDescription {
   providerId: string
   model?: string
@@ -627,6 +650,11 @@ export interface AiImageProviderDescription {
   capabilitySources: Record<string, string>
   warnings: AiImageValidationIssue[]
   requiresConfirmation: boolean
+  /**
+   * 运行时 binding 解析诊断（describe 与 submit 共用同一 resolver，均无生成探测）。
+   * 仅在走过 catalog binding 匹配时存在；显式/固定 Profile 路径为 undefined。
+   */
+  resolution?: ImageProtocolResolutionDiagnostic
 }
 
 export interface AiImageValidationResult {

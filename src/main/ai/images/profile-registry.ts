@@ -3,7 +3,8 @@ import type {
   AiImageCapabilityOverrides,
   AiImageProviderConfig,
   AiModel,
-  AiProviderConfig
+  AiProviderConfig,
+  ImageProtocolResolutionDiagnostic as PublicImageProtocolResolutionDiagnostic
 } from '../../../shared/types/ai'
 import type {
   AiImageProtocolBinding,
@@ -496,6 +497,41 @@ function catalogIdentityOf(
 
 export interface ImageProfileResolution extends ResolvedImageProfile {
   diagnostic?: ImageProtocolResolutionDiagnostic
+}
+
+/**
+ * 内部 binding 诊断（含 specificity 评分等匹配细节）→ 跨进程公共诊断。
+ * 只保留共享类型声明的结构化字段（ID / 规范化 Origin / 原因码），
+ * 丢弃内部评分与中间值，可安全序列化到 IPC 与日志。
+ */
+export function toPublicImageProtocolDiagnostic(
+  diagnostic: ImageProtocolResolutionDiagnostic
+): PublicImageProtocolResolutionDiagnostic {
+  return {
+    providerId: diagnostic.providerId,
+    configuredOrigin: diagnostic.configuredOrigin,
+    providerModelId: diagnostic.providerModelId,
+    ...(diagnostic.canonicalModelId
+      ? { canonicalModelId: diagnostic.canonicalModelId }
+      : {}),
+    ...(diagnostic.modelsDevProviderId
+      ? { modelsDevProviderId: diagnostic.modelsDevProviderId }
+      : {}),
+    ...(diagnostic.matchedBindingId
+      ? { matchedBindingId: diagnostic.matchedBindingId }
+      : {}),
+    ...(diagnostic.profileId ? { profileId: diagnostic.profileId } : {}),
+    ...(diagnostic.profileVersion
+      ? { profileVersion: diagnostic.profileVersion }
+      : {}),
+    capabilitySources: { ...diagnostic.capabilitySources },
+    candidates: diagnostic.candidates.map((candidate) => ({
+      bindingId: candidate.bindingId,
+      matched: candidate.matched,
+      reason: candidate.reason
+    })),
+    unresolvedReasons: [...diagnostic.unresolvedReasons]
+  }
 }
 
 export function resolveImageProfile(input: {
