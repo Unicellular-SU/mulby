@@ -4,6 +4,25 @@ import {
   normalizeModelsDevCatalog,
   resolveModelsDevIdentity
 } from '../../../shared/ai/modelsDevCatalog'
+import type {
+  ModelsDevCatalogSnapshotV2,
+  ModelsDevModelDescriptor
+} from '../../../shared/ai/modelsDevCatalog'
+import {
+  modelDevCapabilities,
+  selectModelsDevCatalog
+} from '../modelSpecs'
+
+function fixtureCatalog(label: string): ModelsDevCatalogSnapshotV2 {
+  return {
+    schemaVersion: 2,
+    source: { api: 'fixture://api', models: 'fixture://models' },
+    generatedAt: label,
+    providers: {},
+    models: {},
+    aliases: {}
+  }
+}
 
 describe('models.dev v2 catalog', () => {
   it('preserves provider, image output, capabilities, limits, cost and lifecycle metadata', () => {
@@ -95,5 +114,78 @@ describe('models.dev v2 catalog', () => {
     assert.equal(identity.providerModelId.includes('org/'), true)
     assert.equal(identity.family, 'gemini-image')
     assert.deepEqual(identity.modalities?.output, ['image'])
+  })
+})
+
+describe('models.dev runtime catalog selection', () => {
+  it('prefers a valid fresh v2 cache and falls back from corrupt or v1 data', () => {
+    const bundled = fixtureCatalog('bundled')
+    const fresh = fixtureCatalog('fresh')
+    const now = Date.parse('2026-07-30T01:00:00.000Z')
+    assert.equal(
+      selectModelsDevCatalog({
+        bundled,
+        disk: fresh,
+        diskGeneratedAt: '2026-07-30T00:00:00.000Z',
+        now
+      }).generatedAt,
+      fresh.generatedAt
+    )
+    assert.equal(
+      selectModelsDevCatalog({
+        bundled,
+        disk: undefined,
+        now
+      }).generatedAt,
+      bundled.generatedAt
+    )
+    // v1 形态（byKey/byModel 元组表）→ 回退打包快照
+    assert.equal(
+      selectModelsDevCatalog({
+        bundled,
+        disk: { byKey: {}, byModel: {}, generatedAt: '2026-07-30T00:00:00.000Z' },
+        diskGeneratedAt: '2026-07-30T00:00:00.000Z',
+        now
+      }).generatedAt,
+      bundled.generatedAt
+    )
+    // 损坏数据 → 回退打包快照
+    assert.equal(
+      selectModelsDevCatalog({
+        bundled,
+        disk: '{not json',
+        diskGeneratedAt: '2026-07-30T00:00:00.000Z',
+        now
+      }).generatedAt,
+      bundled.generatedAt
+    )
+    // 超过 24h 的磁盘缓存 → 回退打包快照
+    assert.equal(
+      selectModelsDevCatalog({
+        bundled,
+        disk: fresh,
+        diskGeneratedAt: '2026-07-28T00:00:00.000Z',
+        now
+      }).generatedAt,
+      bundled.generatedAt
+    )
+  })
+
+  it('maps a descriptor to the full capability shape', () => {
+    const descriptor: ModelsDevModelDescriptor = {
+      providerId: 'aggregator',
+      providerModelId: 'org/gemini-3.1-flash-image-preview-20260701',
+      name: 'Gemini Image',
+      modalities: { input: ['text', 'image'], output: ['image'] },
+      capabilities: { reasoning: false, toolCall: false }
+    }
+    assert.deepEqual(modelDevCapabilities(descriptor), {
+      reasoning: false,
+      toolCall: false,
+      vision: true,
+      imageOutput: true,
+      inputModalities: ['text', 'image'],
+      outputModalities: ['image']
+    })
   })
 })
