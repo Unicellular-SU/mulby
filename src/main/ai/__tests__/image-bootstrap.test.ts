@@ -812,7 +812,7 @@ describe('image platform bootstrap', () => {
       profileId: 'gateway-async-image-profile',
       profileVersion: '1',
       match: {
-        origins: ['https://gateway.example'],
+        origins: ['http://127.0.0.1:4567'],
         providerTypes: ['new-api'],
         providerModelIds: ['nano-banana-2']
       }
@@ -828,7 +828,7 @@ describe('image platform bootstrap', () => {
         type: 'new-api',
         enabled: true,
         apiKey: 'host-secret',
-        baseURL: 'https://gateway.example/v1'
+        baseURL: 'http://127.0.0.1:4567/v1'
       }
       const settings = {
         providers: [provider],
