@@ -344,7 +344,7 @@ describe('AI image task IPC ownership', () => {
         worker: { wake: () => undefined },
         systemTasks: {
           list: () => ({ tasks: [] }),
-          getDetail: () => null,
+          getDetail: async () => null,
           listEvents: () => ({ events: [] }),
           getArtifactPreview: async () => ({}) as never,
           previewExport: () => ({
