@@ -7,7 +7,7 @@ import {
 
 interface FakeSender {
   send: (channel: string, payload: unknown) => void
-  once: (event: string, listener: () => void) => void
+  once: (event: 'destroyed', listener: () => void) => unknown
 }
 
 function sender(): FakeSender {
@@ -346,7 +346,20 @@ describe('AI image task IPC ownership', () => {
           list: () => ({ tasks: [] }),
           getDetail: () => null,
           listEvents: () => ({ events: [] }),
-          getArtifactPreview: async () => ({}) as never
+          getArtifactPreview: async () => ({}) as never,
+          previewExport: () => ({
+            taskCount: 0,
+            artifactCount: 0,
+            sourceUrlCount: 0,
+            unavailableSourceTaskCount: 0,
+            missingTaskIds: [],
+            sensitiveKinds: []
+          }),
+          exportArchiveTo: async () => ({
+            taskCount: 0,
+            artifactCount: 0,
+            bytesWritten: 0
+          })
         },
         tasks: {
           submit: async () => ({}) as never,
