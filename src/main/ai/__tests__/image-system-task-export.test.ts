@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import {
   mkdtemp,
   mkdir,
@@ -9,8 +10,10 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Writable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
+import { ZipArchive, type EntryData } from 'archiver'
 import extractZip from 'extract-zip'
 import type { AiAttachmentRef } from '../../../shared/types/ai'
 import type {
@@ -176,6 +179,91 @@ async function rejectionOf(
     return error as Error & { code?: string }
   }
   assert.fail('Expected promise to reject')
+}
+
+function assertStableInfrastructureError(
+  error: Error & { code?: string },
+  forbiddenValues: string[] = []
+): void {
+  assert.equal(error.message, 'Image task export failed')
+  assert.equal(error.code, 'image_task_export_failed')
+  assert.equal(error.stack, undefined)
+  assert.equal('cause' in error, false)
+  const serialized = JSON.stringify({
+    name: error.name,
+    message: error.message,
+    code: error.code,
+    stack: error.stack,
+    ...('cause' in error ? { cause: error.cause } : {})
+  })
+  for (const forbidden of forbiddenValues) {
+    assert.equal(serialized.includes(forbidden), false)
+  }
+  assert.doesNotMatch(
+    serialized,
+    /\/Users\/|\/var\/folders\/|\.tmp-|EISDIR|EEXIST|rename|Invalid time value|system-task-export\.ts/i
+  )
+}
+
+async function waitForCondition(
+  condition: () => boolean,
+  label: string
+): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (condition()) return
+    await new Promise<void>((resolvePromise) => {
+      setTimeout(resolvePromise, 5)
+    })
+  }
+  throw new Error(`Timed out waiting for ${label}`)
+}
+
+class ControlledZipArchive extends EventEmitter {
+  private readonly archive = new ZipArchive({ zlib: { level: 6 } })
+  readonly pendingEntries: EntryData[] = []
+  abortCalled = false
+
+  constructor() {
+    super()
+    this.archive.on('entry', (entry) => {
+      this.pendingEntries.push(entry)
+    })
+    this.archive.on('warning', (error) => this.emit('warning', error))
+    this.archive.on('error', (error) => this.emit('error', error))
+  }
+
+  append(
+    source: Parameters<ZipArchive['append']>[0],
+    data: Parameters<ZipArchive['append']>[1]
+  ): this {
+    this.archive.append(source, data)
+    return this
+  }
+
+  pipe(destination: Writable): Writable {
+    return this.archive.pipe(destination)
+  }
+
+  finalize(): Promise<void> {
+    return this.archive.finalize()
+  }
+
+  abort(): this {
+    this.abortCalled = true
+    this.archive.abort()
+    return this
+  }
+
+  emitWrongEntry(name: string): void {
+    this.emit('entry', { name } satisfies Partial<EntryData>)
+  }
+
+  releaseEntry(name: string): void {
+    const index = this.pendingEntries.findIndex((entry) => entry.name === name)
+    assert.notEqual(index, -1, `No pending archive entry named ${name}`)
+    const [entry] = this.pendingEntries.splice(index, 1)
+    this.emit('entry', entry)
+  }
 }
 
 async function createExportFixture(): Promise<ExportFixture> {
@@ -823,6 +911,109 @@ describe('ImageSystemTaskService export', () => {
     }
   })
 
+  it('waits for the matching archive entry before reading the next binary', async () => {
+    const fixture = await createExportFixture()
+    try {
+      const archive = new ControlledZipArchive()
+      const exporter = new ImageTaskExportService({
+        store: fixture.store,
+        tasks: fixture.tasks,
+        codec: fixture.codec,
+        attachmentStore: fixture.attachments,
+        resolveSelection: (selection) =>
+          resolveSelection(fixture.store, selection),
+        createArchive: () => archive
+      })
+      const target = join(fixture.tempDir, 'entry-gate.zip')
+      const exporting = exporter.exportTo({
+        scope: { kind: 'selected', taskIds: ['task-a', 'task-b'] },
+        contents: { ...METADATA_ONLY, imageBinary: true },
+        confirmSensitive: true
+      }, target)
+
+      await waitForCondition(
+        () => archive.pendingEntries.some(
+          (entry) => entry.name === 'images/task-a/artifact-a.png'
+        ),
+        'first pending binary entry'
+      )
+      assert.equal(fixture.attachments.readCount, 1)
+      archive.emitWrongEntry('images/task-a/not-the-artifact.png')
+      await new Promise<void>((resolvePromise) => {
+        setTimeout(resolvePromise, 20)
+      })
+      assert.equal(fixture.attachments.readCount, 1)
+
+      archive.releaseEntry('images/task-a/artifact-a.png')
+      await waitForCondition(
+        () => fixture.attachments.readCount === 2 &&
+          archive.pendingEntries.some(
+            (entry) => entry.name === 'images/task-b/artifact-b.png'
+          ),
+        'second pending binary entry'
+      )
+      archive.releaseEntry('images/task-b/artifact-b.png')
+      await exporting
+
+      const { names } = await fixture.extract(target)
+      assert.deepEqual(names, [
+        'images/task-a/artifact-a.png',
+        'images/task-b/artifact-b.png',
+        'manifest.json'
+      ])
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('aborts and cleans a stable archive error while waiting for entry', async () => {
+    const fixture = await createExportFixture()
+    try {
+      const archive = new ControlledZipArchive()
+      const exporter = new ImageTaskExportService({
+        store: fixture.store,
+        tasks: fixture.tasks,
+        codec: fixture.codec,
+        attachmentStore: fixture.attachments,
+        resolveSelection: (selection) =>
+          resolveSelection(fixture.store, selection),
+        createArchive: () => archive,
+        randomId: () => 'archive-failure'
+      })
+      const target = join(fixture.tempDir, 'archive-failure.zip')
+      const exporting = exporter.exportTo({
+        scope: { kind: 'selected', taskIds: ['task-a', 'task-b'] },
+        contents: { ...METADATA_ONLY, imageBinary: true },
+        confirmSensitive: true
+      }, target)
+
+      await waitForCondition(
+        () => archive.pendingEntries.some(
+          (entry) => entry.name === 'images/task-a/artifact-a.png'
+        ),
+        'archive entry before injected error'
+      )
+      archive.emit(
+        'error',
+        new Error(`${target}/.tmp-secret provider-url api-key`)
+      )
+      const error = await rejectionOf(exporting)
+
+      assert.equal(archive.abortCalled, true)
+      assertStableInfrastructureError(error, [
+        fixture.tempDir,
+        target,
+        'archive-failure',
+        'tmp-secret',
+        'provider-url',
+        'api-key'
+      ])
+      assert.deepEqual(await readdir(fixture.tempDir), [])
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
   it('cleans same-directory temporary files when the destination rename fails', async () => {
     const fixture = await createExportFixture()
     try {
@@ -837,15 +1028,13 @@ describe('ImageSystemTaskService export', () => {
           confirmSensitive: false
         }, target)
       )
-      assert.equal((error as Error).message, 'Image task export failed')
-      assert.equal(
-        (error as Error & { code?: string }).code,
-        'image_task_export_failed'
-      )
-      assert.doesNotMatch(
-        (error as Error).message,
-        /secret-root-provider-url|blocked\.zip|\.tmp-|rename|EISDIR/i
-      )
+      assertStableInfrastructureError(error, [
+        fixture.tempDir,
+        sensitiveDirectory,
+        target,
+        'secret-root-provider-url',
+        'blocked.zip'
+      ])
 
       const names = await readdir(sensitiveDirectory)
       assert.deepEqual(names, ['blocked.zip'])
@@ -880,15 +1069,13 @@ describe('ImageSystemTaskService export', () => {
           confirmSensitive: false
         }, target)
       )
-      assert.equal((error as Error).message, 'Image task export failed')
-      assert.equal(
-        (error as Error & { code?: string }).code,
-        'image_task_export_failed'
-      )
-      assert.doesNotMatch(
-        (error as Error).message,
-        /collision\.zip|fixed-id|exist|EEXIST/i
-      )
+      assertStableInfrastructureError(error, [
+        fixture.tempDir,
+        target,
+        existingTemporary,
+        'collision.zip',
+        'fixed-id'
+      ])
       assert.equal(
         await readFile(existingTemporary, 'utf8'),
         'owned by another export'
@@ -912,22 +1099,21 @@ describe('ImageSystemTaskService export', () => {
         randomId: () => 'early-failure'
       })
 
+      const target = join(fixture.tempDir, 'early.zip')
       const error = await rejectionOf(
         exporter.exportTo({
           scope: { kind: 'current', taskId: 'task-a' },
           contents: METADATA_ONLY,
           confirmSensitive: false
-        }, join(fixture.tempDir, 'early.zip'))
+        }, target)
       )
-      assert.equal((error as Error).message, 'Image task export failed')
-      assert.equal(
-        (error as Error & { code?: string }).code,
-        'image_task_export_failed'
-      )
-      assert.doesNotMatch(
-        (error as Error).message,
-        /early\.zip|early-failure|Invalid time value/i
-      )
+      assertStableInfrastructureError(error, [
+        fixture.tempDir,
+        target,
+        'early.zip',
+        'early-failure',
+        'Invalid time value'
+      ])
       assert.deepEqual(await readdir(fixture.tempDir), [])
     } finally {
       await fixture.cleanup()

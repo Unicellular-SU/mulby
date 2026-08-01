@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { rename, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, type Readable, type Writable } from 'node:stream'
 import { finished } from 'node:stream/promises'
 import { once } from 'node:events'
 import { ZipArchive, type EntryData } from 'archiver'
@@ -81,6 +81,20 @@ export interface ImageTaskExportDependencies {
   ): ResolvedImageTaskExportSelection
   now?: () => number
   randomId?: () => string
+  /** @internal Main-process/test seam; never populated from IPC or renderer input. */
+  createArchive?: () => ImageTaskExportArchive
+}
+
+interface ImageTaskExportArchive {
+  append(source: Readable | Buffer | string, data: { name: string }): this
+  pipe(destination: Writable): Writable
+  finalize(): Promise<void>
+  abort(): this
+  on(event: 'entry', listener: (entry: EntryData) => void): this
+  on(event: 'error' | 'warning', listener: (error: Error) => void): this
+  once(event: 'error' | 'warning', listener: (error: Error) => void): this
+  off(event: 'entry', listener: (entry: EntryData) => void): this
+  off(event: 'error' | 'warning', listener: (error: Error) => void): this
 }
 
 interface RetainedSources {
@@ -454,9 +468,11 @@ function appendError(
 function imageTaskExportInfrastructureError(): Error & {
   code: 'image_task_export_failed'
 } {
-  return Object.assign(new Error('Image task export failed'), {
+  const error = Object.assign(new Error('Image task export failed'), {
     code: 'image_task_export_failed' as const
   })
+  error.stack = undefined
+  return error
 }
 
 function collectEvents(
@@ -483,7 +499,7 @@ function collectEvents(
 }
 
 async function appendBufferEntry(
-  archive: ZipArchive,
+  archive: ImageTaskExportArchive,
   content: Buffer,
   name: string
 ): Promise<void> {
@@ -521,10 +537,13 @@ async function writeChunk(stream: PassThrough, value: string): Promise<void> {
 export class ImageTaskExportService {
   private readonly now: () => number
   private readonly randomId: () => string
+  private readonly createArchive: () => ImageTaskExportArchive
 
   constructor(private readonly deps: ImageTaskExportDependencies) {
     this.now = deps.now || Date.now
     this.randomId = deps.randomId || randomUUID
+    this.createArchive = deps.createArchive ||
+      (() => new ZipArchive({ zlib: { level: 6 } }))
   }
 
   preview(selection: AiImageTaskExportSelection): AiImageTaskExportPreview {
@@ -598,7 +617,7 @@ export class ImageTaskExportService {
     )
     const output = createWriteStream(temporaryPath, { flags: 'wx' })
     const outputSettled = finished(output).catch(() => undefined)
-    const archive = new ZipArchive({ zlib: { level: 6 } })
+    const archive = this.createArchive()
     const errors = new Map<string, ArtifactExportError[]>()
     let manifest: PassThrough | undefined
     let ownsTemporaryFile = false
