@@ -624,6 +624,16 @@ describe('AI image task center production action helpers', () => {
         requestedAt: '2026-08-01T09:08:00.000Z'
       }
     }), '已停止 Mulby 本地跟踪，远端任务可能继续执行')
+    const localOnlyMessage = imageTaskCancelSuccessMessage({
+      ...summary,
+      cancellation: {
+        scope: 'local',
+        remoteMayContinue: false,
+        requestedAt: '2026-08-01T09:09:00.000Z'
+      }
+    })
+    assert.equal(localOnlyMessage, '已停止 Mulby 本地跟踪')
+    assert.doesNotMatch(localOnlyMessage, /远端|计费/)
   })
 
   it('sends only the task id when cancelling', async () => {

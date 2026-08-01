@@ -69,7 +69,9 @@ export function imageTaskCancelSuccessMessage(task: AiImageTask): string {
     return '已向供应商发送取消请求'
   }
   if (task.cancellation?.scope === 'local') {
-    return '已停止 Mulby 本地跟踪，远端任务可能继续执行'
+    return task.cancellation.remoteMayContinue
+      ? '已停止 Mulby 本地跟踪，远端任务可能继续执行'
+      : '已停止 Mulby 本地跟踪'
   }
   return '已更新任务取消状态'
 }
