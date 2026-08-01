@@ -10,6 +10,7 @@ import type {
   AiImageTaskExportPreview,
   AiImageTaskExportRequest,
   AiImageTaskExportResult,
+  AiImageTaskExportScope,
   AiImageTaskExportSelection
 } from '../../../shared/types/ai'
 import {
@@ -153,6 +154,7 @@ export interface AiImageTasksViewModel {
   }
   exportState: {
     open: boolean
+    initialScope: AiImageTaskExportScope['kind']
     preview: AiImageTaskExportPreview | null
     loading: boolean
     error: string | null
@@ -169,7 +171,7 @@ export interface AiImageTasksViewModel {
       taskId: string,
       confirmBillableRisk?: boolean
     ) => Promise<{ task: AiImageTask; createdNewTask: boolean }>
-    openExport: () => void
+    openExport: (initialScope?: AiImageTaskExportScope['kind']) => void
     closeExport: () => void
     previewExport: (
       selection: AiImageTaskExportSelection
@@ -221,6 +223,35 @@ export interface AiImageTasksCoordinator {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+export function cancelImageTask(
+  tasks: Pick<ImageTaskApi, 'cancel'>,
+  taskId: string
+): Promise<AiImageTask> {
+  return tasks.cancel({ taskId })
+}
+
+export function retryImageTask(
+  tasks: Pick<ImageTaskApi, 'retry'>,
+  taskId: string,
+  confirmBillableRisk: boolean
+): Promise<{ task: AiImageTask; createdNewTask: boolean }> {
+  return tasks.retry({
+    taskId,
+    ...(confirmBillableRisk ? { confirmBillableRisk: true } : {})
+  })
+}
+
+export function exportImageTasks(
+  systemTasks: Pick<ImageSystemTaskApi, 'exportArchive'>,
+  selection: AiImageTaskExportSelection,
+  confirmSensitive: boolean
+): Promise<AiImageTaskExportResult> {
+  return systemTasks.exportArchive({
+    ...selection,
+    confirmSensitive
+  })
 }
 
 function dedupeTasks(
@@ -282,6 +313,7 @@ export function createAiImageTasksCoordinator({
     },
     exportState: {
       open: false,
+      initialScope: 'all',
       preview: null,
       loading: false,
       error: null
@@ -665,24 +697,30 @@ export function createAiImageTasksCoordinator({
   }
 
   const cancelTask = async (taskId: string): Promise<AiImageTask> => {
-    const task = await tasks.cancel({ taskId })
+    const task = await cancelImageTask(tasks, taskId)
     if (active) updateTaskSnapshot(task)
     return task
   }
 
   const retryTask = async (taskId: string, confirmBillableRisk = false) => {
-    const result = await tasks.retry({
-      taskId,
-      ...(confirmBillableRisk ? { confirmBillableRisk: true } : {})
-    })
-    if (active) void refresh()
+    const result = await retryImageTask(tasks, taskId, confirmBillableRisk)
+    if (active) {
+      if (result.createdNewTask) selectTask(result.task.taskId)
+      void refresh()
+    }
     return result
   }
 
-  const openExport = (): void => {
+  const openExport = (initialScope: AiImageTaskExportScope['kind'] = 'all'): void => {
     update((current) => ({
       ...current,
-      exportState: { open: true, preview: null, loading: false, error: null }
+      exportState: {
+        open: true,
+        initialScope,
+        preview: null,
+        loading: false,
+        error: null
+      }
     }))
   }
 
@@ -734,7 +772,12 @@ export function createAiImageTasksCoordinator({
       exportState: { ...current.exportState, loading: true, error: null }
     }))
     try {
-      return await systemTasks.exportArchive(request)
+      const { confirmSensitive, ...selection } = request
+      return await exportImageTasks(
+        systemTasks,
+        selection,
+        confirmSensitive
+      )
     } catch (error) {
       if (active && generation === exportGeneration) {
         update((current) => ({

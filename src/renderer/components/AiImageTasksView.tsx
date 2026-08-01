@@ -1,24 +1,236 @@
+import { useCallback, useMemo, useState } from 'react'
+import type {
+  AiImageSystemTaskDetail,
+  AiImageTaskExportSelection
+} from '../../shared/types/ai'
 import {
   SettingsLikePageHeader,
-  SettingsLikePageShell
+  SettingsLikePageShell,
+  settingsLikeHeaderGhostButtonClass,
+  settingsLikeHeaderPrimaryButtonClass
 } from './SettingsLikePageChrome'
-import { systemPageTitle } from '../../shared/system-page-route'
+import { AiImageTaskDetail } from './ai-image-tasks/AiImageTaskDetail'
+import {
+  AiImageTaskExportDialog,
+  hasSensitiveContents
+} from './ai-image-tasks/AiImageTaskExportDialog'
+import { AiImageTaskFilters } from './ai-image-tasks/AiImageTaskFilters'
+import { AiImageTaskList } from './ai-image-tasks/AiImageTaskList'
+import { imageTaskRetryRisk, IMAGE_TASK_ACTIVE_STATES, IMAGE_TASK_RETRY_STATES } from './ai-image-tasks/state'
 import { useAiImageTasksViewModel } from './ai-image-tasks/useAiImageTasksViewModel'
 
 interface AiImageTasksViewProps {
   onBack: () => void
 }
 
+export function imageTaskCancelConfirmation(
+  task: AiImageSystemTaskDetail
+): { message: string; detail?: string } {
+  const message = task.lifecycle?.cancellable
+    ? '取消后将向供应商发送取消请求。'
+    : '取消后仅停止 Mulby 本地跟踪，远端可能继续执行并计费。'
+  const submitRisk = task.state === 'submitting' || task.state === 'reconciling'
+    ? '请求可能已经到达供应商。'
+    : undefined
+  return { message, ...(submitRisk ? { detail: submitRisk } : {}) }
+}
+
+export function imageTaskRetryConfirmation(task: AiImageSystemTaskDetail): {
+  highRisk: boolean
+  title: string
+  message: string
+  detail?: string
+} {
+  const highRisk = imageTaskRetryRisk(task) === 'high'
+  return {
+    highRisk,
+    title: highRisk ? '确认高风险重试' : '确认重试图片任务',
+    message: highRisk
+      ? '当前任务存在计费不确定性，重试可能产生新的图片费用。'
+      : '重试会创建一个新任务，并可能产生新的图片费用。',
+    ...(highRisk
+      ? {
+          detail: `State: ${task.state}\nBilled: ${task.billed}\nError code: ${task.error?.code || '—'}`
+        }
+      : {})
+  }
+}
+
 export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
-  useAiImageTasksViewModel()
+  const viewModel = useAiImageTasksViewModel()
+  const { list, selection, detail, exportState, actions } = viewModel
+  const [pendingAction, setPendingAction] = useState<'cancel' | 'retry' | null>(null)
+  const selectedTaskIds = useMemo(() => [...selection.taskIds], [selection.taskIds])
+
+  const handleCancel = useCallback(async (task: AiImageSystemTaskDetail) => {
+    if (!IMAGE_TASK_ACTIVE_STATES.has(task.state) || task.state === 'cancelling') return
+    const copy = imageTaskCancelConfirmation(task)
+    const { response } = await window.mulby.dialog.showMessageBox({
+      type: 'warning',
+      title: '取消图片任务',
+      message: copy.message,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+      buttons: ['保留任务', '确认取消'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    if (response !== 1) return
+
+    setPendingAction('cancel')
+    try {
+      await actions.cancelTask(task.taskId)
+      window.mulby.notification.show('已提交图片任务取消请求', 'success')
+    } catch {
+      await actions.refresh()
+      window.mulby.notification.show('取消图片任务失败，已刷新任务状态', 'error')
+    } finally {
+      setPendingAction(null)
+    }
+  }, [actions])
+
+  const handleRetry = useCallback(async (task: AiImageSystemTaskDetail) => {
+    if (!IMAGE_TASK_RETRY_STATES.has(task.state)) return
+    const copy = imageTaskRetryConfirmation(task)
+    const { response } = await window.mulby.dialog.showMessageBox({
+      type: 'warning',
+      title: copy.title,
+      message: copy.message,
+      ...(copy.detail ? { detail: copy.detail } : {}),
+      buttons: ['取消', '创建重试任务'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    if (response !== 1) return
+
+    setPendingAction('retry')
+    try {
+      await actions.retryTask(task.taskId, copy.highRisk)
+      window.mulby.notification.show('已创建重试任务', 'success')
+    } catch {
+      window.mulby.notification.show('重试图片任务失败，原任务保持不变', 'error')
+    } finally {
+      setPendingAction(null)
+    }
+  }, [actions])
+
+  const handlePreviewExport = useCallback(async (next: AiImageTaskExportSelection) => {
+    await actions.previewExport(next)
+  }, [actions])
+
+  const handleExport = useCallback(async (next: AiImageTaskExportSelection) => {
+    const sensitive = hasSensitiveContents(next.contents)
+    if (sensitive) {
+      const { response } = await window.mulby.dialog.showMessageBox({
+        type: 'warning',
+        title: '确认导出敏感内容',
+        message: '导出内容可能包含创作 Prompt、可直接还原的图片数据或带临时签名参数的来源 URL。请仅保存到可信位置。',
+        buttons: ['取消', '继续导出'],
+        defaultId: 0,
+        cancelId: 0
+      })
+      if (response !== 1) return
+    }
+
+    try {
+      const result = await actions.exportArchive({
+        ...next,
+        confirmSensitive: sensitive
+      })
+      if (result.cancelled) return
+      window.mulby.notification.show(
+        `已导出 ${result.fileName}：${result.taskCount} 个任务，${result.artifactCount} 个制品`,
+        'success'
+      )
+      actions.closeExport()
+    } catch {
+      window.mulby.notification.show('导出图片任务记录失败', 'error')
+    }
+  }, [actions])
 
   return (
     <SettingsLikePageShell>
       <SettingsLikePageHeader
         eyebrow="AI Image Tasks"
-        title={systemPageTitle('ai-image-tasks')}
+        title="AI 图片任务"
         onBack={onBack}
+        actions={(
+          <>
+            <button
+              type="button"
+              className={settingsLikeHeaderGhostButtonClass}
+              onClick={() => void actions.refresh()}
+              disabled={list.loading}
+            >
+              {list.loading ? '刷新中…' : '刷新'}
+            </button>
+            <button
+              type="button"
+              className={settingsLikeHeaderPrimaryButtonClass}
+              onClick={() => actions.openExport('all')}
+            >
+              导出记录
+            </button>
+          </>
+        )}
       />
+
+      <main className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:flex-row" aria-label="AI 图片任务中心">
+        <section className="flex min-h-[18rem] min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" aria-label="任务列表">
+          <AiImageTaskFilters
+            group={list.group}
+            query={list.query}
+            onGroupChange={actions.setGroup}
+            onQueryChange={actions.setQuery}
+          />
+          <AiImageTaskList
+            tasks={list.tasks}
+            selectedTaskId={detail.task?.taskId ?? null}
+            selectedTaskIds={selection.taskIds}
+            loading={list.loading}
+            error={list.error}
+            degraded={list.degraded}
+            nextCursor={list.nextCursor}
+            query={list.query}
+            onSelectTask={(taskId) => actions.selectTask(taskId)}
+            onToggleTask={selection.toggle}
+            onTogglePage={selection.togglePage}
+            onRefresh={() => void actions.refresh()}
+            onLoadMore={() => void actions.loadMore()}
+          />
+        </section>
+
+        <section className="min-h-[18rem] min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:w-[min(42%,520px)] lg:shrink-0" aria-label="任务详情面板">
+          <AiImageTaskDetail
+            task={detail.task}
+            events={detail.events}
+            previews={detail.previews}
+            loading={detail.loading}
+            error={detail.error}
+            nextCursor={detail.nextCursor}
+            pendingAction={pendingAction}
+            onCancel={(task) => void handleCancel(task)}
+            onRetry={(task) => void handleRetry(task)}
+            onLoadMoreEvents={() => void actions.loadMoreEvents()}
+          />
+        </section>
+      </main>
+
+      {exportState.open ? (
+        <AiImageTaskExportDialog
+          open
+          initialScope={exportState.initialScope}
+          currentTaskId={detail.task?.taskId ?? null}
+          selectedTaskIds={selectedTaskIds}
+          group={list.group}
+          query={list.query}
+          preview={exportState.preview}
+          loading={exportState.loading}
+          error={exportState.error}
+          onClose={actions.closeExport}
+          onPreview={handlePreviewExport}
+          onExport={handleExport}
+        />
+      ) : null}
     </SettingsLikePageShell>
   )
 }
