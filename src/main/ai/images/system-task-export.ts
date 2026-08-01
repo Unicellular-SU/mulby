@@ -615,9 +615,14 @@ export class ImageTaskExportService {
       dirname(destinationPath),
       `.${basename(destinationPath)}.tmp-${randomId}`
     )
+    let archive: ImageTaskExportArchive
+    try {
+      archive = this.createArchive()
+    } catch {
+      throw imageTaskExportInfrastructureError()
+    }
     const output = createWriteStream(temporaryPath, { flags: 'wx' })
     const outputSettled = finished(output).catch(() => undefined)
-    const archive = this.createArchive()
     const errors = new Map<string, ArtifactExportError[]>()
     let manifest: PassThrough | undefined
     let ownsTemporaryFile = false

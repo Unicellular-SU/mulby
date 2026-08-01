@@ -1014,6 +1014,46 @@ describe('ImageSystemTaskService export', () => {
     }
   })
 
+  it('maps archive construction failure before creating any temp output', async () => {
+    const fixture = await createExportFixture()
+    try {
+      const exporter = new ImageTaskExportService({
+        store: fixture.store,
+        tasks: fixture.tasks,
+        codec: fixture.codec,
+        attachmentStore: fixture.attachments,
+        resolveSelection: (selection) =>
+          resolveSelection(fixture.store, selection),
+        createArchive: () => {
+          throw new Error('/secret/provider-url?api-key=value')
+        },
+        randomId: () => 'constructor-failure'
+      })
+      const target = join(fixture.tempDir, 'constructor-failure.zip')
+      const error = await rejectionOf(exporter.exportTo({
+        scope: { kind: 'current', taskId: 'task-a' },
+        contents: METADATA_ONLY,
+        confirmSensitive: false
+      }, target))
+      await new Promise<void>((resolvePromise) => {
+        setTimeout(resolvePromise, 25)
+      })
+
+      assertStableInfrastructureError(error, [
+        fixture.tempDir,
+        target,
+        'constructor-failure',
+        '/secret/provider-url?api-key=value',
+        'secret',
+        'provider-url',
+        'api-key'
+      ])
+      assert.deepEqual(await readdir(fixture.tempDir), [])
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
   it('cleans same-directory temporary files when the destination rename fails', async () => {
     const fixture = await createExportFixture()
     try {
