@@ -47,6 +47,98 @@ describe('image task lifecycle', () => {
     )
   })
 
+  it('trims and deduplicates final output URLs in the source snapshot', async () => {
+    const harness = createImageTaskHarness()
+    harness.onSubmit = () => ({
+      kind: 'completed',
+      outputs: [
+        { url: ' https://cdn.example/one.png ' },
+        { url: 'https://cdn.example/two.png' },
+        { url: 'https://cdn.example/one.png' }
+      ]
+    })
+
+    await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    assert.deepEqual(
+      JSON.parse(
+        harness.codec.decrypt(
+          harness.store.get(harness.taskId)!.outputSourcesEncrypted!
+        )
+      ),
+      ['https://cdn.example/one.png', 'https://cdn.example/two.png']
+    )
+  })
+
+  it('restores final URL sources before completing an interrupted download with all artifacts', async () => {
+    const harness = createImageTaskHarness()
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    const outputs = [{ url: 'https://cdn.example/recovered.png?token=secret' }]
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs
+          })
+        )
+      }),
+      true
+    )
+    harness.store.addArtifact({
+      taskId: task.taskId,
+      artifactId: 'artifact-after-interruption',
+      attachmentId: 'attachment-after-interruption',
+      relativePath: 'attachment-after-interruption',
+      mimeType: 'image/png',
+      size: 3,
+      sha256: 'recovered-hash',
+      createdAt: new Date().toISOString()
+    })
+
+    const restarted = harness.restart()
+    await restarted.worker.runUntilIdle()
+
+    const recovered = restarted.store.get(task.taskId)
+    assert.equal(recovered?.state, 'completed')
+    assert.deepEqual(
+      JSON.parse(
+        restarted.codec.decrypt(recovered!.outputSourcesEncrypted!)
+      ),
+      ['https://cdn.example/recovered.png?token=secret']
+    )
+  })
+
+  it('does not treat a legacy pending result URL as an output source', async () => {
+    const harness = createImageTaskHarness()
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          'https://gateway.example/temporary-result.png?token=secret'
+        )
+      }),
+      true
+    )
+
+    await harness.worker.runUntilIdle()
+
+    const restored = harness.store.get(task.taskId)
+    assert.equal(restored?.state, 'completed')
+    assert.equal(restored?.outputSourcesEncrypted, undefined)
+  })
+
   it('reconciles an ambiguous lookup submission without resubmitting', async () => {
     const harness = createImageTaskHarness({
       submissionSafety: 'lookup'

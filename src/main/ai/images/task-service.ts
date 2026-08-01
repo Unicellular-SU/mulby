@@ -428,10 +428,11 @@ export class ImageTaskService {
     )
   }
 
-  private decodePendingOutputs(value: Buffer): AdapterImageOutput[] {
-    const decrypted = this.deps.codec.decrypt(value)
+  private decodePendingOutputEnvelope(
+    value: Buffer
+  ): AdapterImageOutput[] | undefined {
     try {
-      const envelope = JSON.parse(decrypted) as {
+      const envelope = JSON.parse(this.deps.codec.decrypt(value)) as {
         kind?: unknown
         version?: unknown
         outputs?: unknown
@@ -450,8 +451,15 @@ export class ImageTaskService {
         )
       }
     } catch {
-      // Legacy records stored one encrypted result URL directly.
+      // The pending output may be a legacy encrypted result URL.
     }
+    return undefined
+  }
+
+  private decodePendingOutputs(value: Buffer): AdapterImageOutput[] {
+    const envelope = this.decodePendingOutputEnvelope(value)
+    if (envelope) return envelope
+    const decrypted = this.deps.codec.decrypt(value)
     return [{ url: decrypted }]
   }
 
@@ -753,23 +761,32 @@ export class ImageTaskService {
     return Math.max(1, summary?.output?.count || 1)
   }
 
+  private persistFinalOutputSources(
+    taskId: string,
+    outputs: AdapterImageOutput[]
+  ): void {
+    if (outputs.length === 0) return
+    const sourceUrls = outputs
+      .map((output) => output.url?.trim())
+      .filter((url): url is string => Boolean(url))
+    const encrypted = this.deps.codec.encrypt(
+      JSON.stringify([...new Set(sourceUrls)])
+    )
+    if (!this.deps.store.setOutputSources(taskId, encrypted)) {
+      throw new Error(`Image task not found: ${taskId}`)
+    }
+  }
+
   private async completeOutputs(input: {
     record: ImageTaskRecord
     execution: ResolvedImageExecution
     outputs: AdapterImageOutput[]
     fromStates: AiImageTaskState[]
+    persistOutputSources?: boolean
   }): Promise<void> {
     const { record, execution, outputs } = input
-    const sourceUrls = outputs
-      .map((output) => output.url?.trim())
-      .filter((url): url is string => Boolean(url))
-    if (outputs.length > 0) {
-      const encrypted = this.deps.codec.encrypt(
-        JSON.stringify([...new Set(sourceUrls)])
-      )
-      if (!this.deps.store.setOutputSources(record.taskId, encrypted)) {
-        throw new Error(`Image task not found: ${record.taskId}`)
-      }
+    if (input.persistOutputSources !== false) {
+      this.persistFinalOutputSources(record.taskId, outputs)
     }
     const existingArtifacts = this.deps.store.listArtifacts(record.taskId)
     if (existingArtifacts.length >= this.expectedArtifactCount(record)) {
@@ -980,6 +997,12 @@ export class ImageTaskService {
     if (record.state === 'downloading') {
       const existing = this.deps.store.listArtifacts(taskId)
       if (existing.length >= this.expectedArtifactCount(record)) {
+        const pendingOutputs = record.resultUrlEncrypted
+          ? this.decodePendingOutputEnvelope(record.resultUrlEncrypted)
+          : undefined
+        if (pendingOutputs) {
+          this.persistFinalOutputSources(taskId, pendingOutputs)
+        }
         this.deps.store.transition(taskId, ['downloading'], {
           state: 'completed',
           progress: 1,
@@ -1007,11 +1030,17 @@ export class ImageTaskService {
         return
       }
       const { execution } = await this.loadExecution(record)
+      const pendingEnvelope = this.decodePendingOutputEnvelope(
+        record.resultUrlEncrypted
+      )
       await this.completeOutputs({
         record,
         execution,
-        outputs: this.decodePendingOutputs(record.resultUrlEncrypted),
-        fromStates: ['downloading']
+        outputs:
+          pendingEnvelope ||
+          this.decodePendingOutputs(record.resultUrlEncrypted),
+        fromStates: ['downloading'],
+        persistOutputSources: pendingEnvelope !== undefined
       })
       return
     }
