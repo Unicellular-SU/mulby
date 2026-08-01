@@ -1178,6 +1178,42 @@ off();
 
 `retry()` 不会修改原任务。需要安全重试时会创建带 `retryOf` 的新任务；若原请求可能已经计费，调用方必须传 `confirmBillableRisk: true`。错误结构包含稳定的 `code`、阶段 `phase`、`retryable`、`billed: 'yes' | 'no' | 'unknown'`、可选厂商错误码和 HTTP 状态。
 
+### images.systemTasks（Mulby 系统界面专用）
+
+`images.systemTasks` 为“AI 图片任务”系统页提供跨插件摘要、详情、事件、缩略图和 ZIP 导出。主进程只接受已登记的 Mulby app renderer；插件窗口、插件 utility process 和未知窗口调用都会被拒绝。插件应继续使用 owner-scoped 的 `images.tasks.*`，不能依赖 `systemTasks`。
+
+系统导出由主进程打开原生保存对话框，调用方不能传目标路径。Prompt、Base64、来源 URL 与图片二进制默认关闭，只有用户显式选择并确认后才写入 ZIP。
+
+### images.systemTasks.list(input)
+[Renderer]
+
+按 `group`（`all`、`active`、`completed`、`failed_or_blocked` 或 `billing_risk`）、`query`、`limit` 和不透明 `cursor` 分页查询跨 owner 的任务摘要。返回 `tasks` 与可选 `nextCursor`；列表读取不解密完整请求。
+
+### images.systemTasks.getDetail(input)
+[Renderer]
+
+`getDetail({ taskId })` 返回一个跨 owner 任务的详情或 `null`。详情按需解密完整请求和 Profile 生命周期快照；若历史记录无法解密或没有保留快照，会保留安全摘要并返回对应的不可用原因。
+
+### images.systemTasks.listEvents(input)
+[Renderer]
+
+`listEvents({ taskId, cursor?, limit? })` 按 revision 分页返回已脱敏的任务事件和可选 `nextCursor`。历史预览不包含原始图片内容。
+
+### images.systemTasks.getArtifactPreview(input)
+[Renderer]
+
+`getArtifactPreview({ taskId, artifactId })` 为系统页返回受尺寸限制的 WebP 缩略图；制品不可用时调用失败。
+
+### images.systemTasks.previewExport(selection)
+[Renderer]
+
+预览导出范围与内容选择，返回任务、制品、来源数量、不可用历史来源的数量和所选敏感内容种类。范围可为 `current`、`selected`、`filtered` 或 `all`；`filtered` 作用于完整筛选结果，不限于当前页。
+
+### images.systemTasks.exportArchive(request)
+[Renderer]
+
+请求导出 ZIP。`request` 包含范围、四个内容开关（Prompt、Base64、来源 URL、图片二进制）及 `confirmSensitive`；任一敏感开关开启时必须显式确认。主进程负责显示原生保存对话框并返回取消状态或仅含文件名、计数和写入字节数的结果，调用方不接收也不能指定保存路径。
+
 ### tech-manga 旧接口兼容示例
 
 本次重构不要求 manga-core 改用任务 API；现有调用可以原样工作：
