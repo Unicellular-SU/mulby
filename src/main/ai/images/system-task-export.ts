@@ -621,13 +621,15 @@ export class ImageTaskExportService {
     } catch {
       throw imageTaskExportInfrastructureError()
     }
-    const output = createWriteStream(temporaryPath, { flags: 'wx' })
-    const outputSettled = finished(output).catch(() => undefined)
+    let output: ReturnType<typeof createWriteStream> | undefined
+    let outputSettled: Promise<void> | undefined
     const errors = new Map<string, ArtifactExportError[]>()
     let manifest: PassThrough | undefined
     let ownsTemporaryFile = false
 
     try {
+      output = createWriteStream(temporaryPath, { flags: 'wx' })
+      outputSettled = finished(output).catch(() => undefined)
       output.once('open', () => {
         ownsTemporaryFile = true
       })
@@ -705,8 +707,10 @@ export class ImageTaskExportService {
       }
     } catch {
       manifest?.destroy()
-      archive.abort()
-      output.destroy()
+      try {
+        archive.abort()
+      } catch {}
+      output?.destroy()
       await outputSettled
       if (ownsTemporaryFile) {
         await unlink(temporaryPath).catch(() => undefined)

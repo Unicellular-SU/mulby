@@ -222,6 +222,7 @@ class ControlledZipArchive extends EventEmitter {
   private readonly archive = new ZipArchive({ zlib: { level: 6 } })
   readonly pendingEntries: EntryData[] = []
   abortCalled = false
+  abortFailure?: Error
 
   constructor() {
     super()
@@ -251,6 +252,7 @@ class ControlledZipArchive extends EventEmitter {
   abort(): this {
     this.abortCalled = true
     this.archive.abort()
+    if (this.abortFailure) throw this.abortFailure
     return this
   }
 
@@ -1048,6 +1050,51 @@ describe('ImageSystemTaskService export', () => {
         'provider-url',
         'api-key'
       ])
+      assert.deepEqual(await readdir(fixture.tempDir), [])
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('aborts a constructed archive when write stream creation rejects a NUL destination', async () => {
+    const fixture = await createExportFixture()
+    try {
+      const archive = new ControlledZipArchive()
+      archive.abortFailure = new Error(`${fixture.tempDir}/abort-secret`)
+      const exporter = new ImageTaskExportService({
+        store: fixture.store,
+        tasks: fixture.tasks,
+        codec: fixture.codec,
+        attachmentStore: fixture.attachments,
+        resolveSelection: (selection) =>
+          resolveSelection(fixture.store, selection),
+        createArchive: () => archive,
+        randomId: () => 'nul-destination'
+      })
+      const target = join(fixture.tempDir, 'secret\0-destination.zip')
+      const error = await rejectionOf(exporter.exportTo({
+        scope: { kind: 'current', taskId: 'task-a' },
+        contents: METADATA_ONLY,
+        confirmSensitive: false
+      }, target))
+
+      assert.equal(archive.abortCalled, true)
+      assertStableInfrastructureError(error, [
+        fixture.tempDir,
+        target,
+        'nul-destination',
+        'abort-secret'
+      ])
+      assert.doesNotMatch(
+        JSON.stringify({
+          name: error.name,
+          message: error.message,
+          code: error.code,
+          stack: error.stack,
+          ...('cause' in error ? { cause: error.cause } : {})
+        }),
+        /\\u0000|ERR_INVALID_ARG_VALUE|The argument 'path'|must be a string/i
+      )
       assert.deepEqual(await readdir(fixture.tempDir), [])
     } finally {
       await fixture.cleanup()
