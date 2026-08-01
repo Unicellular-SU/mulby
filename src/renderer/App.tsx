@@ -45,6 +45,7 @@ const AiSettingsView = lazy(() => import('./components/AiSettingsView'))
 const AiMcpSettingsView = lazy(() => import('./components/AiMcpSettingsView'))
 const AiToolsSettingsView = lazy(() => import('./components/AiToolsSettingsView'))
 const AiSkillsSettingsView = lazy(() => import('./components/AiSkillsSettingsView'))
+const AiImageTasksView = lazy(() => import('./components/AiImageTasksView'))
 const LogViewerView = lazy(() => import('./components/LogViewerView'))
 const PluginStorageExplorerView = lazy(() => import('./components/PluginStorageExplorerView'))
 const SystemPluginHost = lazy(() => import('./system-plugins/SystemPluginHost'))
@@ -144,6 +145,7 @@ type ViewMode =
   | 'ai-mcp-settings'
   | 'ai-tools-settings'
   | 'ai-skills-settings'
+  | 'ai-image-tasks'
   | 'storage-explorer'
 
 interface SystemWindowBootstrap {
@@ -233,6 +235,9 @@ function parseSystemWindowBootstrap(): SystemWindowBootstrap {
       break
     case 'ai-skills-settings':
       initialViewMode = 'ai-skills-settings'
+      break
+    case 'ai-image-tasks':
+      initialViewMode = 'ai-image-tasks'
       break
     case 'storage-explorer':
       initialViewMode = 'storage-explorer'
@@ -923,6 +928,19 @@ function MainApp() {
     setViewMode('ai-settings')
   }, [isSystemWindow, pluginOpen])
 
+  const openAiImageTasks = useCallback(() => {
+    if (pluginOpen) {
+      window.mulby.window.close()
+      setPluginOpen(false)
+    }
+    setAttachmentsManagerOpen(false)
+    if (!isSystemWindow) {
+      void window.mulby.systemPage.open({ page: 'ai-image-tasks' })
+      return
+    }
+    setViewMode('ai-image-tasks')
+  }, [isSystemWindow, pluginOpen])
+
   const openAiMcpSettings = useCallback(() => {
     if (pluginOpen) {
       window.mulby.window.close()
@@ -1127,6 +1145,13 @@ function MainApp() {
     })
     return cleanup
   }, [openAiSkillsSettings])
+
+  useEffect(() => {
+    const cleanup = window.mulby.app.onOpenAiImageTasks(() => {
+      openAiImageTasks()
+    })
+    return cleanup
+  }, [openAiImageTasks])
 
   const collapseSystemPluginForAttach = useCallback(async () => {
     let collapsed = false
@@ -1468,6 +1493,7 @@ function MainApp() {
           onOpenMcpSettings={openAiMcpSettings}
           onOpenToolsSettings={openAiToolsSettings}
           onOpenSkillsSettings={openAiSkillsSettings}
+          onOpenImageTasks={openAiImageTasks}
         />
       </LazyViewFrame>
     )
@@ -1499,6 +1525,14 @@ function MainApp() {
         <AiSkillsSettingsView
           onBack={() => setViewMode('ai-settings')}
         />
+      </LazyViewFrame>
+    )
+  }
+
+  if (viewMode === 'ai-image-tasks') {
+    return (
+      <LazyViewFrame isDragging={isDragging}>
+        <AiImageTasksView onBack={() => setViewMode('ai-settings')} />
       </LazyViewFrame>
     )
   }

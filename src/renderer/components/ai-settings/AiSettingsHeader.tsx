@@ -7,6 +7,7 @@ interface AiSettingsHeaderProps {
   onBack: () => void
   onOpenGlobalDefaultModelModal: () => void
   onOpenDefaultParamsModal: () => void
+  onOpenImageTasks: () => void
   onOpenToolSettings?: () => void
   onOpenSkillsSettings?: () => void
   onOpenMcpSettings?: () => void
@@ -16,6 +17,7 @@ export default function AiSettingsHeader({
   onBack,
   onOpenGlobalDefaultModelModal,
   onOpenDefaultParamsModal,
+  onOpenImageTasks,
   onOpenToolSettings,
   onOpenSkillsSettings,
   onOpenMcpSettings
@@ -42,6 +44,14 @@ export default function AiSettingsHeader({
             title="配置全局默认参数"
           >
             默认参数
+          </button>
+          <button
+            type="button"
+            className={settingsLikeHeaderGhostButtonClass}
+            onClick={onOpenImageTasks}
+            title="查看 AI 图片任务实时进度与历史记录"
+          >
+            图片任务
           </button>
           {onOpenToolSettings && (
             <button
@@ -78,4 +88,3 @@ export default function AiSettingsHeader({
     />
   )
 }
-

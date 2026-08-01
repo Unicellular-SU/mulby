@@ -10,13 +10,15 @@ interface UseAiSettingsViewModelArgs {
   onOpenMcpSettings?: () => void
   onOpenToolsSettings?: () => void
   onOpenSkillsSettings?: () => void
+  onOpenImageTasks: () => void
 }
 
 export function useAiSettingsViewModel({
   onBack,
   onOpenMcpSettings,
   onOpenToolsSettings,
-  onOpenSkillsSettings
+  onOpenSkillsSettings,
+  onOpenImageTasks
 }: UseAiSettingsViewModelArgs): {
   headerProps: ComponentProps<typeof AiSettingsHeader>
   statusProps: ComponentProps<typeof AiSettingsStatusPanels>
@@ -29,6 +31,7 @@ export function useAiSettingsViewModel({
     onBack,
     onOpenGlobalDefaultModelModal: controller.openGlobalDefaultModelModal,
     onOpenDefaultParamsModal: () => controller.setShowDefaultParamsModal(true),
+    onOpenImageTasks,
     onOpenToolSettings: onOpenToolsSettings,
     onOpenSkillsSettings,
     onOpenMcpSettings

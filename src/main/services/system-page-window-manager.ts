@@ -21,6 +21,13 @@ import {
 import { registerAppWindow, unregisterAppWindow } from './ipc-caller-resolver'
 import { registerProtectedWindow, unregisterProtectedWindow } from '../plugin/input'
 import log from 'electron-log'
+import {
+  systemPageOpenEvents,
+  systemPageTitle,
+  type SystemPageId
+} from '../../shared/system-page-route'
+
+export type { SystemPageId } from '../../shared/system-page-route'
 
 const ATTACHED_SYSTEM_SHADOW_MARGIN = 18
 const WINDOWS_ATTACHED_SHOW_OPACITY_GUARD_MS = 50
@@ -55,19 +62,6 @@ const ATTACHED_SYSTEM_SHADOW_HTML = `<!doctype html>
 const ATTACHED_SYSTEM_SHADOW_URL = `data:text/html;charset=UTF-8,${encodeURIComponent(ATTACHED_SYSTEM_SHADOW_HTML)}`
 
 export type SystemPageMode = 'none' | 'attached' | 'detached'
-
-export type SystemPageId =
-  | 'settings'
-  | 'plugin-manager'
-  | 'plugin-store'
-  | 'background-plugins'
-  | 'task-scheduler'
-  | 'log-viewer'
-  | 'storage-explorer'
-  | 'ai-settings'
-  | 'ai-mcp-settings'
-  | 'ai-tools-settings'
-  | 'ai-skills-settings'
 
 export type SettingsCenterSection =
   | 'dashboard'
@@ -659,33 +653,7 @@ export class SystemPageWindowManager {
   }
 
   private resolveTitle(route: OpenSystemPagePayload | null): string {
-    if (!route) return '系统页面'
-    switch (route.page) {
-      case 'settings':
-        return '设置'
-      case 'plugin-manager':
-        return '插件管理'
-      case 'plugin-store':
-        return '插件商店'
-      case 'background-plugins':
-        return '运行中的插件'
-      case 'task-scheduler':
-        return '任务调度器'
-      case 'log-viewer':
-        return '日志查看器'
-      case 'ai-settings':
-        return 'AI 设置'
-      case 'ai-mcp-settings':
-        return 'MCP 设置'
-      case 'ai-tools-settings':
-        return '工具设置'
-      case 'ai-skills-settings':
-        return '技能设置'
-      case 'storage-explorer':
-        return '插件数据浏览器'
-      default:
-        return '系统页面'
-    }
+    return route ? systemPageTitle(route.page) : '系统页面'
   }
 
   private normalizeRoute(input: OpenSystemPagePayload): OpenSystemPagePayload {
@@ -707,9 +675,11 @@ export class SystemPageWindowManager {
   private dispatchRoute(target: BrowserWindow, route: OpenSystemPagePayload): void {
     if (target.isDestroyed() || target.webContents.isDestroyed()) return
 
+    const openEvents = systemPageOpenEvents(route.page)
+
     switch (route.page) {
       case 'settings':
-        target.webContents.send('app:openSystemPlugin', {
+        target.webContents.send(openEvents[0], {
           pluginId: 'settings-center',
           params: {
             section: route.settingsSection || 'dashboard',
@@ -718,39 +688,13 @@ export class SystemPageWindowManager {
         })
         return
       case 'plugin-manager':
-        target.webContents.send('app:openPluginManager', route.detailsPluginId)
+        target.webContents.send(openEvents[0], route.detailsPluginId)
         return
       case 'plugin-store':
-        target.webContents.send('app:openPluginStore', route.storeFilter)
-        return
-      case 'background-plugins':
-        target.webContents.send('app:openBackgroundPlugins')
-        return
-      case 'task-scheduler':
-        target.webContents.send('app:openTaskScheduler')
-        return
-      case 'log-viewer':
-        target.webContents.send('app:openLogViewer')
-        return
-      case 'storage-explorer':
-        target.webContents.send('app:openStorageExplorer')
-        return
-      case 'ai-settings':
-        target.webContents.send('app:openAiSettings')
-        return
-      case 'ai-mcp-settings':
-        target.webContents.send('app:openAiSettings')
-        target.webContents.send('app:openAiMcpSettings')
-        return
-      case 'ai-tools-settings':
-        target.webContents.send('app:openAiSettings')
-        target.webContents.send('app:openAiToolsSettings')
-        return
-      case 'ai-skills-settings':
-        target.webContents.send('app:openAiSettings')
-        target.webContents.send('app:openAiSkillsSettings')
+        target.webContents.send(openEvents[0], route.storeFilter)
         return
       default:
+        openEvents.forEach((event) => target.webContents.send(event))
         return
     }
   }

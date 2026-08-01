@@ -13,6 +13,12 @@ import type {
   SystemPluginBeforeAttachPayload
 } from '../../shared/types/electron'
 import type { TaskSchedulerEvent } from '../../shared/types/task'
+import {
+  systemPageOpenEvents,
+  type SystemPageId
+} from '../../shared/system-page-route'
+
+const AI_IMAGE_TASKS_OPEN_EVENT = systemPageOpenEvents('ai-image-tasks')[0]
 
 export function createAppPluginApi(ipcRenderer: IpcRenderer) {
   return {
@@ -48,6 +54,11 @@ export function createAppPluginApi(ipcRenderer: IpcRenderer) {
         const listener = () => callback()
         ipcRenderer.on('app:openAiSkillsSettings', listener)
         return () => ipcRenderer.removeListener('app:openAiSkillsSettings', listener)
+      },
+      onOpenAiImageTasks: (callback: () => void) => {
+        const listener = () => callback()
+        ipcRenderer.on(AI_IMAGE_TASKS_OPEN_EVENT, listener)
+        return () => ipcRenderer.removeListener(AI_IMAGE_TASKS_OPEN_EVENT, listener)
       },
       onOpenPluginStore: (callback: (filter?: 'updatable') => void) => {
         const listener = (_event: Electron.IpcRendererEvent, filter?: 'updatable') => callback(filter)
@@ -104,7 +115,7 @@ export function createAppPluginApi(ipcRenderer: IpcRenderer) {
 
     systemPage: {
       open: (payload: {
-        page: 'settings' | 'plugin-manager' | 'plugin-store' | 'background-plugins' | 'task-scheduler' | 'log-viewer' | 'storage-explorer' | 'ai-settings' | 'ai-mcp-settings' | 'ai-tools-settings' | 'ai-skills-settings'
+        page: SystemPageId
         settingsSection?: 'general' | 'shortcuts' | 'commandQuickLaunch' | 'commandAll' | 'permissions' | 'security' | 'developer' | 'about'
         shortcutCommandHint?: string
         detailsPluginId?: string
