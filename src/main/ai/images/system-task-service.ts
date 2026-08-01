@@ -1,20 +1,24 @@
 import sharp from 'sharp'
 import type {
-  AiImageArtifact,
   AiImageArtifactPreview,
   AiImageCapabilities,
   AiImageRequest,
   AiImageSystemTaskDetail,
-  AiImageSystemTaskEvent,
   AiImageSystemTaskEventPage,
   AiImageSystemTaskListInput,
   AiImageSystemTaskSummary,
-  AiImageTaskError,
-  AiImageUsage,
+  AiImageTaskExportPreview,
+  AiImageTaskExportRequest,
+  AiImageTaskExportSelection,
   ImageProtocolResolutionDiagnostic
 } from '../../../shared/types/ai'
 import type { AttachmentStoreLike } from '../attachments'
 import type { ImageSecretCodec } from './secret-codec'
+import {
+  ImageTaskExportService,
+  imageSystemEventFromRecord,
+  resolveSelection
+} from './system-task-export'
 import { ImageTaskService } from './task-service'
 import {
   buildImageTaskPage,
@@ -26,7 +30,6 @@ import {
 
 const EVENT_LIST_DEFAULT_LIMIT = 20
 const EVENT_LIST_MAX_LIMIT = 100
-const MIME_TYPE_TOKEN = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i
 
 function parseJson(value: string | undefined): unknown {
   if (!value) return undefined
@@ -41,21 +44,6 @@ function objectValue(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined
-}
-
-function optionalNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? value
-    : undefined
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === 'string' && value ? value : undefined
-}
-
-function publicMimeType(value: unknown): string | undefined {
-  const mimeType = optionalString(value)
-  return mimeType && MIME_TYPE_TOKEN.test(mimeType) ? mimeType : undefined
 }
 
 function normalizeEventLimit(limit?: number): number {
@@ -155,59 +143,37 @@ function sourceExport(
   }
 }
 
-function eventFromRecord(
-  record: {
-    eventId: string
-    taskId: string
-    revision: number
-    type: AiImageSystemTaskEvent['type']
-    payloadJson: string
-    createdAt: number
-  },
-  fallbackState: AiImageSystemTaskEvent['state']
-): AiImageSystemTaskEvent {
-  const payload = objectValue(parseJson(record.payloadJson))
-  const preview = objectValue(payload?.preview)
-  const previewImage = optionalString(preview?.image)
-  const previewAvailable =
-    typeof preview?.available === 'boolean'
-      ? preview.available
-      : Boolean(previewImage)
-  const previewIndex = optionalNumber(preview?.index)
-  const previewMimeType = publicMimeType(preview?.mimeType)
-  const artifact = objectValue(payload?.artifact) as AiImageArtifact | undefined
-  const error = objectValue(payload?.error) as AiImageTaskError | undefined
-  const usage = objectValue(payload?.usage) as AiImageUsage | undefined
-  return {
-    eventId: record.eventId,
-    taskId: record.taskId,
-    revision: record.revision,
-    type: record.type,
-    state: optionalString(payload?.state) as AiImageSystemTaskEvent['state'] || fallbackState,
-    progress: optionalNumber(payload?.progress),
-    ...(preview
-      ? {
-          preview: {
-            available: previewAvailable,
-            ...(previewIndex === undefined ? {} : { index: previewIndex }),
-            ...(previewMimeType ? { mimeType: previewMimeType } : {})
-          }
-        }
-      : {}),
-    ...(artifact ? { artifact } : {}),
-    ...(error ? { error } : {}),
-    ...(usage ? { usage } : {}),
-    timestamp: record.createdAt
-  }
-}
-
 export class ImageSystemTaskService {
+  private readonly exporter: ImageTaskExportService
+
   constructor(private readonly deps: {
     store: ImageTaskStore
     tasks: ImageTaskService
     codec: ImageSecretCodec
     attachmentStore: AttachmentStoreLike
-  }) {}
+  }) {
+    this.exporter = new ImageTaskExportService({
+      ...deps,
+      resolveSelection: (selection) => resolveSelection(deps.store, selection)
+    })
+  }
+
+  previewExport(
+    selection: AiImageTaskExportSelection
+  ): AiImageTaskExportPreview {
+    return this.exporter.preview(selection)
+  }
+
+  exportArchiveTo(
+    request: AiImageTaskExportRequest,
+    destinationPath: string
+  ): Promise<{
+    taskCount: number
+    artifactCount: number
+    bytesWritten: number
+  }> {
+    return this.exporter.exportTo(request, destinationPath)
+  }
 
   list(input: AiImageSystemTaskListInput = {}): {
     tasks: AiImageSystemTaskSummary[]
@@ -276,7 +242,7 @@ export class ImageSystemTaskService {
       limit: limit + 1
     })
     const events = records.slice(0, limit).map((record) =>
-      eventFromRecord(record, task.state)
+      imageSystemEventFromRecord(record, task.state)
     )
     const last = events.at(-1)
     return {

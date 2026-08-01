@@ -523,6 +523,48 @@ export interface AiImageSystemTaskListInput {
   cursor?: string
 }
 
+export type AiImageTaskExportScope =
+  | { kind: 'current'; taskId: string }
+  | { kind: 'selected'; taskIds: string[] }
+  | { kind: 'filtered'; group?: AiImageSystemTaskGroup; query?: string }
+  | { kind: 'all' }
+
+export interface AiImageTaskExportContents {
+  prompt: boolean
+  base64: boolean
+  sourceUrls: boolean
+  imageBinary: boolean
+}
+
+export interface AiImageTaskExportSelection {
+  scope: AiImageTaskExportScope
+  contents: AiImageTaskExportContents
+}
+
+export interface AiImageTaskExportPreview {
+  taskCount: number
+  artifactCount: number
+  sourceUrlCount: number
+  unavailableSourceTaskCount: number
+  missingTaskIds: string[]
+  sensitiveKinds: Array<'prompt' | 'base64' | 'sourceUrls' | 'imageBinary'>
+}
+
+export interface AiImageTaskExportRequest
+  extends AiImageTaskExportSelection {
+  confirmSensitive: boolean
+}
+
+export type AiImageTaskExportResult =
+  | { cancelled: true }
+  | {
+      cancelled: false
+      fileName: string
+      taskCount: number
+      artifactCount: number
+      bytesWritten: number
+    }
+
 export interface AiImageRequestSummary {
   operation: AiImageOperation
   model: string
