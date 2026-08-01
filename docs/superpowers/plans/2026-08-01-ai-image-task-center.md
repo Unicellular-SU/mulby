@@ -51,6 +51,7 @@
 
 ### 系统页导航
 
+- Create: `src/shared/system-page-route.ts` — 系统页 ID、标题和简单 renderer event 的纯路由定义。
 - Modify: `src/main/services/system-page-window-manager.ts` — `ai-image-tasks` route、标题与事件。
 - Modify: `src/main/ipc/system-page.ts` — 允许新系统页 ID。
 - Modify: `src/preload/apis/app-plugin-api.ts` — 新系统页 route 与 `onOpenAiImageTasks`。
@@ -1274,6 +1275,7 @@ git commit -m "feat(ai): add secure image task export IPC"
 
 **Files:**
 
+- Create: `src/shared/system-page-route.ts`
 - Modify: `src/main/services/system-page-window-manager.ts`
 - Modify: `src/main/ipc/system-page.ts`
 - Modify: `src/preload/apis/app-plugin-api.ts`
@@ -1290,19 +1292,33 @@ git commit -m "feat(ai): add secure image task export IPC"
 - Produces `onOpenAiImageTasks` callback from preload app events.
 - `AiSettingsView` receives `onOpenImageTasks`; child page back target is always `ai-settings`.
 
-- [ ] **Step 1: 写 route/入口 RED contract test**
+- [ ] **Step 1: 写 route、preload 与入口渲染 RED 行为测试**
 
-新测试读取相关源码并断言以下稳定契约：
+新测试导入真实纯路由、preload factory 和 header component，断言可观察行为，不读取源码文本：
 
 ```ts
-assert.match(systemPageManagerSource, /\| 'ai-image-tasks'/)
-assert.match(systemPageManagerSource, /case 'ai-image-tasks':[\s\S]*AI 图片任务/)
-assert.match(systemPageManagerSource, /app:openAiImageTasks/)
-assert.match(systemPageIpcSource, /'ai-image-tasks'/)
-assert.match(appPreloadSource, /onOpenAiImageTasks/)
-assert.match(appSource, /const AiImageTasksView = lazy/)
-assert.match(appSource, /viewMode === 'ai-image-tasks'/)
-assert.match(headerSource, /图片任务/)
+assert.equal(isSystemPageId('ai-image-tasks'), true)
+assert.equal(systemPageTitle('ai-image-tasks'), 'AI 图片任务')
+assert.deepEqual(systemPageOpenEvents('ai-image-tasks'), [
+  'app:openAiImageTasks'
+])
+
+const listeners = new Map<string, (...args: unknown[]) => void>()
+const api = createAppPluginApi(fakeIpcRenderer(listeners))
+let opened = 0
+const off = api.app.onOpenAiImageTasks(() => { opened += 1 })
+listeners.get('app:openAiImageTasks')?.({})
+assert.equal(opened, 1)
+off()
+assert.equal(listeners.has('app:openAiImageTasks'), false)
+
+const html = renderToStaticMarkup(createElement(AiSettingsHeader, {
+  onBack: () => undefined,
+  onOpenGlobalDefaultModelModal: () => undefined,
+  onOpenDefaultParamsModal: () => undefined,
+  onOpenImageTasks: () => undefined
+}))
+assert.ok(html.indexOf('默认参数') < html.indexOf('图片任务'))
 ```
 
 - [ ] **Step 2: 运行测试并确认 RED**
@@ -1315,7 +1331,17 @@ node --import tsx --test src/main/services/__tests__/ai-image-task-system-page.t
 
 Expected: FAIL，新 route 不存在。
 
-- [ ] **Step 3: 扩展系统页完整 route 链路**
+- [ ] **Step 3: 建立纯路由定义并扩展完整 route 链路**
+
+在 `src/shared/system-page-route.ts` 定义 `SystemPageId`、`SYSTEM_PAGE_IDS`、`isSystemPageId()`、`systemPageTitle()` 和 `systemPageOpenEvents()`；主进程 manager/IPC 必须消费这些函数或常量，而不是复制新 route 的标题和 event。`ai-image-tasks` 的定义固定为：
+
+```ts
+{
+  id: 'ai-image-tasks',
+  title: 'AI 图片任务',
+  openEvents: ['app:openAiImageTasks']
+}
+```
 
 在四处 page union/allowlist 加 `'ai-image-tasks'`：
 
@@ -1324,7 +1350,7 @@ Expected: FAIL，新 route 不存在。
 - `createAppPluginApi().systemPage.open` payload
 - `MulbyAPI.systemPage.open` declaration
 
-`SystemPageWindowManager.resolveTitle()` 返回 `AI 图片任务`，`dispatchRoute()` 发送 `app:openAiImageTasks`。preload 增加同名 subscribe/unsubscribe 方法并更新 `electron.d.ts`。
+`SystemPageWindowManager.resolveTitle()` 委托 `systemPageTitle()`，`dispatchRoute()` 按 `systemPageOpenEvents()` 发送 `app:openAiImageTasks`。preload 增加同名 subscribe/unsubscribe 方法并更新 `electron.d.ts`。
 
 - [ ] **Step 4: 扩展 App route 和 lazy view**
 
@@ -1377,7 +1403,7 @@ pnpm run typecheck
 Expected: PASS。
 
 ```bash
-git add src/main/services/system-page-window-manager.ts src/main/ipc/system-page.ts src/preload/apis/app-plugin-api.ts src/shared/types/electron.d.ts src/renderer/App.tsx src/renderer/components/AiImageTasksView.tsx src/renderer/components/AiSettingsView.tsx src/renderer/components/ai-settings/AiSettingsHeader.tsx src/renderer/components/ai-settings/useAiSettingsViewModel.ts src/main/services/__tests__/ai-image-task-system-page.test.ts
+git add src/shared/system-page-route.ts src/main/services/system-page-window-manager.ts src/main/ipc/system-page.ts src/preload/apis/app-plugin-api.ts src/shared/types/electron.d.ts src/renderer/App.tsx src/renderer/components/AiImageTasksView.tsx src/renderer/components/AiSettingsView.tsx src/renderer/components/ai-settings/AiSettingsHeader.tsx src/renderer/components/ai-settings/useAiSettingsViewModel.ts src/main/services/__tests__/ai-image-task-system-page.test.ts
 git commit -m "feat(ai): add image task system page route"
 ```
 
@@ -1545,29 +1571,50 @@ git commit -m "feat(ai): add live image task view model"
 - Produces the complete independent “AI 图片任务” system page.
 - Cancel/retry continue through existing `images.tasks.cancel/retry`; export uses app-only `images.systemTasks`.
 
-- [ ] **Step 1: 写 UI contract RED 测试**
+- [ ] **Step 1: 写组件渲染与 action payload RED 行为测试**
 
-新增源码 contract test，要求：
+测试通过 `renderToStaticMarkup(createElement(...))` 渲染真实 presentational components，用完整的 literal task/detail props 断言用户可见结果：
 
 ```ts
-assert.match(viewSource, /AI 图片任务/)
-assert.match(viewSource, /导出记录/)
-assert.match(filterSource, /失败\/受阻/)
-assert.match(listSource, /ownerPluginId/)
-assert.match(listSource, /billed/)
-assert.match(detailSource, /完整 Prompt/)
-assert.match(detailSource, /事件时间线/)
-assert.match(detailSource, /SHA-256/)
-assert.match(exportSource, /当前任务/)
-assert.match(exportSource, /当前勾选任务/)
-assert.match(exportSource, /当前筛选结果/)
-assert.match(exportSource, /全部历史/)
-assert.match(exportSource, /来源 URL/)
-assert.match(exportSource, /图片二进制/)
-assert.doesNotMatch(viewSource + listSource + detailSource, /删除历史|批量删除|清理记录/)
+const filterHtml = renderToStaticMarkup(createElement(
+  AiImageTaskFilters,
+  literalFilterProps
+))
+assert.match(filterHtml, /失败\/受阻/)
+
+const listHtml = renderToStaticMarkup(createElement(
+  AiImageTaskList,
+  literalListPropsWithOwnerModelBilledAndProgress
+))
+assert.match(listHtml, /tech-manga/)
+assert.match(listHtml, /gemini-image/)
+assert.match(listHtml, /计费未知/)
+
+const detailHtml = renderToStaticMarkup(createElement(
+  AiImageTaskDetail,
+  literalDetailPropsWithPromptArtifactErrorAndEvents
+))
+for (const label of ['完整 Prompt', '事件时间线', 'SHA-256']) {
+  assert.match(detailHtml, new RegExp(label))
+}
+
+const exportHtml = renderToStaticMarkup(createElement(
+  AiImageTaskExportDialog,
+  literalOpenExportProps
+))
+for (const label of [
+  '当前任务', '当前勾选任务', '当前筛选结果', '全部历史',
+  '完整 Prompt', 'Base64', '来源 URL', '图片二进制'
+]) {
+  assert.match(exportHtml, new RegExp(label))
+}
+assert.doesNotMatch(
+  filterHtml + listHtml + detailHtml + exportHtml,
+  /删除历史|批量删除|清理记录/
+)
 ```
 
-另断言 retry 调用包含 `confirmBillableRisk`，取消调用只传 `{ taskId }`，export 不构造或传 `destinationPath`。
+另用注入的 fake API 调用真实 `cancelImageTask()`、`retryImageTask()`、`exportImageTasks()` action helpers，断言取消只传 `{ taskId }`、高风险 retry 传 `confirmBillableRisk: true`、export request 没有 `destinationPath`。这些 helper 必须由 view model 的用户 action 实际调用，不能只为测试存在。
 
 - [ ] **Step 2: 运行 UI 测试并确认 RED**
 
