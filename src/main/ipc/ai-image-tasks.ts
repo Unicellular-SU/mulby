@@ -6,11 +6,16 @@ import type {
   AiImageSystemTaskEventPage,
   AiImageSystemTaskListInput,
   AiImageSystemTaskSummary,
+  AiImageTaskExportPreview,
+  AiImageTaskExportRequest,
+  AiImageTaskExportSelection,
+  AiImageTaskExportResult,
   AiImageTask,
   AiImageTaskEvent,
   AiImageTaskState,
   AiImageValidationResult
 } from '../../shared/types/ai'
+import { basename } from 'node:path'
 import {
   buildImageTaskPage,
   decodeImageTaskCursor,
@@ -74,6 +79,17 @@ interface ImageSystemTaskApi {
     taskId: string
     artifactId: string
   }): Promise<AiImageArtifactPreview>
+  previewExport(
+    selection: AiImageTaskExportSelection
+  ): AiImageTaskExportPreview
+  exportArchiveTo(
+    request: AiImageTaskExportRequest,
+    destinationPath: string
+  ): Promise<{
+    taskCount: number
+    artifactCount: number
+    bytesWritten: number
+  }>
 }
 
 export interface ImageTaskIpcPlatform {
@@ -122,10 +138,29 @@ function assertImageSystemUiCaller(caller: IpcCallerInfo): void {
   }
 }
 
+function imageTaskExportFileName(now = new Date()): string {
+  const iso = now.toISOString()
+  const stamp = `${iso.slice(0, 10).replace(/-/g, '')}-${
+    iso.slice(11, 19).replace(/:/g, '')
+  }`
+  return `mulby-ai-image-tasks-${stamp}.zip`
+}
+
+function requiresSensitiveExportConfirmation(
+  request: AiImageTaskExportRequest
+): boolean {
+  return Object.values(request.contents).some(Boolean) &&
+    !request.confirmSensitive
+}
+
 export function registerImageTaskHandlers(input: {
   ipc: IpcRegistrarLike
   resolveCaller: (sender: IpcSenderLike) => IpcCallerInfo
   getPlatform: () => ImageTaskIpcPlatform
+  showExportSaveDialog: (
+    sender: IpcSenderLike,
+    defaultFileName: string
+  ) => Promise<string | null>
 }): void {
   const ownerFor = (event: IpcEventLike): ImageOwnerContext => ({
     ownerPluginId: resolveImageOwner(input.resolveCaller(event.sender))
@@ -199,6 +234,45 @@ export function registerImageTaskHandlers(input: {
       const caller = input.resolveCaller(event.sender)
       assertImageSystemUiCaller(caller)
       return await input.getPlatform().systemTasks.getArtifactPreview(request)
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:system-tasks:preview-export',
+    async (event, selection: AiImageTaskExportSelection) => {
+      const caller = input.resolveCaller(event.sender)
+      assertImageSystemUiCaller(caller)
+      return input.getPlatform().systemTasks.previewExport(selection)
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:system-tasks:export-archive',
+    async (
+      event,
+      request: AiImageTaskExportRequest
+    ): Promise<AiImageTaskExportResult> => {
+      const caller = input.resolveCaller(event.sender)
+      assertImageSystemUiCaller(caller)
+      if (requiresSensitiveExportConfirmation(request)) {
+        throw new Error('Sensitive image task export requires confirmation')
+      }
+      const destinationPath = await input.showExportSaveDialog(
+        event.sender,
+        imageTaskExportFileName()
+      )
+      if (!destinationPath) return { cancelled: true }
+      const result = await input.getPlatform().systemTasks.exportArchiveTo(
+        request,
+        destinationPath
+      )
+      return {
+        cancelled: false,
+        fileName: basename(destinationPath),
+        taskCount: result.taskCount,
+        artifactCount: result.artifactCount,
+        bytesWritten: result.bytesWritten
+      }
     }
   )
 

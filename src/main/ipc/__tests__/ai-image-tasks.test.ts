@@ -18,6 +18,147 @@ function sender(): FakeSender {
 }
 
 describe('AI image task IPC ownership', () => {
+  it('guards image task export before opening a save dialog and returns only safe export metadata', async () => {
+    const handlers = new Map<
+      string,
+      (
+        event: { sender: FakeSender },
+        input: unknown
+      ) => unknown | Promise<unknown>
+    >()
+    let caller: Parameters<typeof resolveImageOwner>[0] = {
+      source: 'plugin',
+      pluginId: 'manga'
+    }
+    let showDialogResult: string | null = null
+    const showDialogCalls: Array<{ sender: FakeSender; defaultFileName: string }> = []
+    const previewCalls: unknown[] = []
+    const exportCalls: Array<{ request: unknown; destinationPath: string }> = []
+    let getPlatformCalls = 0
+    const selection = {
+      scope: { kind: 'selected' as const, taskIds: ['task-1'] },
+      contents: {
+        prompt: false,
+        base64: false,
+        sourceUrls: false,
+        imageBinary: false
+      }
+    }
+    const exportRequest = {
+      ...selection,
+      confirmSensitive: true
+    }
+
+    registerImageTaskHandlers({
+      ipc: {
+        handle(channel, handler) {
+          handlers.set(channel, handler)
+        }
+      },
+      resolveCaller: () => caller,
+      showExportSaveDialog: async (dialogSender, defaultFileName) => {
+        showDialogCalls.push({ sender: dialogSender, defaultFileName })
+        return showDialogResult
+      },
+      getPlatform: () => {
+        getPlatformCalls += 1
+        return {
+          systemTasks: {
+            list: () => ({ tasks: [] }),
+            getDetail: () => null,
+            listEvents: () => ({ events: [] }),
+            getArtifactPreview: async () => ({}) as never,
+            previewExport(input: unknown) {
+              previewCalls.push(input)
+              return {
+                taskCount: 1,
+                artifactCount: 2,
+                sourceUrlCount: 0,
+                unavailableSourceTaskCount: 0,
+                missingTaskIds: [],
+                sensitiveKinds: []
+              }
+            },
+            exportArchiveTo: async (request: unknown, destinationPath: string) => {
+              exportCalls.push({ request, destinationPath })
+              return { taskCount: 1, artifactCount: 2, bytesWritten: 42 }
+            }
+          }
+        } as never
+      }
+    })
+
+    const previewExport = handlers.get('ai:images:system-tasks:preview-export')
+    const exportArchive = handlers.get('ai:images:system-tasks:export-archive')
+    assert.ok(previewExport)
+    assert.ok(exportArchive)
+
+    await assert.rejects(
+      async () => await previewExport({ sender: sender() }, selection),
+      /system UI/
+    )
+    await assert.rejects(
+      async () => await exportArchive({ sender: sender() }, exportRequest),
+      /system UI/
+    )
+    assert.deepEqual(previewCalls, [])
+    assert.equal(showDialogCalls.length, 0)
+    assert.deepEqual(exportCalls, [])
+    assert.equal(getPlatformCalls, 0)
+
+    caller = { source: 'untrusted' }
+    await assert.rejects(
+      async () => await previewExport({ sender: sender() }, selection),
+      /system UI/
+    )
+    await assert.rejects(
+      async () => await exportArchive({ sender: sender() }, exportRequest),
+      /system UI/
+    )
+    assert.deepEqual(previewCalls, [])
+    assert.equal(showDialogCalls.length, 0)
+    assert.deepEqual(exportCalls, [])
+    assert.equal(getPlatformCalls, 0)
+
+    caller = { source: 'app' }
+    const sensitiveRequest = {
+      ...exportRequest,
+      contents: { ...selection.contents, prompt: true },
+      confirmSensitive: false
+    }
+    await assert.rejects(
+      async () => await exportArchive({ sender: sender() }, sensitiveRequest),
+      /requires confirmation/
+    )
+    assert.equal(showDialogCalls.length, 0)
+    assert.deepEqual(exportCalls, [])
+    assert.equal(getPlatformCalls, 0)
+
+    assert.deepEqual(
+      await exportArchive({ sender: sender() }, exportRequest),
+      { cancelled: true }
+    )
+    assert.deepEqual(exportCalls, [])
+    assert.equal(getPlatformCalls, 0)
+
+    showDialogResult = '/chosen/mulby-ai-image-tasks.zip'
+    const result = await exportArchive({ sender: sender() }, exportRequest)
+    assert.deepEqual(exportCalls, [{
+      request: exportRequest,
+      destinationPath: '/chosen/mulby-ai-image-tasks.zip'
+    }])
+    assert.equal('destinationPath' in exportRequest, false)
+    assert.deepEqual(result, {
+      cancelled: false,
+      fileName: 'mulby-ai-image-tasks.zip',
+      taskCount: 1,
+      artifactCount: 2,
+      bytesWritten: 42
+    })
+    assert.equal(JSON.stringify(result).includes('/chosen/'), false)
+    assert.match(showDialogCalls[0].defaultFileName, /^mulby-ai-image-tasks-\d{8}-\d{6}\.zip$/)
+  })
+
   it('rejects non-app callers from system task data and forwards app list filters', async () => {
     const handlers = new Map<
       string,
@@ -46,6 +187,7 @@ describe('AI image task IPC ownership', () => {
         }
       },
       resolveCaller: () => caller,
+      showExportSaveDialog: async () => null,
       getPlatform: () => {
         getPlatformCalls += 1
         return {
@@ -134,6 +276,7 @@ describe('AI image task IPC ownership', () => {
         }
       },
       resolveCaller: () => caller,
+      showExportSaveDialog: async () => null,
       getPlatform: () =>
         ({
           listProfileIds: () => [
@@ -194,6 +337,7 @@ describe('AI image task IPC ownership', () => {
         }
       },
       resolveCaller: () => caller,
+      showExportSaveDialog: async () => null,
       getPlatform: () => ({
         describe: async () => ({ providerId: 'p' }) as never,
         validate: async () => ({ valid: true }) as never,
@@ -265,6 +409,7 @@ describe('AI image task IPC ownership', () => {
         }
       },
       resolveCaller: () => ({ source: 'plugin', pluginId: 'a' }),
+      showExportSaveDialog: async () => null,
       getPlatform: () => ({
         describe: async () => ({ providerId: 'p' }) as never,
         validate: async () => ({ valid: true }) as never,
@@ -323,6 +468,7 @@ describe('AI image task IPC ownership', () => {
         }
       },
       resolveCaller: () => ({ source: 'plugin', pluginId: 'a' }),
+      showExportSaveDialog: async () => null,
       getPlatform: () =>
         ({
           describe: async () => ({}),

@@ -20,11 +20,26 @@ describe('preload AI image task API', () => {
     assert.equal(typeof systemTasks.getDetail, 'function')
     assert.equal(typeof systemTasks.listEvents, 'function')
     assert.equal(typeof systemTasks.getArtifactPreview, 'function')
+    assert.equal(typeof systemTasks.previewExport, 'function')
+    assert.equal(typeof systemTasks.exportArchive, 'function')
 
     await systemTasks.list({ group: 'active', query: 'manga' })
     await systemTasks.getDetail({ taskId: 'task-1' })
     await systemTasks.listEvents({ taskId: 'task-1', cursor: 'cursor-1', limit: 5 })
     await systemTasks.getArtifactPreview({ taskId: 'task-1', artifactId: 'artifact-1' })
+    const selection = {
+      scope: { kind: 'selected' as const, taskIds: ['task-1'] },
+      contents: {
+        prompt: false,
+        base64: false,
+        sourceUrls: false,
+        imageBinary: false
+      }
+    }
+    const exportRequest = { ...selection, confirmSensitive: true }
+    await systemTasks.previewExport(selection)
+    await systemTasks.exportArchive(exportRequest)
+    assert.equal('destinationPath' in exportRequest, false)
 
     assert.deepEqual(invokes, [
       {
@@ -42,6 +57,14 @@ describe('preload AI image task API', () => {
       {
         channel: 'ai:images:system-tasks:artifact-preview',
         input: { taskId: 'task-1', artifactId: 'artifact-1' }
+      },
+      {
+        channel: 'ai:images:system-tasks:preview-export',
+        input: selection
+      },
+      {
+        channel: 'ai:images:system-tasks:export-archive',
+        input: exportRequest
       }
     ])
   })

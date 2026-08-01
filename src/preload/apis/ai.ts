@@ -333,6 +333,16 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
             ipcRenderer.invoke(
               'ai:images:system-tasks:artifact-preview',
               input
+            ),
+          previewExport: (selection) =>
+            ipcRenderer.invoke(
+              'ai:images:system-tasks:preview-export',
+              selection
+            ),
+          exportArchive: (request) =>
+            ipcRenderer.invoke(
+              'ai:images:system-tasks:export-archive',
+              request
             )
         },
         tasks: {

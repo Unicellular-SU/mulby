@@ -1,4 +1,5 @@
-import { ipcMain, IpcMainInvokeEvent } from 'electron'
+import { app, dialog, ipcMain, IpcMainInvokeEvent } from 'electron'
+import { join } from 'node:path'
 import { aiService, getImagePlatform } from '../ai'
 import { aiMcpService } from '../ai/mcp'
 import { aiSkillService } from '../ai/skills'
@@ -15,6 +16,8 @@ import {
   resolveImageOwner
 } from './ai-image-tasks'
 import type { AttachmentOwnerContext } from '../ai/attachments'
+import { withIgnoringBlur } from '../services/blur-manager'
+import { windowFromWebContents } from '../services/webcontents-registry'
 
 /** AI IPC handlers 的可选回调钩子 */
 export interface AiHandlersHooks {
@@ -183,7 +186,23 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
     ipc: ipcMain,
     resolveCaller: (sender) =>
       resolveIpcCallerSource(sender as Electron.WebContents),
-    getPlatform: getImagePlatform
+    getPlatform: getImagePlatform,
+    showExportSaveDialog: async (sender, defaultFileName) =>
+      await withIgnoringBlur(async () => {
+        const parent = windowFromWebContents(
+          sender as Electron.WebContents
+        ) ?? undefined
+        const options: Electron.SaveDialogOptions = {
+          title: '导出 AI 图片任务记录',
+          defaultPath: join(app.getPath('downloads'), defaultFileName),
+          buttonLabel: '导出 ZIP',
+          filters: [{ name: 'ZIP Archive', extensions: ['zip'] }]
+        }
+        const result = parent
+          ? await dialog.showSaveDialog(parent, options)
+          : await dialog.showSaveDialog(options)
+        return result.canceled ? null : result.filePath || null
+      })
   })
 
   ipcMain.handle('ai:call', async (event: IpcMainInvokeEvent, option: AiOption) => {

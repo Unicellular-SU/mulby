@@ -1091,6 +1091,12 @@ export interface AiApi {
         taskId: string
         artifactId: string
       }) => Promise<AiImageArtifactPreview>
+      previewExport: (
+        selection: AiImageTaskExportSelection
+      ) => Promise<AiImageTaskExportPreview>
+      exportArchive: (
+        request: AiImageTaskExportRequest
+      ) => Promise<AiImageTaskExportResult>
     }
     tasks: {
       submit: (request: AiImageRequest) => Promise<AiImageTask>
