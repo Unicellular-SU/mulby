@@ -34,6 +34,11 @@ import type {
   UpdateCenterState
 } from '../shared/types/electron'
 import type { PluginStoreEntry } from '../shared/types/plugin-store'
+import {
+  createAiImageTasksViewNavigation,
+  navigateToAiImageTasks,
+  subscribeToOpenAiImageTasks
+} from './ai-image-tasks-route'
 
 const PluginDetails = lazy(() => import('./components/PluginDetails'))
 const PluginManagerView = lazy(() => import('./components/PluginManagerView'))
@@ -186,8 +191,8 @@ const MAIN_WINDOW_RESIZE_EDGES: WindowResizeEdge[] = [
 const PLUGIN_LAUNCH_VISIBLE_DELAY_MS = 160
 const PLUGIN_LAUNCH_TIMEOUT_MS = 30_000
 
-function parseSystemWindowBootstrap(): SystemWindowBootstrap {
-  const params = new URLSearchParams(window.location.search)
+export function parseSystemWindowBootstrap(search = window.location.search): SystemWindowBootstrap {
+  const params = new URLSearchParams(search)
   const isSystemWindow = params.get('mulbySystemWindow') === '1'
   if (!isSystemWindow) {
     return {
@@ -934,11 +939,11 @@ function MainApp() {
       setPluginOpen(false)
     }
     setAttachmentsManagerOpen(false)
-    if (!isSystemWindow) {
-      void window.mulby.systemPage.open({ page: 'ai-image-tasks' })
-      return
-    }
-    setViewMode('ai-image-tasks')
+    navigateToAiImageTasks({
+      isSystemWindow,
+      openSystemPage: window.mulby.systemPage.open,
+      setViewMode
+    })
   }, [isSystemWindow, pluginOpen])
 
   const openAiMcpSettings = useCallback(() => {
@@ -1147,10 +1152,7 @@ function MainApp() {
   }, [openAiSkillsSettings])
 
   useEffect(() => {
-    const cleanup = window.mulby.app.onOpenAiImageTasks(() => {
-      openAiImageTasks()
-    })
-    return cleanup
+    return subscribeToOpenAiImageTasks(window.mulby.app, openAiImageTasks)
   }, [openAiImageTasks])
 
   const collapseSystemPluginForAttach = useCallback(async () => {
@@ -1532,7 +1534,7 @@ function MainApp() {
   if (viewMode === 'ai-image-tasks') {
     return (
       <LazyViewFrame isDragging={isDragging}>
-        <AiImageTasksView onBack={() => setViewMode('ai-settings')} />
+        <AiImageTasksView {...createAiImageTasksViewNavigation(setViewMode)} />
       </LazyViewFrame>
     )
   }

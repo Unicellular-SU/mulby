@@ -26,7 +26,7 @@ function isMainWindowCaller(event: IpcMainInvokeEvent, getMainWindow: () => Brow
   return event.sender.id === mainWindow.webContents.id
 }
 
-function normalizeOpenPayload(input: unknown): OpenSystemPagePayload | null {
+export function normalizeOpenPayload(input: unknown): OpenSystemPagePayload | null {
   if (!input || typeof input !== 'object') return null
   const payload = input as Record<string, unknown>
   const rawPage = payload.page
