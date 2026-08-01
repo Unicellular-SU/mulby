@@ -191,6 +191,58 @@ describe('image final-review production regressions', () => {
     }
   })
 
+  it('allows a response control URL only when the activated profile declares its origin', async () => {
+    const profile = {
+      ...getBuiltinImageProfile('async-job-images'),
+      id: 'signed-control-origin-profile',
+      allowedControlOrigins: ['http://192.168.1.20:8080']
+    }
+    replaceImageCatalogProfiles([profile])
+    try {
+      const calls: string[] = []
+      const provider = localProvider(
+        'signed-control-origin-provider',
+        'signed-control-origin-profile'
+      )
+      const { platform } = await makePlatform({
+        provider,
+        fetchImpl: async (url, init) => {
+          calls.push(url)
+          if (init.method === 'POST') {
+            return Response.json({
+              id: 'provider-task-allowed',
+              status_url:
+                'http://192.168.1.20:8080/tasks/provider-task-allowed'
+            })
+          }
+          return Response.json({
+            status: 'completed',
+            data: [{ b64_json: ONE_PIXEL_PNG }]
+          })
+        }
+      })
+      const task = await platform.tasks.submit(
+        {
+          operation: 'generate',
+          model: 'signed-control-origin-provider:image-model',
+          prompt: 'draw'
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+      await platform.worker.runUntilIdle()
+
+      assert.equal(platform.tasks.get(task.taskId)?.state, 'completed')
+      assert.equal(
+        calls.includes(
+          'http://192.168.1.20:8080/tasks/provider-task-allowed'
+        ),
+        true
+      )
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
+  })
+
   it('uses the task-pinned credential generation for submit and poll', async () => {
     const authorizations: string[] = []
     const provider = localProvider(

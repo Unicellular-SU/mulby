@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import {
+  existsSync,
+  readFileSync,
+  readdirSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+
+function productionTypeScriptFiles(root: string): string[] {
+  return readdirSync(root, { withFileTypes: true }).flatMap(
+    (entry) => {
+      const path = join(root, entry.name)
+      if (entry.isDirectory()) return productionTypeScriptFiles(path)
+      return entry.isFile() && entry.name.endsWith('.ts')
+        ? [path]
+        : []
+    }
+  )
+}
 
 describe('image architecture invariants', () => {
   it('routes legacy calls through the image task facade without strategy probing', () => {
@@ -46,14 +62,15 @@ describe('image architecture invariants', () => {
   })
 
   it('keeps provider brands out of the declarative image adapter runtime', () => {
-    const source = [
-      'src/main/ai/images/adapters/declarative-http-images.ts',
-      'src/main/ai/images/declarative-mapper.ts',
-      'src/main/ai/images/declarative-response.ts'
-    ]
-      .map((file) => readFileSync(join(process.cwd(), file), 'utf8'))
+    const source = productionTypeScriptFiles(
+      join(process.cwd(), 'src/main/ai/images')
+    )
+      .map((file) => readFileSync(file, 'utf8'))
       .join('\n')
-    assert.doesNotMatch(source, /toapis|pixel[-_ ]?relay/i)
+    assert.doesNotMatch(
+      source,
+      /toapis|pixel[-_ ]?relay|vibelearning/i
+    )
   })
 
   it('exposes owner-scoped image tasks to backend plugins', () => {

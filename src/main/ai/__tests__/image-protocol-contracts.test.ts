@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtemp } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -16,6 +17,7 @@ import { createImagePlatform } from '../images/bootstrap'
 import type { AiImageProviderProfile } from '../images/provider-profile'
 import {
   getBuiltinImageProfile,
+  replaceImageProtocolCatalog,
   resolveImageProfile
 } from '../images/profile-registry'
 
@@ -24,6 +26,9 @@ const codec = {
   encrypt: (value: string) => Buffer.from(value),
   decrypt: (value: Buffer) => value.toString()
 }
+
+const ONE_PIXEL_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 const provider = {
   id: 'toapi',
@@ -141,6 +146,215 @@ describe('generic image protocol contracts', () => {
       ),
       true
     )
+  })
+
+  it('completes automatic async generate and edit with one paid submission each', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mulby-async-e2e-contract-'))
+    const db = new DatabaseSync(':memory:')
+    let uploadCalls = 0
+    let paidSubmissions = 0
+    const submittedBodies: Array<Record<string, unknown>> = []
+    let origin = ''
+    const server = createServer(async (request, response) => {
+      const url = new URL(request.url || '/', origin)
+      const sendJson = (body: unknown) => {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify(body))
+      }
+      if (
+        request.method === 'POST' &&
+        url.pathname === '/v1/uploads/images'
+      ) {
+        for await (const chunk of request) {
+          // Consume the multipart body before returning the uploaded URL.
+          void chunk
+        }
+        uploadCalls += 1
+        sendJson({
+          data: {
+            id: 'uploaded-source',
+            url: `${origin}/v1/files/source.png`
+          }
+        })
+        return
+      }
+      if (
+        request.method === 'POST' &&
+        url.pathname === '/v1/images/generations'
+      ) {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) {
+          chunks.push(Buffer.from(chunk))
+        }
+        paidSubmissions += 1
+        submittedBodies.push(
+          JSON.parse(Buffer.concat(chunks).toString()) as Record<
+            string,
+            unknown
+          >
+        )
+        sendJson({
+          id: `remote-${paidSubmissions}`,
+          status: 'queued'
+        })
+        return
+      }
+      if (
+        request.method === 'GET' &&
+        url.pathname.startsWith('/v1/images/generations/remote-')
+      ) {
+        const taskId = url.pathname.endsWith('remote-1')
+          ? 'remote-1'
+          : 'remote-2'
+        sendJson({
+          id: taskId,
+          status: 'completed',
+          result: {
+            data: [{ url: `${origin}/v1/files/${taskId}.png` }]
+          }
+        })
+        return
+      }
+      if (
+        request.method === 'GET' &&
+        url.pathname.startsWith('/v1/files/remote-')
+      ) {
+        response.writeHead(200, { 'content-type': 'image/png' })
+        response.end(Buffer.from(ONE_PIXEL_PNG, 'base64'))
+        return
+      }
+      response.writeHead(404)
+      response.end()
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => resolve())
+    })
+    const address = server.address()
+    if (!address || typeof address === 'string') {
+      throw new Error('Local image contract server did not bind')
+    }
+    origin = `http://127.0.0.1:${address.port}`
+    const localProvider = {
+      id: 'local-async-e2e',
+      type: 'new-api',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: `${origin}/v1`
+    }
+    const settings = {
+      providers: [localProvider],
+      models: [
+        {
+          id: 'local-async-e2e:nano_banana_2',
+          label: 'nano_banana_2',
+          description: '',
+          providerRef: 'local-async-e2e'
+        }
+      ]
+    } as AiSettings
+    replaceImageProtocolCatalog({
+      version: 'local-e2e',
+      profiles: [],
+      bindings: [
+        {
+          id: 'local-async-e2e-binding',
+          profileId: 'async-upload-reference-image-task-v1',
+          profileVersion: '1',
+          match: {
+            origins: [origin],
+            basePathPrefixes: ['/v1'],
+            providerModelIds: ['nano_banana_2']
+          }
+        }
+      ]
+    })
+    try {
+      const attachments = new AttachmentStore({
+        db,
+        rootDir: join(root, 'attachments'),
+        secretCodec: codec
+      })
+      const source = await attachments.upload(
+        {
+          buffer: Uint8Array.from(
+            Buffer.from(ONE_PIXEL_PNG, 'base64')
+          ).buffer,
+          mimeType: 'image/png'
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+      const platform = createImagePlatform({
+        db,
+        attachmentStore: attachments,
+        getSettings: () => settings,
+        resolveProviderRuntime: () => ({
+          providerType: 'new-api',
+          providerConfig: localProvider
+        }),
+        secretCodec: codec,
+        artifactRoot: () => join(root, 'artifacts')
+      })
+
+      const generated = await platform.tasks.submit(
+        {
+          ...generationRequest(),
+          model: 'local-async-e2e:nano_banana_2'
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+      await platform.worker.runUntilIdle()
+      const generatedResult = platform.tasks.get(generated.taskId)
+
+      const edited = await platform.tasks.submit(
+        {
+          operation: 'edit',
+          model: 'local-async-e2e:nano_banana_2',
+          prompt: 'keep the character consistent',
+          inputs: [
+            { attachmentId: source.attachmentId, role: 'source' }
+          ],
+          output: {
+            aspectRatio: '3:4',
+            resolution: '2K',
+            count: 1
+          }
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+      await platform.worker.runUntilIdle()
+      const editedResult = platform.tasks.get(edited.taskId)
+
+      assert.equal(paidSubmissions, 2)
+      assert.equal(uploadCalls, 1)
+      assert.equal(
+        generatedResult?.state,
+        'completed',
+        JSON.stringify(generatedResult?.error)
+      )
+      assert.equal(generatedResult?.artifacts.length, 1)
+      assert.equal(
+        editedResult?.state,
+        'completed',
+        JSON.stringify(editedResult?.error)
+      )
+      assert.equal(editedResult?.artifacts.length, 1)
+      assert.equal('image_urls' in submittedBodies[0], false)
+      assert.deepEqual(submittedBodies[1].image_urls, [
+        `${origin}/v1/files/source.png`
+      ])
+    } finally {
+      replaceImageProtocolCatalog({
+        version: 'test-reset',
+        profiles: [],
+        bindings: []
+      })
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) =>
+          error ? reject(error) : resolve()
+        )
+      })
+    }
   })
 
   it('uploads an edit reference once and reuses the scoped remote cache', async () => {

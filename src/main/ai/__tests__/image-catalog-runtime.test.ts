@@ -21,6 +21,7 @@ import {
   imageProfileCatalogCachePath
 } from '../images/catalog-runtime'
 import {
+  getBuiltinImageProfile,
   getImageProfile,
   getImageProtocolBindings,
   replaceImageCatalogBindings,
@@ -28,6 +29,38 @@ import {
 } from '../images/profile-registry'
 
 describe('system image profile catalog runtime', () => {
+  it('keeps the active last-known-good catalog when the production cache is corrupt', async () => {
+    const { publicKey } = generateKeyPairSync('ed25519')
+    const userDataPath = await mkdtemp(
+      join(tmpdir(), 'mulby-corrupt-image-catalog-')
+    )
+    const cachePath = imageProfileCatalogCachePath(userDataPath)
+    await mkdir(resolve(cachePath, '..'), { recursive: true })
+    await writeFile(cachePath, '{not-a-signed-catalog', 'utf8')
+    replaceImageCatalogProfiles([
+      {
+        ...getBuiltinImageProfile('openai-compatible-images'),
+        id: 'last-known-good-profile'
+      }
+    ])
+
+    try {
+      const service = createSystemImageProfileCatalogService({
+        userDataPath,
+        appVersion: '0.9.10',
+        publicKey
+      })
+      assert.equal(await service.load(), undefined)
+      assert.equal(
+        getImageProfile('last-known-good-profile').id,
+        'last-known-good-profile'
+      )
+    } finally {
+      replaceImageCatalogProfiles([])
+      replaceImageCatalogBindings([])
+    }
+  })
+
   it('loads a verified cache from the production path and is wired into main startup', async () => {
     const { publicKey, privateKey } =
       generateKeyPairSync('ed25519')

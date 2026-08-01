@@ -646,7 +646,7 @@ reconciling → unknown
 - 自动匹配失败；
 - 用户主动展开；
 - 目录冲突；
-- 旧配置需要迁移确认。
+- 旧配置仍显式保留，用户需要调整时主动展开。
 
 高级设置只提供通用协议选择，不要求普通用户输入 JSON 路径。开发诊断界面可以只读展示
 完整解析结果。
@@ -666,8 +666,8 @@ reconciling → unknown
 2. 根据 Base URL、模型 ID 和 models.dev 数据计算签名 binding。
 3. 仅对精确、高置信 binding 生成迁移结果。
 4. 已知错误 legacy 组合可由版本化迁移规则切换至通用 Profile。
-5. 保存后清除已被新 Profile 覆盖的 legacy 派生字段。
-6. 提供恢复到旧配置的序列化备份，直到新配置完成首次非计费验证。
+5. 兼容期对用户主动选择的新 Profile 双写 legacy 派生字段，显式 Profile 始终优先。
+6. 自动 binding 只参与运行时解析，不写回用户配置；切回自动识别时清理 legacy 双写字段。
 
 ## 10. 可观测性
 
@@ -811,6 +811,13 @@ interface ImageProtocolResolutionDiagnostic {
 6. models.dev 离线和签名目录损坏时应用仍可使用最后可用数据。
 7. 现有 OpenAI、Gemini 和 legacy 调用保持回归测试通过。
 8. 视频相关类型、配置和执行路径不被引入图片平台。
+
+## 15. 实施修订（2026-08-01）
+
+- 首个 ToAPIs binding 使用精确 Origin、`/v1` 路径前缀和供应商模型 ID 匹配，没有加入 `requiresOutputModalities`。当前打包 models.dev 快照不能对 `nano_banana_2` 做确定身份解析，而 `gemini-3.1-flash-image-preview` 别名存在多 Provider 歧义；强制模态条件会让已验证的精确 binding 无法命中。模型模态仍显示在诊断中，但不是这条 binding 的必要条件。
+- 自动匹配结果只用于运行时解析和只读设置摘要，不写回 `images.profileId`。只有用户在高级设置主动选择 Profile 时才形成显式覆盖。
+- 用户配置的 Provider host（含 HTTP、localhost、局域网和 Fake-IP）直接作为可信调用目标，不显示额外安全提示；API Key 仍只在受信控制 Origin 内发送，响应返回的跨 Origin 控制 URL 必须命中签名 Profile 的 `allowedControlOrigins`。
+- 配置页不再把真实模型调用作为保存或识别步骤。模型发现和 `images.providers.describe` 均不生成图片；真实图片生成仅由用户实际业务操作触发。
 
 </TECH_DESIGN>
 
