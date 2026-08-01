@@ -68,18 +68,18 @@ if (currentSchemaVersion < 2) {
   log.info('[DB] Schema 迁移完成: v1 → v2 (增加 AI 图片任务与附件表)')
 }
 
-if (currentSchemaVersion < 3) {
+if (currentSchemaVersion < LATEST_SCHEMA_VERSION) {
   const taskColumns = db
     .prepare('PRAGMA table_info(ai_image_tasks)')
     .all()
-    .map((row) => String((row as { name: string }).name))
+    .map((row: { name: string }) => String(row.name))
   if (!taskColumns.includes('output_sources_encrypted')) {
     db.exec(
       'ALTER TABLE ai_image_tasks ADD COLUMN output_sources_encrypted BLOB'
     )
   }
-  db.pragma('user_version = 3')
-  currentSchemaVersion = 3
+  db.pragma(`user_version = ${LATEST_SCHEMA_VERSION}`)
+  currentSchemaVersion = LATEST_SCHEMA_VERSION
   log.info('[DB] Schema 迁移完成: v2 → v3 (保留 AI 图片输出来源快照)')
 }
 
