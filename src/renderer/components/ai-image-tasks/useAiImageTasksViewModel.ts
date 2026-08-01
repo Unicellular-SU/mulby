@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import type {
   AiImageArtifactPreview,
   AiImageSystemTaskDetail,
@@ -180,6 +180,45 @@ export interface AiImageTasksViewModel {
   }
 }
 
+interface AiImageTasksSnapshot {
+  list: AiImageTasksViewModel['list']
+  selection: Pick<AiImageTasksViewModel['selection'], 'taskIds'>
+  detail: AiImageTasksViewModel['detail']
+  exportState: AiImageTasksViewModel['exportState']
+}
+
+interface CoordinatorScheduler extends LiveSyncTimers {
+  setTimeout(callback: () => void, delay: number): number
+  clearTimeout(timer: number): void
+}
+
+interface CreateAiImageTasksCoordinatorOptions {
+  tasks: Pick<
+    ImageTaskApi,
+    'onEvent' | 'subscribe' | 'unsubscribe' | 'cancel' | 'retry'
+  >
+  systemTasks: Pick<
+    ImageSystemTaskApi,
+    | 'list'
+    | 'getDetail'
+    | 'listEvents'
+    | 'getArtifactPreview'
+    | 'previewExport'
+    | 'exportArchive'
+  >
+  scheduler: CoordinatorScheduler
+  windowTarget: LiveSyncEventTarget
+  documentTarget: LiveSyncDocumentTarget
+}
+
+export interface AiImageTasksCoordinator {
+  getSnapshot: () => AiImageTasksSnapshot
+  subscribe: (listener: () => void) => () => void
+  start: () => () => void
+  selection: Omit<AiImageTasksViewModel['selection'], 'taskIds'>
+  actions: AiImageTasksViewModel['actions']
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -215,583 +254,589 @@ function mergeTaskSnapshot<T extends AiImageSystemTaskSummary>(
   }
 }
 
-export function useAiImageTasksViewModel(): AiImageTasksViewModel {
-  const tasksApi: ImageTaskApi = window.mulby.ai.images.tasks
-  const systemTasksApi: ImageSystemTaskApi = window.mulby.ai.images.systemTasks
-
-  const [tasks, setTasks] = useState<AiImageSystemTaskSummary[]>([])
-  const [listLoading, setListLoading] = useState(false)
-  const [listError, setListError] = useState<string | null>(null)
-  const [group, setGroupState] = useState<AiImageSystemTaskGroup>('all')
-  const [query, setQueryState] = useState('')
-  const [nextCursor, setNextCursor] = useState<string | undefined>()
-  const [degraded, setDegraded] = useState(false)
-  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(
-    () => new Set()
-  )
-
-  const [detailTask, setDetailTask] =
-    useState<AiImageSystemTaskDetail | null>(null)
-  const [detailEvents, setDetailEvents] = useState<AiImageSystemTaskEvent[]>([])
-  const [detailNextCursor, setDetailNextCursor] = useState<string | undefined>()
-  const [detailPreviews, setDetailPreviews] = useState<
-    Record<string, AiImageTaskArtifactPreviewState>
-  >({})
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [detailError, setDetailError] = useState<string | null>(null)
-
-  const [exportOpen, setExportOpen] = useState(false)
-  const [exportPreview, setExportPreview] =
-    useState<AiImageTaskExportPreview | null>(null)
-  const [exportLoading, setExportLoading] = useState(false)
-  const [exportError, setExportError] = useState<string | null>(null)
-
-  const mountedRef = useRef(true)
-  const tasksRef = useRef(tasks)
-  const groupRef = useRef(group)
-  const appliedQueryRef = useRef('')
-  const nextCursorRef = useRef(nextCursor)
-  const selectedTaskIdsRef = useRef(selectedTaskIds)
-  const selectedDetailTaskIdRef = useRef<string | null>(null)
-  const detailTaskRef = useRef(detailTask)
-  const detailEventsRef = useRef(detailEvents)
-  const detailNextCursorRef = useRef(detailNextCursor)
-  const listRequestRef = useRef(0)
-  const loadMorePromiseRef = useRef<Promise<void> | null>(null)
-  const detailRequestRef = useRef(0)
-  const detailGenerationRef = useRef(0)
-  const loadMoreEventsPromiseRef = useRef<Promise<void> | null>(null)
-  const exportRequestRef = useRef(0)
-
-  const clearSelection = useCallback(() => {
-    const empty = new Set<string>()
-    selectedTaskIdsRef.current = empty
-    setSelectedTaskIds(empty)
-  }, [])
-
-  const refresh = useCallback(async (): Promise<void> => {
-    const requestId = ++listRequestRef.current
-    const requestGroup = groupRef.current
-    const requestQuery = appliedQueryRef.current.trim()
-    if (mountedRef.current) {
-      setListLoading(true)
-      setListError(null)
+export function createAiImageTasksCoordinator({
+  tasks,
+  systemTasks,
+  scheduler,
+  windowTarget,
+  documentTarget
+}: CreateAiImageTasksCoordinatorOptions): AiImageTasksCoordinator {
+  let snapshot: AiImageTasksSnapshot = {
+    list: {
+      tasks: [],
+      loading: false,
+      error: null,
+      group: 'all',
+      query: '',
+      nextCursor: undefined,
+      degraded: false
+    },
+    selection: { taskIds: new Set() },
+    detail: {
+      task: null,
+      events: [],
+      nextCursor: undefined,
+      previews: {},
+      loading: false,
+      error: null
+    },
+    exportState: {
+      open: false,
+      preview: null,
+      loading: false,
+      error: null
     }
+  }
+  const listeners = new Set<() => void>()
+  let active = true
+  let appliedQuery = ''
+  let queryTimer: number | undefined
+  let refreshGeneration = 0
+  let activeRefreshGeneration: number | null = null
+  let loadMoreGeneration = 0
+  let loadMorePromise: Promise<void> | null = null
+  let selectedDetailTaskId: string | null = null
+  let detailGeneration = 0
+  let loadMoreEventsPromise: Promise<void> | null = null
+  let exportGeneration = 0
+  let liveCleanup: (() => void) | null = null
+
+  const update = (next: (current: AiImageTasksSnapshot) => AiImageTasksSnapshot) => {
+    if (!active) return
+    snapshot = next(snapshot)
+    listeners.forEach((listener) => listener())
+  }
+
+  const clearSelection = (): void => {
+    update((current) => ({
+      ...current,
+      selection: { taskIds: new Set() }
+    }))
+  }
+
+  const refresh = async (): Promise<void> => {
+    const generation = ++refreshGeneration
+    ++loadMoreGeneration
+    activeRefreshGeneration = generation
+    const requestGroup = snapshot.list.group
+    const requestQuery = appliedQuery
+    update((current) => ({
+      ...current,
+      list: { ...current.list, loading: true, error: null }
+    }))
     try {
-      const page = await systemTasksApi.list({
+      const page = await systemTasks.list({
         group: requestGroup,
         ...(requestQuery ? { query: requestQuery } : {}),
         limit: IMAGE_TASK_PAGE_SIZE
       })
       if (
-        !mountedRef.current ||
-        requestId !== listRequestRef.current ||
-        requestGroup !== groupRef.current ||
-        requestQuery !== appliedQueryRef.current.trim()
-      ) {
-        return
-      }
-      tasksRef.current = page.tasks
-      nextCursorRef.current = page.nextCursor
-      setTasks(page.tasks)
-      setNextCursor(page.nextCursor)
-      setListError(null)
+        !active ||
+        generation !== refreshGeneration ||
+        requestGroup !== snapshot.list.group ||
+        requestQuery !== appliedQuery
+      ) return
+      update((current) => ({
+        ...current,
+        list: {
+          ...current.list,
+          tasks: page.tasks,
+          nextCursor: page.nextCursor,
+          error: null
+        }
+      }))
     } catch (error) {
-      if (mountedRef.current && requestId === listRequestRef.current) {
-        setListError(errorMessage(error))
+      if (active && generation === refreshGeneration) {
+        update((current) => ({
+          ...current,
+          list: { ...current.list, error: errorMessage(error) }
+        }))
       }
     } finally {
-      if (mountedRef.current && requestId === listRequestRef.current) {
-        setListLoading(false)
+      if (active && generation === refreshGeneration) {
+        activeRefreshGeneration = null
+        update((current) => ({
+          ...current,
+          list: { ...current.list, loading: false }
+        }))
       }
     }
-  }, [systemTasksApi])
+  }
 
-  const loadMore = useCallback(async (): Promise<void> => {
-    if (loadMorePromiseRef.current) return loadMorePromiseRef.current
-    const cursor = nextCursorRef.current
+  const loadMore = async (): Promise<void> => {
+    if (activeRefreshGeneration !== null) return
+    if (loadMorePromise) return loadMorePromise
+    const cursor = snapshot.list.nextCursor
     if (!cursor) return
-
-    const requestId = ++listRequestRef.current
-    const requestGroup = groupRef.current
-    const requestQuery = appliedQueryRef.current.trim()
+    const generation = ++loadMoreGeneration
+    const requestGroup = snapshot.list.group
+    const requestQuery = appliedQuery
     const operation = (async () => {
-      if (mountedRef.current) {
-        setListLoading(true)
-        setListError(null)
-      }
+      update((current) => ({
+        ...current,
+        list: { ...current.list, loading: true, error: null }
+      }))
       try {
-        const page = await systemTasksApi.list({
+        const page = await systemTasks.list({
           group: requestGroup,
           ...(requestQuery ? { query: requestQuery } : {}),
           limit: IMAGE_TASK_PAGE_SIZE,
           cursor
         })
         if (
-          !mountedRef.current ||
-          requestId !== listRequestRef.current ||
-          cursor !== nextCursorRef.current ||
-          requestGroup !== groupRef.current ||
-          requestQuery !== appliedQueryRef.current.trim()
-        ) {
-          return
-        }
-        const merged = dedupeTasks(tasksRef.current, page.tasks)
-        tasksRef.current = merged
-        nextCursorRef.current = page.nextCursor
-        setTasks(merged)
-        setNextCursor(page.nextCursor)
-        setListError(null)
+          !active ||
+          generation !== loadMoreGeneration ||
+          activeRefreshGeneration !== null ||
+          cursor !== snapshot.list.nextCursor ||
+          requestGroup !== snapshot.list.group ||
+          requestQuery !== appliedQuery
+        ) return
+        update((current) => ({
+          ...current,
+          list: {
+            ...current.list,
+            tasks: dedupeTasks(current.list.tasks, page.tasks),
+            nextCursor: page.nextCursor,
+            error: null
+          }
+        }))
       } catch (error) {
-        if (mountedRef.current && requestId === listRequestRef.current) {
-          setListError(errorMessage(error))
+        if (active && generation === loadMoreGeneration) {
+          update((current) => ({
+            ...current,
+            list: { ...current.list, error: errorMessage(error) }
+          }))
         }
       } finally {
-        if (mountedRef.current && requestId === listRequestRef.current) {
-          setListLoading(false)
+        if (
+          active &&
+          generation === loadMoreGeneration &&
+          activeRefreshGeneration === null
+        ) {
+          update((current) => ({
+            ...current,
+            list: { ...current.list, loading: false }
+          }))
         }
       }
     })()
-    loadMorePromiseRef.current = operation
+    loadMorePromise = operation
     try {
       await operation
     } finally {
-      if (loadMorePromiseRef.current === operation) {
-        loadMorePromiseRef.current = null
+      if (loadMorePromise === operation) loadMorePromise = null
+    }
+  }
+
+  const loadDetail = async (taskId: string): Promise<void> => {
+    const generation = ++detailGeneration
+    update((current) => ({
+      ...current,
+      detail: { ...current.detail, loading: true, error: null }
+    }))
+    try {
+      const [task, eventPage] = await Promise.all([
+        systemTasks.getDetail({ taskId }),
+        systemTasks.listEvents({ taskId, limit: IMAGE_TASK_EVENT_PAGE_SIZE })
+      ])
+      if (
+        !active ||
+        generation !== detailGeneration ||
+        selectedDetailTaskId !== taskId
+      ) return
+      update((current) => ({
+        ...current,
+        detail: {
+          ...current.detail,
+          task,
+          events: eventPage.events,
+          nextCursor: eventPage.nextCursor
+        }
+      }))
+      const previewEntries = await Promise.all(
+        (task?.artifacts ?? []).map(async (artifact) => {
+          try {
+            const preview = await systemTasks.getArtifactPreview({
+              taskId,
+              artifactId: artifact.artifactId
+            })
+            return [artifact.artifactId, { artifactId: artifact.artifactId, preview }] as const
+          } catch {
+            return [artifact.artifactId, { artifactId: artifact.artifactId, preview: null }] as const
+          }
+        })
+      )
+      if (
+        !active ||
+        generation !== detailGeneration ||
+        selectedDetailTaskId !== taskId
+      ) return
+      update((current) => ({
+        ...current,
+        detail: {
+          ...current.detail,
+          previews: Object.fromEntries(previewEntries),
+          error: null
+        }
+      }))
+    } catch (error) {
+      if (active && generation === detailGeneration && selectedDetailTaskId === taskId) {
+        update((current) => ({
+          ...current,
+          detail: { ...current.detail, error: errorMessage(error) }
+        }))
+      }
+    } finally {
+      if (active && generation === detailGeneration) {
+        update((current) => ({
+          ...current,
+          detail: { ...current.detail, loading: false }
+        }))
       }
     }
-  }, [systemTasksApi])
+  }
 
-  const loadDetail = useCallback(
-    async (taskId: string): Promise<void> => {
-      const requestId = ++detailRequestRef.current
-      const generation = ++detailGenerationRef.current
-      if (mountedRef.current) {
-        setDetailLoading(true)
-        setDetailError(null)
-      }
-      try {
-        const [task, eventPage] = await Promise.all([
-          systemTasksApi.getDetail({ taskId }),
-          systemTasksApi.listEvents({
-            taskId,
-            limit: IMAGE_TASK_EVENT_PAGE_SIZE
-          })
-        ])
-        if (
-          !mountedRef.current ||
-          requestId !== detailRequestRef.current ||
-          generation !== detailGenerationRef.current ||
-          selectedDetailTaskIdRef.current !== taskId
-        ) {
-          return
-        }
-
-        detailTaskRef.current = task
-        detailEventsRef.current = eventPage.events
-        detailNextCursorRef.current = eventPage.nextCursor
-        setDetailTask(task)
-        setDetailEvents(eventPage.events)
-        setDetailNextCursor(eventPage.nextCursor)
-
-        const previewEntries = await Promise.all(
-          (task?.artifacts ?? []).map(async (artifact) => {
-            try {
-              const preview = await systemTasksApi.getArtifactPreview({
-                taskId,
-                artifactId: artifact.artifactId
-              })
-              return [
-                artifact.artifactId,
-                { artifactId: artifact.artifactId, preview }
-              ] as const
-            } catch {
-              return [
-                artifact.artifactId,
-                { artifactId: artifact.artifactId, preview: null }
-              ] as const
-            }
-          })
-        )
-        if (
-          !mountedRef.current ||
-          requestId !== detailRequestRef.current ||
-          generation !== detailGenerationRef.current ||
-          selectedDetailTaskIdRef.current !== taskId
-        ) {
-          return
-        }
-        const previews = Object.fromEntries(previewEntries)
-        setDetailPreviews(previews)
-        setDetailError(null)
-      } catch (error) {
-        if (
-          mountedRef.current &&
-          requestId === detailRequestRef.current &&
-          selectedDetailTaskIdRef.current === taskId
-        ) {
-          setDetailError(errorMessage(error))
-        }
-      } finally {
-        if (mountedRef.current && requestId === detailRequestRef.current) {
-          setDetailLoading(false)
-        }
-      }
-    },
-    [systemTasksApi]
-  )
-
-  const loadMoreEvents = useCallback(async (): Promise<void> => {
-    if (loadMoreEventsPromiseRef.current) {
-      return loadMoreEventsPromiseRef.current
-    }
-    const taskId = selectedDetailTaskIdRef.current
-    const cursor = detailNextCursorRef.current
+  const loadMoreEvents = async (): Promise<void> => {
+    if (loadMoreEventsPromise) return loadMoreEventsPromise
+    const taskId = selectedDetailTaskId
+    const cursor = snapshot.detail.nextCursor
     if (!taskId || !cursor) return
-    const generation = detailGenerationRef.current
+    const generation = detailGeneration
     const operation = (async () => {
-      if (mountedRef.current) setDetailLoading(true)
+      update((current) => ({
+        ...current,
+        detail: { ...current.detail, loading: true }
+      }))
       try {
-        const page = await systemTasksApi.listEvents({
+        const page = await systemTasks.listEvents({
           taskId,
           cursor,
           limit: IMAGE_TASK_EVENT_PAGE_SIZE
         })
         if (
-          !mountedRef.current ||
-          generation !== detailGenerationRef.current ||
-          selectedDetailTaskIdRef.current !== taskId ||
-          detailNextCursorRef.current !== cursor
-        ) {
-          return
-        }
-        const merged = dedupeEvents(detailEventsRef.current, page.events)
-        detailEventsRef.current = merged
-        detailNextCursorRef.current = page.nextCursor
-        setDetailEvents(merged)
-        setDetailNextCursor(page.nextCursor)
-        setDetailError(null)
+          !active ||
+          generation !== detailGeneration ||
+          selectedDetailTaskId !== taskId ||
+          snapshot.detail.nextCursor !== cursor
+        ) return
+        update((current) => ({
+          ...current,
+          detail: {
+            ...current.detail,
+            events: dedupeEvents(current.detail.events, page.events),
+            nextCursor: page.nextCursor,
+            error: null
+          }
+        }))
       } catch (error) {
-        if (
-          mountedRef.current &&
-          generation === detailGenerationRef.current &&
-          selectedDetailTaskIdRef.current === taskId
-        ) {
-          setDetailError(errorMessage(error))
+        if (active && generation === detailGeneration) {
+          update((current) => ({
+            ...current,
+            detail: { ...current.detail, error: errorMessage(error) }
+          }))
         }
       } finally {
-        if (
-          mountedRef.current &&
-          generation === detailGenerationRef.current
-        ) {
-          setDetailLoading(false)
+        if (active && generation === detailGeneration) {
+          update((current) => ({
+            ...current,
+            detail: { ...current.detail, loading: false }
+          }))
         }
       }
     })()
-    loadMoreEventsPromiseRef.current = operation
+    loadMoreEventsPromise = operation
     try {
       await operation
     } finally {
-      if (loadMoreEventsPromiseRef.current === operation) {
-        loadMoreEventsPromiseRef.current = null
-      }
+      if (loadMoreEventsPromise === operation) loadMoreEventsPromise = null
     }
-  }, [systemTasksApi])
+  }
 
-  const onTaskEvent = useCallback(
-    (event: AiImageTaskEvent): void => {
-      const currentIndex = tasksRef.current.findIndex(
-        (task) => task.taskId === event.taskId
-      )
-      if (currentIndex === -1) {
-        void refresh()
-      } else {
-        const current = tasksRef.current[currentIndex]
-        const merged = mergeImageTaskEvent(current, event)
-        if (merged !== current) {
-          const next = [...tasksRef.current]
-          next[currentIndex] = merged
-          tasksRef.current = next
-          setTasks(next)
-          if (eventMayChangeImageTaskGroup(groupRef.current, event.state)) {
-            void refresh()
-          }
-        }
+  const selectTask = (taskId: string | null): void => {
+    selectedDetailTaskId = taskId
+    ++detailGeneration
+    loadMoreEventsPromise = null
+    update((current) => ({
+      ...current,
+      detail: {
+        task: null,
+        events: [],
+        nextCursor: undefined,
+        previews: {},
+        loading: taskId !== null,
+        error: null
       }
+    }))
+    if (taskId) void loadDetail(taskId)
+  }
 
-      if (selectedDetailTaskIdRef.current === event.taskId) {
-        const currentDetail = detailTaskRef.current
-        if (currentDetail) {
-          const mergedDetail = mergeImageTaskEvent(currentDetail, event)
-          detailTaskRef.current = mergedDetail
-          setDetailTask(mergedDetail)
-        }
-        void loadDetail(event.taskId)
-      }
-    },
-    [loadDetail, refresh]
-  )
-
-  const setGroup = useCallback(
-    (nextGroup: AiImageSystemTaskGroup): void => {
-      if (groupRef.current === nextGroup) return
-      groupRef.current = nextGroup
-      setGroupState(nextGroup)
-      nextCursorRef.current = undefined
-      setNextCursor(undefined)
-      ++listRequestRef.current
-      clearSelection()
+  const onTaskEvent = (event: AiImageTaskEvent): void => {
+    const index = snapshot.list.tasks.findIndex((task) => task.taskId === event.taskId)
+    if (index === -1) {
       void refresh()
-    },
-    [clearSelection, refresh]
-  )
-
-  const setQuery = useCallback(
-    (nextQuery: string): void => {
-      setQueryState(nextQuery)
-      nextCursorRef.current = undefined
-      setNextCursor(undefined)
-      ++listRequestRef.current
-      clearSelection()
-    },
-    [clearSelection]
-  )
-
-  const toggle = useCallback((taskId: string): void => {
-    const next = new Set(selectedTaskIdsRef.current)
-    if (next.has(taskId)) next.delete(taskId)
-    else next.add(taskId)
-    selectedTaskIdsRef.current = next
-    setSelectedTaskIds(next)
-  }, [])
-
-  const togglePage = useCallback((): void => {
-    const pageTaskIds = tasksRef.current.map((task) => task.taskId)
-    const allSelected =
-      pageTaskIds.length > 0 &&
-      pageTaskIds.every((taskId) => selectedTaskIdsRef.current.has(taskId))
-    const next = new Set(selectedTaskIdsRef.current)
-    for (const taskId of pageTaskIds) {
-      if (allSelected) next.delete(taskId)
-      else next.add(taskId)
+    } else {
+      const current = snapshot.list.tasks[index]
+      const merged = mergeImageTaskEvent(current, event)
+      if (merged !== current) {
+        update((state) => {
+          const nextTasks = [...state.list.tasks]
+          nextTasks[index] = merged
+          return { ...state, list: { ...state.list, tasks: nextTasks } }
+        })
+        if (eventMayChangeImageTaskGroup(snapshot.list.group, event.state)) {
+          void refresh()
+        }
+      }
     }
-    selectedTaskIdsRef.current = next
-    setSelectedTaskIds(next)
-  }, [])
-
-  const selectTask = useCallback(
-    (taskId: string | null): void => {
-      selectedDetailTaskIdRef.current = taskId
-      ++detailRequestRef.current
-      ++detailGenerationRef.current
-      if (taskId === null) {
-        detailTaskRef.current = null
-        detailEventsRef.current = []
-        detailNextCursorRef.current = undefined
-        setDetailTask(null)
-        setDetailEvents([])
-        setDetailNextCursor(undefined)
-        setDetailPreviews({})
-        setDetailError(null)
-        setDetailLoading(false)
-        return
+    if (selectedDetailTaskId === event.taskId) {
+      if (snapshot.detail.task) {
+        const merged = mergeImageTaskEvent(snapshot.detail.task, event)
+        update((current) => ({
+          ...current,
+          detail: { ...current.detail, task: merged }
+        }))
       }
-      detailTaskRef.current = null
-      detailEventsRef.current = []
-      detailNextCursorRef.current = undefined
-      setDetailTask(null)
-      setDetailEvents([])
-      setDetailNextCursor(undefined)
-      setDetailPreviews({})
-      void loadDetail(taskId)
-    },
-    [loadDetail]
-  )
-
-  const updateTaskSnapshot = useCallback((snapshot: AiImageTask): void => {
-    const index = tasksRef.current.findIndex(
-      (task) => task.taskId === snapshot.taskId
-    )
-    if (index !== -1) {
-      const next = [...tasksRef.current]
-      next[index] = mergeTaskSnapshot(next[index], snapshot)
-      tasksRef.current = next
-      setTasks(next)
+      void loadDetail(event.taskId)
     }
-    if (detailTaskRef.current?.taskId === snapshot.taskId) {
-      const merged = mergeTaskSnapshot(detailTaskRef.current, snapshot)
-      detailTaskRef.current = merged
-      setDetailTask(merged)
+  }
+
+  const setGroup = (group: AiImageSystemTaskGroup): void => {
+    if (group === snapshot.list.group) return
+    update((current) => ({
+      ...current,
+      list: { ...current.list, group, nextCursor: undefined },
+      selection: { taskIds: new Set() }
+    }))
+    void refresh()
+  }
+
+  const setQuery = (query: string): void => {
+    if (queryTimer !== undefined) {
+      scheduler.clearTimeout(queryTimer)
+      queryTimer = undefined
     }
-  }, [])
-
-  const cancelTask = useCallback(
-    async (taskId: string): Promise<AiImageTask> => {
-      const task = await tasksApi.cancel({ taskId })
-      if (mountedRef.current) updateTaskSnapshot(task)
-      return task
-    },
-    [tasksApi, updateTaskSnapshot]
-  )
-
-  const retryTask = useCallback(
-    async (
-      taskId: string,
-      confirmBillableRisk = false
-    ): Promise<{ task: AiImageTask; createdNewTask: boolean }> => {
-      const result = await tasksApi.retry({
-        taskId,
-        ...(confirmBillableRisk ? { confirmBillableRisk: true } : {})
-      })
-      if (mountedRef.current) void refresh()
-      return result
-    },
-    [refresh, tasksApi]
-  )
-
-  const openExport = useCallback((): void => {
-    setExportOpen(true)
-    setExportPreview(null)
-    setExportError(null)
-  }, [])
-
-  const closeExport = useCallback((): void => {
-    ++exportRequestRef.current
-    setExportOpen(false)
-    setExportLoading(false)
-    setExportError(null)
-  }, [])
-
-  const previewExport = useCallback(
-    async (
-      selection: AiImageTaskExportSelection
-    ): Promise<AiImageTaskExportPreview> => {
-      const requestId = ++exportRequestRef.current
-      if (mountedRef.current) {
-        setExportLoading(true)
-        setExportError(null)
-      }
-      try {
-        const preview = await systemTasksApi.previewExport(selection)
-        if (mountedRef.current && requestId === exportRequestRef.current) {
-          setExportPreview(preview)
-        }
-        return preview
-      } catch (error) {
-        if (mountedRef.current && requestId === exportRequestRef.current) {
-          setExportError(errorMessage(error))
-        }
-        throw error
-      } finally {
-        if (mountedRef.current && requestId === exportRequestRef.current) {
-          setExportLoading(false)
-        }
-      }
-    },
-    [systemTasksApi]
-  )
-
-  const exportArchive = useCallback(
-    async (
-      request: AiImageTaskExportRequest
-    ): Promise<AiImageTaskExportResult> => {
-      const requestId = ++exportRequestRef.current
-      if (mountedRef.current) {
-        setExportLoading(true)
-        setExportError(null)
-      }
-      try {
-        return await systemTasksApi.exportArchive(request)
-      } catch (error) {
-        if (mountedRef.current && requestId === exportRequestRef.current) {
-          setExportError(errorMessage(error))
-        }
-        throw error
-      } finally {
-        if (mountedRef.current && requestId === exportRequestRef.current) {
-          setExportLoading(false)
-        }
-      }
-    },
-    [systemTasksApi]
-  )
-
-  useEffect(() => {
-    if (query === appliedQueryRef.current) return
-    const timer = window.setTimeout(() => {
-      appliedQueryRef.current = query
+    update((current) => ({
+      ...current,
+      list: { ...current.list, query }
+    }))
+    const normalized = query.trim()
+    if (normalized === appliedQuery) return
+    queryTimer = scheduler.setTimeout(() => {
+      queryTimer = undefined
+      if (!active || snapshot.list.query.trim() !== normalized || normalized === appliedQuery) return
+      appliedQuery = normalized
+      update((current) => ({
+        ...current,
+        list: { ...current.list, nextCursor: undefined },
+        selection: { taskIds: new Set() }
+      }))
       void refresh()
     }, IMAGE_TASK_QUERY_DEBOUNCE_MS)
-    return () => window.clearTimeout(timer)
-  }, [query, refresh])
+  }
 
-  useEffect(() => {
-    mountedRef.current = true
-    const cleanup = startAiImageTaskLiveSync({
-      tasks: tasksApi,
-      onTaskEvent,
-      refresh,
-      setDegraded,
-      windowTarget: window,
-      documentTarget: document,
-      timers: {
-        setInterval: (callback, delay) => window.setInterval(callback, delay),
-        clearInterval: (timer) => window.clearInterval(timer)
-      }
+  const toggle = (taskId: string): void => {
+    const next = new Set(snapshot.selection.taskIds)
+    if (next.has(taskId)) next.delete(taskId)
+    else next.add(taskId)
+    update((current) => ({ ...current, selection: { taskIds: next } }))
+  }
+
+  const togglePage = (): void => {
+    const pageIds = snapshot.list.tasks.map((task) => task.taskId)
+    const allSelected = pageIds.length > 0 && pageIds.every((id) => snapshot.selection.taskIds.has(id))
+    const next = new Set(snapshot.selection.taskIds)
+    pageIds.forEach((id) => allSelected ? next.delete(id) : next.add(id))
+    update((current) => ({ ...current, selection: { taskIds: next } }))
+  }
+
+  const updateTaskSnapshot = (task: AiImageTask): void => {
+    update((current) => ({
+      ...current,
+      list: {
+        ...current.list,
+        tasks: current.list.tasks.map((item) =>
+          item.taskId === task.taskId ? mergeTaskSnapshot(item, task) : item
+        )
+      },
+      detail: current.detail.task?.taskId === task.taskId
+        ? { ...current.detail, task: mergeTaskSnapshot(current.detail.task, task) }
+        : current.detail
+    }))
+  }
+
+  const cancelTask = async (taskId: string): Promise<AiImageTask> => {
+    const task = await tasks.cancel({ taskId })
+    if (active) updateTaskSnapshot(task)
+    return task
+  }
+
+  const retryTask = async (taskId: string, confirmBillableRisk = false) => {
+    const result = await tasks.retry({
+      taskId,
+      ...(confirmBillableRisk ? { confirmBillableRisk: true } : {})
     })
-    return () => {
-      mountedRef.current = false
-      ++listRequestRef.current
-      ++detailRequestRef.current
-      ++detailGenerationRef.current
-      ++exportRequestRef.current
-      cleanup()
+    if (active) void refresh()
+    return result
+  }
+
+  const openExport = (): void => {
+    update((current) => ({
+      ...current,
+      exportState: { open: true, preview: null, loading: false, error: null }
+    }))
+  }
+
+  const closeExport = (): void => {
+    ++exportGeneration
+    update((current) => ({
+      ...current,
+      exportState: { ...current.exportState, open: false, loading: false, error: null }
+    }))
+  }
+
+  const previewExport = async (selection: AiImageTaskExportSelection) => {
+    const generation = ++exportGeneration
+    update((current) => ({
+      ...current,
+      exportState: { ...current.exportState, loading: true, error: null }
+    }))
+    try {
+      const preview = await systemTasks.previewExport(selection)
+      if (active && generation === exportGeneration) {
+        update((current) => ({
+          ...current,
+          exportState: { ...current.exportState, preview }
+        }))
+      }
+      return preview
+    } catch (error) {
+      if (active && generation === exportGeneration) {
+        update((current) => ({
+          ...current,
+          exportState: { ...current.exportState, error: errorMessage(error) }
+        }))
+      }
+      throw error
+    } finally {
+      if (active && generation === exportGeneration) {
+        update((current) => ({
+          ...current,
+          exportState: { ...current.exportState, loading: false }
+        }))
+      }
     }
-  }, [onTaskEvent, refresh, tasksApi])
+  }
+
+  const exportArchive = async (request: AiImageTaskExportRequest) => {
+    const generation = ++exportGeneration
+    update((current) => ({
+      ...current,
+      exportState: { ...current.exportState, loading: true, error: null }
+    }))
+    try {
+      return await systemTasks.exportArchive(request)
+    } catch (error) {
+      if (active && generation === exportGeneration) {
+        update((current) => ({
+          ...current,
+          exportState: { ...current.exportState, error: errorMessage(error) }
+        }))
+      }
+      throw error
+    } finally {
+      if (active && generation === exportGeneration) {
+        update((current) => ({
+          ...current,
+          exportState: { ...current.exportState, loading: false }
+        }))
+      }
+    }
+  }
+
+  const actions: AiImageTasksViewModel['actions'] = {
+    setGroup,
+    setQuery,
+    refresh,
+    loadMore,
+    selectTask,
+    loadMoreEvents,
+    cancelTask,
+    retryTask,
+    openExport,
+    closeExport,
+    previewExport,
+    exportArchive
+  }
 
   return {
-    list: {
-      tasks,
-      loading: listLoading,
-      error: listError,
-      group,
-      query,
-      nextCursor,
-      degraded
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
     },
-    selection: {
-      taskIds: selectedTaskIds,
-      toggle,
-      togglePage,
-      clear: clearSelection
+    start: () => {
+      active = true
+      liveCleanup?.()
+      liveCleanup = startAiImageTaskLiveSync({
+        tasks,
+        onTaskEvent,
+        refresh,
+        setDegraded: (degraded) => update((current) => ({
+          ...current,
+          list: { ...current.list, degraded }
+        })),
+        windowTarget,
+        documentTarget,
+        timers: scheduler
+      })
+      let running = true
+      return () => {
+        if (!running) return
+        running = false
+        active = false
+        if (queryTimer !== undefined) scheduler.clearTimeout(queryTimer)
+        queryTimer = undefined
+        ++refreshGeneration
+        ++loadMoreGeneration
+        ++detailGeneration
+        ++exportGeneration
+        activeRefreshGeneration = null
+        const cleanup = liveCleanup
+        liveCleanup = null
+        cleanup?.()
+      }
     },
-    detail: {
-      task: detailTask,
-      events: detailEvents,
-      nextCursor: detailNextCursor,
-      previews: detailPreviews,
-      loading: detailLoading,
-      error: detailError
-    },
-    exportState: {
-      open: exportOpen,
-      preview: exportPreview,
-      loading: exportLoading,
-      error: exportError
-    },
-    actions: {
-      setGroup,
-      setQuery,
-      refresh,
-      loadMore,
-      selectTask,
-      loadMoreEvents,
-      cancelTask,
-      retryTask,
-      openExport,
-      closeExport,
-      previewExport,
-      exportArchive
-    }
+    selection: { toggle, togglePage, clear: clearSelection },
+    actions
+  }
+}
+
+export function useAiImageTasksViewModel(): AiImageTasksViewModel {
+  const coordinatorRef = useRef<AiImageTasksCoordinator | null>(null)
+  if (coordinatorRef.current === null) {
+    coordinatorRef.current = createAiImageTasksCoordinator({
+      tasks: window.mulby.ai.images.tasks,
+      systemTasks: window.mulby.ai.images.systemTasks,
+      scheduler: {
+        setTimeout: (callback, delay) => window.setTimeout(callback, delay),
+        clearTimeout: (timer) => window.clearTimeout(timer),
+        setInterval: (callback, delay) => window.setInterval(callback, delay),
+        clearInterval: (timer) => window.clearInterval(timer)
+      },
+      windowTarget: window,
+      documentTarget: document
+    })
+  }
+  const coordinator = coordinatorRef.current
+  const state = useSyncExternalStore(
+    coordinator.subscribe,
+    coordinator.getSnapshot,
+    coordinator.getSnapshot
+  )
+  useEffect(() => coordinator.start(), [coordinator])
+  return {
+    ...state,
+    selection: { ...state.selection, ...coordinator.selection },
+    actions: coordinator.actions
   }
 }

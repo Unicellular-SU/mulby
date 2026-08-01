@@ -2,15 +2,22 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type {
   AiImageArtifact,
+  AiImageSystemTaskDetail,
+  AiImageSystemTaskListInput,
   AiImageSystemTaskSummary,
-  AiImageTaskError
+  AiImageTaskError,
+  AiImageTaskExportRequest,
+  AiImageTaskExportSelection
 } from '../../shared/types/ai'
 import {
   eventMayChangeImageTaskGroup,
   imageTaskRetryRisk,
   mergeImageTaskEvent
 } from '../components/ai-image-tasks/state'
-import { startAiImageTaskLiveSync } from '../components/ai-image-tasks/useAiImageTasksViewModel'
+import {
+  createAiImageTasksCoordinator,
+  startAiImageTaskLiveSync
+} from '../components/ai-image-tasks/useAiImageTasksViewModel'
 
 const baseArtifact: AiImageArtifact = {
   artifactId: 'artifact-1',
@@ -217,6 +224,72 @@ function nextMicrotasks(): Promise<void> {
   return Promise.resolve().then(() => Promise.resolve())
 }
 
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (error: unknown) => void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve
+    reject = onReject
+  })
+  return { promise, resolve, reject }
+}
+
+class FakeScheduler {
+  private nextId = 1
+  private timeouts = new Map<number, { callback: () => void; delay: number }>()
+  private intervals = new Map<number, { callback: () => void; delay: number }>()
+
+  setTimeout(callback: () => void, delay: number): number {
+    const id = this.nextId++
+    this.timeouts.set(id, { callback, delay })
+    return id
+  }
+
+  clearTimeout(id: number): void {
+    this.timeouts.delete(id)
+  }
+
+  setInterval(callback: () => void, delay: number): number {
+    const id = this.nextId++
+    this.intervals.set(id, { callback, delay })
+    return id
+  }
+
+  clearInterval(id: number): void {
+    this.intervals.delete(id)
+  }
+
+  runTimeout(delay: number): void {
+    const entry = [...this.timeouts.entries()].find(
+      ([, timeout]) => timeout.delay === delay
+    )
+    assert.ok(entry, `expected a ${delay}ms timeout`)
+    this.timeouts.delete(entry[0])
+    entry[1].callback()
+  }
+}
+
+function systemTaskDetail(
+  taskId: string,
+  overrides: Partial<AiImageSystemTaskDetail> = {}
+): AiImageSystemTaskDetail {
+  return {
+    ...systemTaskSummary({ taskId }),
+    sourceExport: {
+      available: false,
+      urlCount: 0,
+      unavailableReason: 'task_not_completed'
+    },
+    ...overrides
+  }
+}
+
 describe('AI image task live sync lifecycle', () => {
   it('subscribes after installing the event listener and cleans up refresh sources', async () => {
     const effects: string[] = []
@@ -316,5 +389,335 @@ describe('AI image task live sync lifecycle', () => {
     assert.deepEqual(intervalDelays, [15_000])
     assert.equal(refreshCount, 1)
     cleanup()
+  })
+})
+
+function createCoordinatorHarness() {
+  const scheduler = new FakeScheduler()
+  const windowTarget = new FakeEventTarget()
+  const documentTarget = new FakeEventTarget()
+  const listCalls: Array<AiImageSystemTaskListInput | undefined> = []
+  const listDeferreds: Array<Deferred<{
+    tasks: AiImageSystemTaskSummary[]
+    nextCursor?: string
+  }>> = []
+  const detailDeferreds = new Map<
+    string,
+    Deferred<AiImageSystemTaskDetail | null>
+  >()
+  const eventDeferreds = new Map<
+    string,
+    Deferred<{ events: []; nextCursor?: string }>
+  >()
+  const previewDeferreds = new Map<
+    string,
+    Deferred<{
+      artifactId: string
+      mimeType: 'image/webp'
+      dataUrl: string
+    }>
+  >()
+  const cancelCalls: Array<{ taskId: string }> = []
+  const retryCalls: Array<{
+    taskId: string
+    confirmBillableRisk?: boolean
+  }> = []
+  const previewExportCalls: AiImageTaskExportSelection[] = []
+  const exportArchiveCalls: AiImageTaskExportRequest[] = []
+  const unsubscribeCalls: Array<{ subscriptionId: string }> = []
+  const subscribeDeferred = deferred<{
+    subscriptionId: string
+    snapshots: []
+  }>()
+
+  const coordinator = createAiImageTasksCoordinator({
+    tasks: {
+      onEvent: () => () => {},
+      subscribe: () => subscribeDeferred.promise,
+      unsubscribe: async (input) => {
+        unsubscribeCalls.push(input)
+      },
+      cancel: async (input) => {
+        cancelCalls.push(input)
+        return systemTaskSummary({ taskId: input.taskId, revision: 9 })
+      },
+      retry: async (input) => {
+        retryCalls.push(input)
+        return {
+          task: systemTaskSummary({ taskId: `${input.taskId}-retry` }),
+          createdNewTask: true
+        }
+      }
+    },
+    systemTasks: {
+      list: (input) => {
+        listCalls.push(input)
+        const result = deferred<{
+          tasks: AiImageSystemTaskSummary[]
+          nextCursor?: string
+        }>()
+        listDeferreds.push(result)
+        return result.promise
+      },
+      getDetail: ({ taskId }) => {
+        const result = deferred<AiImageSystemTaskDetail | null>()
+        detailDeferreds.set(taskId, result)
+        return result.promise
+      },
+      listEvents: ({ taskId }) => {
+        const result = deferred<{ events: []; nextCursor?: string }>()
+        eventDeferreds.set(taskId, result)
+        return result.promise
+      },
+      getArtifactPreview: ({ taskId, artifactId }) => {
+        const result = deferred<{
+          artifactId: string
+          mimeType: 'image/webp'
+          dataUrl: string
+        }>()
+        previewDeferreds.set(`${taskId}/${artifactId}`, result)
+        return result.promise
+      },
+      previewExport: async (selection) => {
+        previewExportCalls.push(selection)
+        return {
+          taskCount: 1,
+          artifactCount: 1,
+          sourceUrlCount: 0,
+          unavailableSourceTaskCount: 0,
+          missingTaskIds: [],
+          sensitiveKinds: ['prompt']
+        }
+      },
+      exportArchive: async (request) => {
+        exportArchiveCalls.push(request)
+        return {
+          cancelled: false,
+          fileName: 'tasks.zip',
+          taskCount: 1,
+          artifactCount: 1,
+          bytesWritten: 100
+        }
+      }
+    },
+    scheduler,
+    windowTarget,
+    documentTarget
+  })
+
+  return {
+    coordinator,
+    scheduler,
+    listCalls,
+    listDeferreds,
+    detailDeferreds,
+    eventDeferreds,
+    previewDeferreds,
+    cancelCalls,
+    retryCalls,
+    previewExportCalls,
+    exportArchiveCalls,
+    unsubscribeCalls,
+    subscribeDeferred
+  }
+}
+
+describe('AI image task view model coordinator', () => {
+  it('keeps the applied page when raw query changes back before debounce', async () => {
+    const harness = createCoordinatorHarness()
+    harness.coordinator.actions.setQuery('A')
+    harness.scheduler.runTimeout(300)
+    harness.listDeferreds[0].resolve({
+      tasks: [systemTaskSummary({ taskId: 'task-A' })],
+      nextCursor: 'cursor-A'
+    })
+    await nextMicrotasks()
+    harness.coordinator.selection.toggle('task-A')
+
+    harness.coordinator.actions.setQuery('B')
+    harness.coordinator.actions.setQuery('A')
+
+    assert.equal(harness.coordinator.getSnapshot().list.nextCursor, 'cursor-A')
+    assert.deepEqual(
+      [...harness.coordinator.getSnapshot().selection.taskIds],
+      ['task-A']
+    )
+    assert.equal(harness.listCalls.length, 1)
+  })
+
+  it('applies a debounced query as a fresh first-page request', async () => {
+    const harness = createCoordinatorHarness()
+    const initial = harness.coordinator.actions.refresh()
+    harness.listDeferreds[0].resolve({
+      tasks: [systemTaskSummary()],
+      nextCursor: 'cursor-old'
+    })
+    await initial
+    harness.coordinator.selection.toggle('task-1')
+
+    harness.coordinator.actions.setQuery('new query')
+    assert.equal(
+      harness.coordinator.getSnapshot().list.nextCursor,
+      'cursor-old'
+    )
+    assert.equal(harness.coordinator.getSnapshot().selection.taskIds.size, 1)
+
+    harness.scheduler.runTimeout(300)
+    assert.equal(harness.coordinator.getSnapshot().list.nextCursor, undefined)
+    assert.equal(harness.coordinator.getSnapshot().selection.taskIds.size, 0)
+    assert.deepEqual(harness.listCalls[1], {
+      group: 'all',
+      query: 'new query',
+      limit: 50
+    })
+    harness.listDeferreds[1].resolve({ tasks: [], nextCursor: undefined })
+    await nextMicrotasks()
+  })
+
+  it('gives first-page refresh priority over loadMore in both start orders', async () => {
+    const harness = createCoordinatorHarness()
+    const initial = harness.coordinator.actions.refresh()
+    harness.listDeferreds[0].resolve({
+      tasks: [systemTaskSummary({ taskId: 'old-task' })],
+      nextCursor: 'cursor-old'
+    })
+    await initial
+
+    const refresh = harness.coordinator.actions.refresh()
+    await harness.coordinator.actions.loadMore()
+    assert.equal(harness.listCalls.length, 2)
+    harness.listDeferreds[1].resolve({
+      tasks: [systemTaskSummary({ taskId: 'fresh-task' })],
+      nextCursor: 'cursor-fresh'
+    })
+    await refresh
+    assert.deepEqual(
+      harness.coordinator.getSnapshot().list.tasks.map((task) => task.taskId),
+      ['fresh-task']
+    )
+
+    const loadMore = harness.coordinator.actions.loadMore()
+    assert.deepEqual(harness.listCalls[2], {
+      group: 'all',
+      limit: 50,
+      cursor: 'cursor-fresh'
+    })
+    const newestRefresh = harness.coordinator.actions.refresh()
+    harness.listDeferreds[3].resolve({
+      tasks: [systemTaskSummary({ taskId: 'newest-task' })]
+    })
+    await newestRefresh
+    harness.listDeferreds[2].resolve({
+      tasks: [systemTaskSummary({ taskId: 'stale-append' })]
+    })
+    await loadMore
+    assert.deepEqual(
+      harness.coordinator.getSnapshot().list.tasks.map((task) => task.taskId),
+      ['newest-task']
+    )
+  })
+
+  it('isolates stale detail and individual preview results', async () => {
+    const harness = createCoordinatorHarness()
+    const oldArtifact = { ...baseArtifact, artifactId: 'artifact-old' }
+    harness.coordinator.actions.selectTask('task-old')
+    harness.detailDeferreds.get('task-old')?.resolve(
+      systemTaskDetail('task-old', { artifacts: [oldArtifact] })
+    )
+    harness.eventDeferreds.get('task-old')?.resolve({ events: [] })
+    await nextMicrotasks()
+    assert.ok(harness.previewDeferreds.has('task-old/artifact-old'))
+
+    const goodArtifact = { ...baseArtifact, artifactId: 'artifact-good' }
+    const badArtifact = { ...baseArtifact, artifactId: 'artifact-bad' }
+    harness.coordinator.actions.selectTask('task-new')
+    harness.detailDeferreds.get('task-new')?.resolve(
+      systemTaskDetail('task-new', {
+        artifacts: [goodArtifact, badArtifact]
+      })
+    )
+    harness.eventDeferreds.get('task-new')?.resolve({ events: [] })
+    await nextMicrotasks()
+    harness.previewDeferreds.get('task-new/artifact-good')?.resolve({
+      artifactId: 'artifact-good',
+      mimeType: 'image/webp',
+      dataUrl: 'data:image/webp;base64,good'
+    })
+    harness.previewDeferreds
+      .get('task-new/artifact-bad')
+      ?.reject(new Error('preview unavailable'))
+    await nextMicrotasks()
+
+    harness.previewDeferreds.get('task-old/artifact-old')?.resolve({
+      artifactId: 'artifact-old',
+      mimeType: 'image/webp',
+      dataUrl: 'data:image/webp;base64,old'
+    })
+    await nextMicrotasks()
+
+    const detail = harness.coordinator.getSnapshot().detail
+    assert.equal(detail.task?.taskId, 'task-new')
+    assert.equal(
+      detail.previews['artifact-good'].preview?.dataUrl,
+      'data:image/webp;base64,good'
+    )
+    assert.equal(detail.previews['artifact-bad'].preview, null)
+    assert.equal(detail.previews['artifact-old'], undefined)
+  })
+
+  it('unsubscribes a late subscription without refreshing after cleanup', async () => {
+    const harness = createCoordinatorHarness()
+    const cleanup = harness.coordinator.start()
+    cleanup()
+
+    harness.subscribeDeferred.resolve({
+      subscriptionId: 'late-subscription',
+      snapshots: []
+    })
+    await nextMicrotasks()
+
+    assert.deepEqual(harness.unsubscribeCalls, [
+      { subscriptionId: 'late-subscription' }
+    ])
+    assert.equal(harness.listCalls.length, 0)
+    assert.equal(harness.coordinator.getSnapshot().list.degraded, false)
+  })
+
+  it('forwards exact task and export action payloads', async () => {
+    const harness = createCoordinatorHarness()
+    const initial = harness.coordinator.actions.refresh()
+    harness.listDeferreds[0].resolve({
+      tasks: [systemTaskSummary({
+        taskId: 'task-risk',
+        state: 'unknown',
+        billed: 'unknown'
+      })]
+    })
+    await initial
+    assert.equal(harness.retryCalls.length, 0)
+
+    await harness.coordinator.actions.cancelTask('task-risk')
+    await harness.coordinator.actions.retryTask('task-risk')
+    await harness.coordinator.actions.retryTask('task-risk', true)
+    const selection = {
+      scope: { kind: 'selected' as const, taskIds: ['task-risk'] },
+      contents: {
+        prompt: true,
+        base64: false,
+        sourceUrls: false,
+        imageBinary: true
+      }
+    }
+    await harness.coordinator.actions.previewExport(selection)
+    const request = { ...selection, confirmSensitive: true }
+    await harness.coordinator.actions.exportArchive(request)
+
+    assert.deepEqual(harness.cancelCalls, [{ taskId: 'task-risk' }])
+    assert.deepEqual(harness.retryCalls, [
+      { taskId: 'task-risk' },
+      { taskId: 'task-risk', confirmBillableRisk: true }
+    ])
+    assert.deepEqual(harness.previewExportCalls, [selection])
+    assert.deepEqual(harness.exportArchiveCalls, [request])
   })
 })
