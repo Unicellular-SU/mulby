@@ -6,11 +6,13 @@ import type {
   ProviderTaskHandle
 } from '../adapter'
 import {
+  buildDeclarativeRecover,
   buildDeclarativeSubmit,
   buildDeclarativeUpload
 } from '../declarative-mapper'
 import {
   extractDeclarativePoll,
+  extractDeclarativeRecover,
   extractDeclarativeSubmit,
   extractDeclarativeUpload
 } from '../declarative-response'
@@ -117,6 +119,19 @@ export function createDeclarativeHttpImagesAdapter(): AiImageAdapter {
         body: response.body,
         profile,
         handle
+      })
+    },
+    buildRecover(context) {
+      return buildDeclarativeRecover(context)
+    },
+    parseRecover(response, profile, context) {
+      return extractDeclarativeRecover({
+        status: response.status,
+        body: response.body,
+        profile,
+        elapsedMs: context.elapsedMs,
+        context,
+        bindingId: context.bindingId
       })
     },
     buildCancel(handle: ProviderTaskHandle) {

@@ -1,4 +1,6 @@
 import type {
+  AdapterRecoveryContext,
+  AdapterRecoveryPlan,
   AdapterSubmitContext,
   AdapterSubmitPlan,
   PreparedImageInput
@@ -6,6 +8,7 @@ import type {
 import type {
   AiImageFieldMapping,
   AiImageMappingSource,
+  AiImageProviderProfile,
   AiImageRequestMappingV2,
   AiImageUploadMapping
 } from './provider-profile'
@@ -21,6 +24,18 @@ export interface DeclarativeUploadInput {
   endpoint: string
   prepared: PreparedImageInput
   mapping: AiImageUploadMapping
+}
+
+function requiredLookupSafety(
+  profile: AiImageProviderProfile
+): Extract<AiImageProviderProfile['submissionSafety'], { mode: 'lookup' }> {
+  const safety = profile.submissionSafety
+  if (!safety || safety.mode !== 'lookup') {
+    throw new Error(
+      `Image profile has no lookup recovery contract: ${profile.id}`
+    )
+  }
+  return safety
 }
 
 // Declarative builders only produce HTTP plans; the narrowed variant keeps
@@ -102,6 +117,37 @@ function resolveEndpoint(baseURL: string | undefined, endpoint: string): string 
     )
   }
   return `${baseURL.replace(/\/+$/, '')}/${endpoint.replace(/^\/+/, '')}`
+}
+
+export function buildDeclarativeRecover(
+  context: AdapterRecoveryContext
+): AdapterRecoveryPlan {
+  const safety = requiredLookupSafety(context.profile)
+  const recoveryId =
+    safety.recoverIdSource === 'task.id'
+      ? context.correlationId
+      : context.clientTag
+  if (!recoveryId) {
+    throw new Error(
+      `Declarative recovery requires ${safety.recoverIdSource}`
+    )
+  }
+  const endpoint = safety.recoverEndpoint.replaceAll(
+    '{recoveryId}',
+    encodeURIComponent(recoveryId)
+  )
+  if (endpoint === safety.recoverEndpoint || /[{}]/.test(endpoint)) {
+    throw new Error(
+      'Declarative recovery endpoint must contain only {recoveryId}'
+    )
+  }
+  return {
+    kind: 'http',
+    url: resolveEndpoint(context.provider.baseURL, endpoint),
+    method: 'GET',
+    headers: {},
+    responseMode: 'json'
+  }
 }
 
 function preparedInputUrls(inputs: PreparedImageInput[]): string[] {

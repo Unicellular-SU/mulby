@@ -1,11 +1,16 @@
 import type {
   AdapterImageOutput,
   AdapterPollResult,
+  AdapterRecoveryContext,
+  AdapterRecoveryResult,
   AdapterSubmitResult,
   ProviderTaskHandle
 } from './adapter'
 import { parseSafeImagePathSegments } from './declarative-mapper'
-import { protocolResponseMismatch } from './errors'
+import {
+  classifyImageError,
+  protocolResponseMismatch
+} from './errors'
 import type {
   AiImageProviderProfile,
   AiImageUploadMapping
@@ -33,6 +38,15 @@ export interface DeclarativeUploadExtractInput {
   mapping: AiImageUploadMapping['response']
   now: number
   profileId?: string
+  bindingId?: string
+}
+
+export interface DeclarativeRecoverExtractInput {
+  status: number
+  body: unknown
+  profile: AiImageProviderProfile
+  elapsedMs: number
+  context: AdapterRecoveryContext
   bindingId?: string
 }
 
@@ -313,6 +327,63 @@ export function extractDeclarativePoll(
     kind: 'pending',
     state: state === 'cancelling' || state === 'running' ? state : 'submitted',
     ...(typeof progressValue === 'number' ? { progress: progressValue } : {})
+  }
+}
+
+function recoveryFailure(
+  status: number,
+  retryable: boolean
+): AdapterRecoveryResult {
+  return {
+    kind: 'failed',
+    error: {
+      code: 'reconcile_failed',
+      phase: 'poll',
+      message: 'Image task reconciliation failed',
+      retryable,
+      billed: 'unknown',
+      httpStatus: status
+    }
+  }
+}
+
+export function extractDeclarativeRecover(
+  input: DeclarativeRecoverExtractInput
+): AdapterRecoveryResult {
+  const safety = input.profile.submissionSafety
+  if (!safety || safety.mode !== 'lookup') {
+    return recoveryFailure(input.status, false)
+  }
+  if (input.status === 404) {
+    if (input.elapsedMs < safety.consistencyWindowMs) {
+      return { kind: 'pending', retryAfterMs: 1_000 }
+    }
+    return safety.authoritativeNotFound
+      ? { kind: 'not_found_authoritative' }
+      : recoveryFailure(input.status, false)
+  }
+  if (input.status < 200 || input.status >= 300) {
+    return recoveryFailure(
+      input.status,
+      input.status === 429 || input.status >= 500
+    )
+  }
+  try {
+    return {
+      kind: 'found',
+      result: extractDeclarativeSubmit({
+        status: input.status,
+        body: input.body,
+        profile: input.profile,
+        providerBaseURL: input.context.provider.baseURL,
+        bindingId: input.bindingId
+      })
+    }
+  } catch (error) {
+    return {
+      kind: 'failed',
+      error: classifyImageError(error, { phase: 'poll' })
+    }
   }
 }
 

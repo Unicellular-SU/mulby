@@ -21,6 +21,7 @@ import { buildApiKeyScope } from '../service/utils'
 import type {
   AdapterHttpPlan,
   AdapterHttpResponse,
+  AdapterRecoveryParseContext,
   AdapterStreamEvent,
   AdapterSubmitPlan,
   AdapterSubmitResult,
@@ -739,6 +740,42 @@ export function createImagePlatform(
         response,
         execution.profile.profile,
         handle
+      )
+    },
+    recoverTask: async ({
+      taskId,
+      correlationId,
+      request,
+      elapsedMs,
+      execution
+    }) => {
+      const adapter = execution.adapter
+      if (!adapter.buildRecover || !adapter.parseRecover) {
+        throw new Error('Image adapter cannot recover submissions')
+      }
+      const context: AdapterRecoveryParseContext = {
+        taskId,
+        correlationId,
+        clientTag: request.clientTag,
+        profile: execution.profile.profile,
+        provider: execution.provider,
+        elapsedMs,
+        bindingId: execution.bindingId
+      }
+      const plan = adapter.buildRecover(context)
+      if (plan.method !== 'GET' || plan.body !== undefined) {
+        throw new Error('Image recovery requests must use GET without a body')
+      }
+      const response = await executeHttpPlan({
+        plan,
+        execution,
+        fetchImpl,
+        originKind: 'declarative'
+      })
+      return adapter.parseRecover(
+        response,
+        execution.profile.profile,
+        context
       )
     },
     cancelTask: async ({ handle, execution }) => {

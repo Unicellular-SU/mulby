@@ -9,6 +9,7 @@ import { createDeclarativeHttpImagesAdapter } from '../images/adapters/declarati
 import { createOpenAiImagesAdapter } from '../images/adapters/openai-images'
 import { getBuiltinImageProfile } from '../images/profile-registry'
 import type { AiImageProviderProfile } from '../images/provider-profile'
+import { extractDeclarativeRecover } from '../images/declarative-response'
 
 describe('OpenAI images adapter', () => {
   it('builds one JSON generation plan with no transport fallback', () => {
@@ -262,7 +263,84 @@ function asyncUploadReferenceProfile(): AiImageProviderProfile {
   }
 }
 
+function lookupProfile(
+  overrides: Partial<{
+    consistencyWindowMs: number
+    authoritativeNotFound: boolean
+  }> = {}
+): AiImageProviderProfile {
+  const profile = asyncUploadReferenceProfile()
+  return {
+    ...profile,
+    submissionSafety: {
+      mode: 'lookup',
+      requestTarget: 'business_id',
+      recoverEndpoint:
+        '/images/generations/by-business-id/{recoveryId}',
+      recoverIdSource: 'task.id',
+      consistencyWindowMs: overrides.consistencyWindowMs ?? 30_000,
+      authoritativeNotFound:
+        overrides.authoritativeNotFound ?? false
+    }
+  }
+}
+
 describe('declarative HTTP images adapter', () => {
+  it('builds recovery from the same stable correlation id', () => {
+    const adapter = createDeclarativeHttpImagesAdapter()
+    const plan = adapter.buildRecover?.({
+      taskId: 'task-1',
+      correlationId: 'task-1',
+      profile: lookupProfile(),
+      provider: gatewayProvider()
+    })
+    assert.equal(
+      plan?.url,
+      'https://gateway.example/v1/images/generations/by-business-id/task-1'
+    )
+    assert.equal(plan?.method, 'GET')
+  })
+
+  it('does not treat an early recovery 404 as safe to retry', () => {
+    const profile = lookupProfile({ consistencyWindowMs: 30_000 })
+    const result = extractDeclarativeRecover({
+      status: 404,
+      body: { error: { code: 'not_found' } },
+      profile,
+      elapsedMs: 5_000,
+      context: {
+        taskId: 'task-1',
+        correlationId: 'task-1',
+        profile,
+        provider: gatewayProvider()
+      }
+    })
+    assert.deepEqual(result, {
+      kind: 'pending',
+      retryAfterMs: 1_000
+    })
+  })
+
+  it('returns authoritative absence only after the consistency window', () => {
+    const profile = lookupProfile({
+      consistencyWindowMs: 30_000,
+      authoritativeNotFound: true
+    })
+    const result = extractDeclarativeRecover({
+      status: 404,
+      body: { error: { code: 'not_found' } },
+      profile,
+      elapsedMs: 30_001,
+      context: {
+        taskId: 'task-1',
+        correlationId: 'task-1',
+        profile,
+        provider: gatewayProvider()
+      }
+    })
+    assert.deepEqual(result, { kind: 'not_found_authoritative' })
+  })
+
   it('uses one declarative adapter for async generation and upload-reference edit', () => {
     const adapter = createDeclarativeHttpImagesAdapter()
     const generated = adapter.buildSubmit({

@@ -63,6 +63,28 @@ export interface AdapterSubmitParseContext {
   bindingId?: string
 }
 
+export interface AdapterRecoveryContext {
+  taskId: string
+  correlationId: string
+  clientTag?: string
+  profile: AiImageProviderProfile
+  provider: AiProviderConfig
+}
+
+export interface AdapterRecoveryParseContext
+  extends AdapterRecoveryContext {
+  elapsedMs: number
+  bindingId?: string
+}
+
+export type AdapterRecoveryPlan = Omit<
+  AdapterHttpPlan,
+  'method' | 'body'
+> & {
+  method: 'GET'
+  body?: never
+}
+
 export interface AdapterUploadContext {
   endpoint: string
   prepared: PreparedImageInput
@@ -91,6 +113,12 @@ export interface ProviderTaskHandle {
 export type AdapterSubmitResult =
   | { kind: 'completed'; outputs: AdapterImageOutput[] }
   | { kind: 'async'; handle: ProviderTaskHandle }
+
+export type AdapterRecoveryResult =
+  | { kind: 'found'; result: AdapterSubmitResult }
+  | { kind: 'pending'; retryAfterMs?: number }
+  | { kind: 'not_found_authoritative' }
+  | { kind: 'failed'; error: AiImageTaskError }
 
 export type AdapterPollResult =
   | {
@@ -129,6 +157,12 @@ export interface AiImageAdapter {
     profile: AiImageProviderProfile,
     handle: ProviderTaskHandle
   ): AdapterPollResult
+  buildRecover?(context: AdapterRecoveryContext): AdapterRecoveryPlan
+  parseRecover?(
+    response: AdapterHttpResponse,
+    profile: AiImageProviderProfile,
+    context: AdapterRecoveryParseContext
+  ): AdapterRecoveryResult
   buildCancel?(
     handle: ProviderTaskHandle,
     profile: AiImageProviderProfile

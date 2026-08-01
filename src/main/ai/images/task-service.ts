@@ -19,6 +19,7 @@ import type {
 import type {
   AdapterImageOutput,
   AdapterPollResult,
+  AdapterRecoveryResult,
   AdapterSubmitContext,
   AdapterSubmitPlan,
   AdapterSubmitResult,
@@ -110,6 +111,13 @@ export interface ImageTaskServiceDependencies {
     handle: ProviderTaskHandle
     execution: ResolvedImageExecution
   }) => ImageTaskLifecycleResult | Promise<ImageTaskLifecycleResult>
+  recoverTask?: (input: {
+    taskId: string
+    correlationId: string
+    request: AiImageRequest
+    elapsedMs: number
+    execution: ResolvedImageExecution
+  }) => AdapterRecoveryResult | Promise<AdapterRecoveryResult>
   cancelTask?: (input: {
     taskId: string
     handle: ProviderTaskHandle
