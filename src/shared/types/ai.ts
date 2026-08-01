@@ -1032,6 +1032,24 @@ export interface AiApi {
       describe: (input: { providerId?: string; model?: string }) => Promise<AiImageProviderDescription>
     }
     validateInput: (request: AiImageRequest) => Promise<AiImageValidationResult>
+    systemTasks: {
+      /** Mulby system UI only; plugin and untrusted callers are rejected. */
+      list: (input?: AiImageSystemTaskListInput) => Promise<{
+        tasks: AiImageSystemTaskSummary[]
+        nextCursor?: string
+      }>
+      getDetail: (input: { taskId: string }) =>
+        Promise<AiImageSystemTaskDetail | null>
+      listEvents: (input: {
+        taskId: string
+        cursor?: string
+        limit?: number
+      }) => Promise<AiImageSystemTaskEventPage>
+      getArtifactPreview: (input: {
+        taskId: string
+        artifactId: string
+      }) => Promise<AiImageArtifactPreview>
+    }
     tasks: {
       submit: (request: AiImageRequest) => Promise<AiImageTask>
       get: (input: { taskId: string }) => Promise<AiImageTask | null>

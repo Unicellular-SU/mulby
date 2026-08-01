@@ -18,6 +18,72 @@ function sender(): FakeSender {
 }
 
 describe('AI image task IPC ownership', () => {
+  it('rejects non-app callers from system task data and forwards app list filters', async () => {
+    const handlers = new Map<
+      string,
+      (
+        event: { sender: FakeSender },
+        input: unknown
+      ) => unknown | Promise<unknown>
+    >()
+    const systemListInputs: unknown[] = []
+    let caller: Parameters<typeof resolveImageOwner>[0] = {
+      source: 'plugin',
+      pluginId: 'manga'
+    }
+    registerImageTaskHandlers({
+      ipc: {
+        handle(channel, handler) {
+          handlers.set(channel, handler)
+        }
+      },
+      resolveCaller: () => caller,
+      getPlatform: () =>
+        ({
+          systemTasks: {
+            list(input: unknown) {
+              systemListInputs.push(input)
+              return { tasks: [] }
+            },
+            getDetail: () => null,
+            listEvents: () => ({ events: [] }),
+            getArtifactPreview: async () => ({})
+          }
+        }) as never
+    })
+
+    for (const channel of [
+      'ai:images:system-tasks:list',
+      'ai:images:system-tasks:get-detail',
+      'ai:images:system-tasks:list-events',
+      'ai:images:system-tasks:artifact-preview'
+    ]) {
+      const handler = handlers.get(channel)
+      assert.ok(handler)
+      await assert.rejects(
+        async () => await handler({ sender: sender() }, {}),
+        /system UI/
+      )
+      caller = { source: 'untrusted' }
+      await assert.rejects(
+        async () => await handler({ sender: sender() }, {}),
+        /system UI/
+      )
+      caller = { source: 'plugin', pluginId: 'manga' }
+    }
+
+    caller = { source: 'app' }
+    const list = handlers.get('ai:images:system-tasks:list')
+    assert.ok(list)
+    await list(
+      { sender: sender() },
+      { group: 'active', query: 'manga' }
+    )
+    assert.deepEqual(systemListInputs, [
+      { group: 'active', query: 'manga' }
+    ])
+  })
+
   it('exposes verified Profile ID suggestions only to the system UI', async () => {
     const handlers = new Map<
       string,
@@ -101,6 +167,12 @@ describe('AI image task IPC ownership', () => {
         describe: async () => ({ providerId: 'p' }) as never,
         validate: async () => ({ valid: true }) as never,
         worker: { wake: () => undefined },
+        systemTasks: {
+          list: () => ({ tasks: [] }),
+          getDetail: () => null,
+          listEvents: () => ({ events: [] }),
+          getArtifactPreview: async () => ({}) as never
+        },
         tasks: {
           submit: async () => ({}) as never,
           get(taskId: string, owner: { ownerPluginId: string }) {

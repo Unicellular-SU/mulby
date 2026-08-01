@@ -1,6 +1,11 @@
 import type {
+  AiImageArtifactPreview,
   AiImageProviderDescription,
   AiImageRequest,
+  AiImageSystemTaskDetail,
+  AiImageSystemTaskEventPage,
+  AiImageSystemTaskListInput,
+  AiImageSystemTaskSummary,
   AiImageTask,
   AiImageTaskEvent,
   AiImageTaskState,
@@ -54,6 +59,23 @@ interface ImageTaskApi {
   ): void
 }
 
+interface ImageSystemTaskApi {
+  list(input?: AiImageSystemTaskListInput): {
+    tasks: AiImageSystemTaskSummary[]
+    nextCursor?: string
+  }
+  getDetail(input: { taskId: string }): AiImageSystemTaskDetail | null
+  listEvents(input: {
+    taskId: string
+    cursor?: string
+    limit?: number
+  }): AiImageSystemTaskEventPage
+  getArtifactPreview(input: {
+    taskId: string
+    artifactId: string
+  }): Promise<AiImageArtifactPreview>
+}
+
 export interface ImageTaskIpcPlatform {
   listProfileIds?(): string[]
   describe(input: {
@@ -62,6 +84,7 @@ export interface ImageTaskIpcPlatform {
   }): Promise<AiImageProviderDescription>
   validate(request: AiImageRequest): Promise<AiImageValidationResult>
   tasks: ImageTaskApi
+  systemTasks: ImageSystemTaskApi
   worker: {
     wake(delayMs?: number): void
   }
@@ -89,6 +112,14 @@ export function resolveImageOwner(caller: IpcCallerInfo): string {
     return caller.pluginId
   }
   throw new Error('[AI Images] Access denied: untrusted caller')
+}
+
+function assertImageSystemUiCaller(caller: IpcCallerInfo): void {
+  if (caller.source !== 'app') {
+    throw new Error(
+      '[AI Images] System task data is available only to the system UI'
+    )
+  }
 }
 
 export function registerImageTaskHandlers(input: {
@@ -123,6 +154,51 @@ export function registerImageTaskHandlers(input: {
     async (event, request: { providerId?: string; model?: string }) => {
       ownerFor(event)
       return await input.getPlatform().describe(request || {})
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:system-tasks:list',
+    async (
+      event,
+      request: AiImageSystemTaskListInput = {}
+    ) => {
+      const caller = input.resolveCaller(event.sender)
+      assertImageSystemUiCaller(caller)
+      return input.getPlatform().systemTasks.list(request)
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:system-tasks:get-detail',
+    async (event, request: { taskId: string }) => {
+      const caller = input.resolveCaller(event.sender)
+      assertImageSystemUiCaller(caller)
+      return input.getPlatform().systemTasks.getDetail(request)
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:system-tasks:list-events',
+    async (
+      event,
+      request: { taskId: string; cursor?: string; limit?: number }
+    ) => {
+      const caller = input.resolveCaller(event.sender)
+      assertImageSystemUiCaller(caller)
+      return input.getPlatform().systemTasks.listEvents(request)
+    }
+  )
+
+  input.ipc.handle(
+    'ai:images:system-tasks:artifact-preview',
+    async (
+      event,
+      request: { taskId: string; artifactId: string }
+    ) => {
+      const caller = input.resolveCaller(event.sender)
+      assertImageSystemUiCaller(caller)
+      return await input.getPlatform().systemTasks.getArtifactPreview(request)
     }
   )
 

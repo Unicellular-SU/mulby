@@ -3,6 +3,49 @@ import { describe, it } from 'node:test'
 import { createAiApi } from '../ai'
 
 describe('preload AI image task API', () => {
+  it('routes system task methods through their fixed IPC channels', async () => {
+    const invokes: Array<{ channel: string; input: unknown }> = []
+    const ipcRenderer = {
+      invoke: async (channel: string, input: unknown) => {
+        invokes.push({ channel, input })
+        return undefined
+      },
+      on: () => ipcRenderer,
+      removeListener: () => ipcRenderer
+    }
+
+    const api = createAiApi(ipcRenderer as never)
+    const systemTasks = api.images.systemTasks
+    assert.equal(typeof systemTasks.list, 'function')
+    assert.equal(typeof systemTasks.getDetail, 'function')
+    assert.equal(typeof systemTasks.listEvents, 'function')
+    assert.equal(typeof systemTasks.getArtifactPreview, 'function')
+
+    await systemTasks.list({ group: 'active', query: 'manga' })
+    await systemTasks.getDetail({ taskId: 'task-1' })
+    await systemTasks.listEvents({ taskId: 'task-1', cursor: 'cursor-1', limit: 5 })
+    await systemTasks.getArtifactPreview({ taskId: 'task-1', artifactId: 'artifact-1' })
+
+    assert.deepEqual(invokes, [
+      {
+        channel: 'ai:images:system-tasks:list',
+        input: { group: 'active', query: 'manga' }
+      },
+      {
+        channel: 'ai:images:system-tasks:get-detail',
+        input: { taskId: 'task-1' }
+      },
+      {
+        channel: 'ai:images:system-tasks:list-events',
+        input: { taskId: 'task-1', cursor: 'cursor-1', limit: 5 }
+      },
+      {
+        channel: 'ai:images:system-tasks:artifact-preview',
+        input: { taskId: 'task-1', artifactId: 'artifact-1' }
+      }
+    ])
+  })
+
   it('routes task calls and cleans up its single shared event listener', async () => {
     const invokes: Array<{ channel: string; input: unknown }> = []
     const listeners = new Map<

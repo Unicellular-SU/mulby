@@ -322,6 +322,19 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
         },
         validateInput: (request) =>
           ipcRenderer.invoke('ai:images:validate', request),
+        systemTasks: {
+          list: (input) =>
+            ipcRenderer.invoke('ai:images:system-tasks:list', input),
+          getDetail: (input) =>
+            ipcRenderer.invoke('ai:images:system-tasks:get-detail', input),
+          listEvents: (input) =>
+            ipcRenderer.invoke('ai:images:system-tasks:list-events', input),
+          getArtifactPreview: (input) =>
+            ipcRenderer.invoke(
+              'ai:images:system-tasks:artifact-preview',
+              input
+            )
+        },
         tasks: {
           submit: (request) =>
             ipcRenderer.invoke('ai:images:tasks:submit', request),
