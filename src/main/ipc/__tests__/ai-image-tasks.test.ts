@@ -27,6 +27,14 @@ describe('AI image task IPC ownership', () => {
       ) => unknown | Promise<unknown>
     >()
     const systemListInputs: unknown[] = []
+    let getPlatformCalls = 0
+    const systemTaskCalls = new Map<string, number>()
+    const countSystemTaskCall = (method: string) => {
+      systemTaskCalls.set(
+        method,
+        (systemTaskCalls.get(method) || 0) + 1
+      )
+    }
     let caller: Parameters<typeof resolveImageOwner>[0] = {
       source: 'plugin',
       pluginId: 'manga'
@@ -38,18 +46,30 @@ describe('AI image task IPC ownership', () => {
         }
       },
       resolveCaller: () => caller,
-      getPlatform: () =>
-        ({
+      getPlatform: () => {
+        getPlatformCalls += 1
+        return {
           systemTasks: {
             list(input: unknown) {
+              countSystemTaskCall('list')
               systemListInputs.push(input)
               return { tasks: [] }
             },
-            getDetail: () => null,
-            listEvents: () => ({ events: [] }),
-            getArtifactPreview: async () => ({})
+            getDetail: () => {
+              countSystemTaskCall('get-detail')
+              return null
+            },
+            listEvents: () => {
+              countSystemTaskCall('list-events')
+              return { events: [] }
+            },
+            getArtifactPreview: async () => {
+              countSystemTaskCall('artifact-preview')
+              return {}
+            }
           }
-        }) as never
+        } as never
+      }
     })
 
     for (const channel of [
@@ -60,15 +80,24 @@ describe('AI image task IPC ownership', () => {
     ]) {
       const handler = handlers.get(channel)
       assert.ok(handler)
+      getPlatformCalls = 0
+      systemTaskCalls.clear()
       await assert.rejects(
         async () => await handler({ sender: sender() }, {}),
         /system UI/
       )
+      assert.equal(getPlatformCalls, 0)
+      assert.equal(systemTaskCalls.size, 0)
+
       caller = { source: 'untrusted' }
+      getPlatformCalls = 0
+      systemTaskCalls.clear()
       await assert.rejects(
         async () => await handler({ sender: sender() }, {}),
         /system UI/
       )
+      assert.equal(getPlatformCalls, 0)
+      assert.equal(systemTaskCalls.size, 0)
       caller = { source: 'plugin', pluginId: 'manga' }
     }
 
@@ -82,6 +111,8 @@ describe('AI image task IPC ownership', () => {
     assert.deepEqual(systemListInputs, [
       { group: 'active', query: 'manga' }
     ])
+    assert.equal(getPlatformCalls, 1)
+    assert.deepEqual([...systemTaskCalls], [['list', 1]])
   })
 
   it('exposes verified Profile ID suggestions only to the system UI', async () => {
