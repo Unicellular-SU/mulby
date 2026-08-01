@@ -82,6 +82,9 @@ class ExportAttachmentStore implements AttachmentStoreLike {
   readonly contents = new Map<string, Buffer>()
   readonly failures = new Set<string>()
   readonly readOwners: Array<{ attachmentId: string; ownerPluginId?: string }> = []
+  activeReads = 0
+  maxActiveReads = 0
+  readDelayMs = 0
   readCount = 0
   onFirstRead?: () => void
 
@@ -102,17 +105,28 @@ class ExportAttachmentStore implements AttachmentStoreLike {
     owner?: { ownerPluginId: string }
   ): Promise<Buffer> {
     this.readCount += 1
+    this.activeReads += 1
+    this.maxActiveReads = Math.max(this.maxActiveReads, this.activeReads)
     this.readOwners.push({
       attachmentId,
       ownerPluginId: owner?.ownerPluginId
     })
-    if (this.readCount === 1) this.onFirstRead?.()
-    if (this.failures.has(attachmentId)) {
-      throw new Error('/secret/root/provider-result.png?api-key=do-not-export')
+    try {
+      if (this.readCount === 1) this.onFirstRead?.()
+      if (this.readDelayMs > 0) {
+        await new Promise<void>((resolvePromise) => {
+          setTimeout(resolvePromise, this.readDelayMs)
+        })
+      }
+      if (this.failures.has(attachmentId)) {
+        throw new Error('/secret/root/provider-result.png?api-key=do-not-export')
+      }
+      const content = this.contents.get(attachmentId)
+      if (!content) throw new Error('missing test attachment')
+      return Buffer.from(content)
+    } finally {
+      this.activeReads -= 1
     }
-    const content = this.contents.get(attachmentId)
-    if (!content) throw new Error('missing test attachment')
-    return Buffer.from(content)
   }
 
   async delete(): Promise<void> {}
@@ -150,6 +164,18 @@ interface ExportFixture {
     manifest: ExportManifest
   }>
   cleanup(): Promise<void>
+}
+
+async function rejectionOf(
+  promise: Promise<unknown>
+): Promise<Error & { code?: string }> {
+  try {
+    await promise
+  } catch (error) {
+    assert.ok(error instanceof Error)
+    return error as Error & { code?: string }
+  }
+  assert.fail('Expected promise to reject')
 }
 
 async function createExportFixture(): Promise<ExportFixture> {
@@ -369,6 +395,29 @@ describe('ImageSystemTaskService export', () => {
     }
   })
 
+  it('reports only the first 10000 selected ids in stable input order', async () => {
+    const fixture = await createExportFixture()
+    try {
+      const taskIds = Array.from(
+        { length: 10_001 },
+        (_, index) => `missing-${String(index).padStart(5, '0')}`
+      )
+
+      const preview = fixture.systemTasks.previewExport({
+        scope: { kind: 'selected', taskIds },
+        contents: METADATA_ONLY
+      })
+
+      assert.equal(preview.taskCount, 0)
+      assert.equal(preview.missingTaskIds.length, 10_000)
+      assert.equal(preview.missingTaskIds[0], 'missing-00000')
+      assert.equal(preview.missingTaskIds[9_999], 'missing-09999')
+      assert.equal(preview.missingTaskIds.includes('missing-10000'), false)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
   it('rejects every unconfirmed sensitive content option', async () => {
     const fixture = await createExportFixture()
     try {
@@ -460,6 +509,31 @@ describe('ImageSystemTaskService export', () => {
         ['task-a', 'task-b']
       )
       assert.ok(fixture.store.get('late-task'))
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('exports every all-scope database page beyond the first 100 tasks', async () => {
+    const fixture = await createExportFixture()
+    try {
+      for (let index = 0; index < 125; index += 1) {
+        fixture.addTask({
+          taskId: `all-page-${String(index).padStart(3, '0')}`,
+          state: 'completed'
+        })
+      }
+      const target = join(fixture.tempDir, 'all-pages.zip')
+      await fixture.systemTasks.exportArchiveTo({
+        scope: { kind: 'all' },
+        contents: METADATA_ONLY,
+        confirmSensitive: false
+      }, target)
+
+      const { manifest } = await fixture.extract(target)
+      assert.equal(manifest.tasks.length, 127)
+      assert.ok(manifest.tasks.some((task) => task.taskId === 'all-page-000'))
+      assert.ok(manifest.tasks.some((task) => task.taskId === 'all-page-124'))
     } finally {
       await fixture.cleanup()
     }
@@ -658,20 +732,122 @@ describe('ImageSystemTaskService export', () => {
     }
   })
 
+  it('rejects a traversal task id even when the artifact id is safe', async () => {
+    const fixture = await createExportFixture()
+    try {
+      fixture.addTask({ taskId: '../unsafe-task' })
+      fixture.store.addArtifact({
+        taskId: '../unsafe-task',
+        artifactId: 'safe-artifact',
+        attachmentId: 'attachment-a',
+        relativePath: 'provider-name.png',
+        mimeType: 'image/png',
+        size: ONE_PIXEL_PNG.length,
+        sha256: 'unsafe-task-fixture',
+        createdAt: new Date(31_000).toISOString()
+      })
+      const target = join(fixture.tempDir, 'unsafe-task.zip')
+      await fixture.systemTasks.exportArchiveTo({
+        scope: { kind: 'current', taskId: '../unsafe-task' },
+        contents: { ...METADATA_ONLY, imageBinary: true },
+        confirmSensitive: true
+      }, target)
+
+      const { manifest, names } = await fixture.extract(target)
+      assert.deepEqual(
+        manifest.tasks[0]?.artifacts[0]?.errors,
+        [{ code: 'invalid_artifact_identifier' }]
+      )
+      assert.deepEqual(names, ['manifest.json'])
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('records unsupported image MIME types without creating binary entries', async () => {
+    const fixture = await createExportFixture()
+    try {
+      fixture.addTask({ taskId: 'unsupported-mime-task' })
+      fixture.store.addArtifact({
+        taskId: 'unsupported-mime-task',
+        artifactId: 'artifact-gif',
+        attachmentId: 'attachment-a',
+        relativePath: 'provider-name.gif',
+        mimeType: 'image/gif',
+        size: ONE_PIXEL_PNG.length,
+        sha256: 'unsupported-mime-fixture',
+        createdAt: new Date(32_000).toISOString()
+      })
+      const target = join(fixture.tempDir, 'unsupported-mime.zip')
+      await fixture.systemTasks.exportArchiveTo({
+        scope: { kind: 'current', taskId: 'unsupported-mime-task' },
+        contents: { ...METADATA_ONLY, imageBinary: true },
+        confirmSensitive: true
+      }, target)
+
+      const { manifest, names } = await fixture.extract(target)
+      assert.deepEqual(
+        manifest.tasks[0]?.artifacts[0]?.errors,
+        [{ code: 'unsupported_artifact_mime_type' }]
+      )
+      assert.deepEqual(names, ['manifest.json'])
+      assert.equal(fixture.attachments.readCount, 0)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('reads at most one artifact at a time with each task real owner', async () => {
+    const fixture = await createExportFixture()
+    try {
+      fixture.attachments.readDelayMs = 5
+      await fixture.systemTasks.exportArchiveTo({
+        scope: { kind: 'selected', taskIds: ['task-a', 'task-b'] },
+        contents: {
+          ...METADATA_ONLY,
+          base64: true,
+          imageBinary: true
+        },
+        confirmSensitive: true
+      }, join(fixture.tempDir, 'sequential.zip'))
+
+      assert.equal(fixture.attachments.maxActiveReads, 1)
+      assert.deepEqual(fixture.attachments.readOwners, [
+        { attachmentId: 'attachment-a', ownerPluginId: 'plugin-a' },
+        { attachmentId: 'attachment-b', ownerPluginId: 'plugin-b' },
+        { attachmentId: 'attachment-a', ownerPluginId: 'plugin-a' },
+        { attachmentId: 'attachment-b', ownerPluginId: 'plugin-b' }
+      ])
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
   it('cleans same-directory temporary files when the destination rename fails', async () => {
     const fixture = await createExportFixture()
     try {
-      const target = join(fixture.tempDir, 'blocked.zip')
+      const sensitiveDirectory = join(fixture.tempDir, 'secret-root-provider-url')
+      await mkdir(sensitiveDirectory)
+      const target = join(sensitiveDirectory, 'blocked.zip')
       await mkdir(target)
-      await assert.rejects(
+      const error = await rejectionOf(
         fixture.systemTasks.exportArchiveTo({
           scope: { kind: 'current', taskId: 'task-a' },
           contents: METADATA_ONLY,
           confirmSensitive: false
         }, target)
       )
+      assert.equal((error as Error).message, 'Image task export failed')
+      assert.equal(
+        (error as Error & { code?: string }).code,
+        'image_task_export_failed'
+      )
+      assert.doesNotMatch(
+        (error as Error).message,
+        /secret-root-provider-url|blocked\.zip|\.tmp-|rename|EISDIR/i
+      )
 
-      const names = await readdir(fixture.tempDir)
+      const names = await readdir(sensitiveDirectory)
       assert.deepEqual(names, ['blocked.zip'])
     } finally {
       await fixture.cleanup()
@@ -697,13 +873,21 @@ describe('ImageSystemTaskService export', () => {
         randomId: () => 'fixed-id'
       })
 
-      await assert.rejects(
+      const error = await rejectionOf(
         exporter.exportTo({
           scope: { kind: 'current', taskId: 'task-a' },
           contents: METADATA_ONLY,
           confirmSensitive: false
-        }, target),
-        /exist|EEXIST/i
+        }, target)
+      )
+      assert.equal((error as Error).message, 'Image task export failed')
+      assert.equal(
+        (error as Error & { code?: string }).code,
+        'image_task_export_failed'
+      )
+      assert.doesNotMatch(
+        (error as Error).message,
+        /collision\.zip|fixed-id|exist|EEXIST/i
       )
       assert.equal(
         await readFile(existingTemporary, 'utf8'),
@@ -728,13 +912,21 @@ describe('ImageSystemTaskService export', () => {
         randomId: () => 'early-failure'
       })
 
-      await assert.rejects(
+      const error = await rejectionOf(
         exporter.exportTo({
           scope: { kind: 'current', taskId: 'task-a' },
           contents: METADATA_ONLY,
           confirmSensitive: false
-        }, join(fixture.tempDir, 'early.zip')),
-        /Invalid time value/
+        }, join(fixture.tempDir, 'early.zip'))
+      )
+      assert.equal((error as Error).message, 'Image task export failed')
+      assert.equal(
+        (error as Error & { code?: string }).code,
+        'image_task_export_failed'
+      )
+      assert.doesNotMatch(
+        (error as Error).message,
+        /early\.zip|early-failure|Invalid time value/i
       )
       assert.deepEqual(await readdir(fixture.tempDir), [])
     } finally {

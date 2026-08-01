@@ -451,6 +451,14 @@ function appendError(
   errors.set(key, existing)
 }
 
+function imageTaskExportInfrastructureError(): Error & {
+  code: 'image_task_export_failed'
+} {
+  return Object.assign(new Error('Image task export failed'), {
+    code: 'image_task_export_failed' as const
+  })
+}
+
 function collectEvents(
   store: ImageTaskStore,
   record: ImageTaskRecord
@@ -671,7 +679,7 @@ export class ImageTaskExportService {
         artifactCount,
         bytesWritten
       }
-    } catch (error) {
+    } catch {
       manifest?.destroy()
       archive.abort()
       output.destroy()
@@ -679,7 +687,7 @@ export class ImageTaskExportService {
       if (ownsTemporaryFile) {
         await unlink(temporaryPath).catch(() => undefined)
       }
-      throw error
+      throw imageTaskExportInfrastructureError()
     }
   }
 
