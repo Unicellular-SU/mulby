@@ -628,21 +628,22 @@ export class ImageTaskExportService {
     let ownsTemporaryFile = false
 
     try {
-      output = createWriteStream(temporaryPath, { flags: 'wx' })
-      outputSettled = finished(output).catch(() => undefined)
-      output.once('open', () => {
+      const createdOutput = createWriteStream(temporaryPath, { flags: 'wx' })
+      output = createdOutput
+      outputSettled = finished(createdOutput).catch(() => undefined)
+      createdOutput.once('open', () => {
         ownsTemporaryFile = true
       })
       const outputClosed = new Promise<void>((resolvePromise) => {
-        output.once('close', resolvePromise)
+        createdOutput.once('close', resolvePromise)
       })
       const archiveFailed = new Promise<never>((_resolvePromise, reject) => {
         archive.once('warning', reject)
         archive.once('error', reject)
-        output.once('error', reject)
+        createdOutput.once('error', reject)
       })
       void archiveFailed.catch(() => undefined)
-      archive.pipe(output)
+      archive.pipe(createdOutput)
 
       if (request.contents.imageBinary) {
         for (const record of snapshot.records) {
