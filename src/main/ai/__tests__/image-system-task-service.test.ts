@@ -323,4 +323,75 @@ describe('ImageSystemTaskService', () => {
       unavailableReason: 'historical_source_not_retained'
     })
   })
+
+  it('fails closed for mixed or oversized retained-source snapshots', () => {
+    const fixture = createSystemTaskFixture()
+
+    fixture.store.setOutputSources(
+      'task-a',
+      fixture.codec.encrypt(JSON.stringify([
+        'https://cdn.example/result.png',
+        7
+      ]))
+    )
+    assert.deepEqual(
+      fixture.systemTasks.getDetail({ taskId: 'task-a' })?.sourceExport,
+      {
+        available: false,
+        urlCount: 0,
+        unavailableReason: 'decrypt_failed'
+      }
+    )
+
+    fixture.store.setOutputSources(
+      'task-a',
+      fixture.codec.encrypt(JSON.stringify(
+        Array.from({ length: 101 }, (_, index) =>
+          `https://cdn.example/${index}.png`
+        )
+      ))
+    )
+    assert.deepEqual(
+      fixture.systemTasks.getDetail({ taskId: 'task-a' })?.sourceExport,
+      {
+        available: false,
+        urlCount: 0,
+        unavailableReason: 'decrypt_failed'
+      }
+    )
+  })
+
+  it('omits data URLs masquerading as preview MIME types', () => {
+    const fixture = createSystemTaskFixture()
+    fixture.db.prepare(
+      `INSERT INTO ai_image_task_events (
+        event_id, task_id, revision, type, payload_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      'unsafe-preview-mime',
+      'task-a',
+      4,
+      'preview',
+      JSON.stringify({
+        state: 'completed',
+        preview: {
+          available: true,
+          index: 1,
+          mimeType: 'data:image/png;base64,private-image-data'
+        }
+      }),
+      6_000
+    )
+
+    const events = fixture.systemTasks.listEvents({ taskId: 'task-a' })
+
+    assert.deepEqual(events.events.at(-1)?.preview, {
+      available: true,
+      index: 1
+    })
+    assert.doesNotMatch(
+      JSON.stringify(events),
+      /data:image|base64|private-image-data/
+    )
+  })
 })

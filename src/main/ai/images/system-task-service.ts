@@ -26,6 +26,7 @@ import {
 
 const EVENT_LIST_DEFAULT_LIMIT = 20
 const EVENT_LIST_MAX_LIMIT = 100
+const MIME_TYPE_TOKEN = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i
 
 function parseJson(value: string | undefined): unknown {
   if (!value) return undefined
@@ -50,6 +51,11 @@ function optionalNumber(value: unknown): number | undefined {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value ? value : undefined
+}
+
+function publicMimeType(value: unknown): string | undefined {
+  const mimeType = optionalString(value)
+  return mimeType && MIME_TYPE_TOKEN.test(mimeType) ? mimeType : undefined
 }
 
 function normalizeEventLimit(limit?: number): number {
@@ -122,12 +128,16 @@ function sourceExport(
   }
   try {
     const parsed = JSON.parse(codec.decrypt(record.outputSourcesEncrypted))
-    if (!Array.isArray(parsed)) throw new Error('invalid source snapshot')
-    let urlCount = 0
-    for (const value of parsed) {
-      if (urlCount >= 100) break
-      if (typeof value === 'string' && value.trim()) urlCount += 1
+    if (
+      !Array.isArray(parsed) ||
+      parsed.length > 100 ||
+      !parsed.every(
+        (value) => typeof value === 'string' && value.trim().length > 0
+      )
+    ) {
+      throw new Error('invalid source snapshot')
     }
+    const urlCount = parsed.length
     if (urlCount === 0) {
       return {
         available: false,
@@ -163,6 +173,8 @@ function eventFromRecord(
     typeof preview?.available === 'boolean'
       ? preview.available
       : Boolean(previewImage)
+  const previewIndex = optionalNumber(preview?.index)
+  const previewMimeType = publicMimeType(preview?.mimeType)
   const artifact = objectValue(payload?.artifact) as AiImageArtifact | undefined
   const error = objectValue(payload?.error) as AiImageTaskError | undefined
   const usage = objectValue(payload?.usage) as AiImageUsage | undefined
@@ -177,8 +189,8 @@ function eventFromRecord(
       ? {
           preview: {
             available: previewAvailable,
-            index: optionalNumber(preview.index),
-            mimeType: optionalString(preview.mimeType)
+            ...(previewIndex === undefined ? {} : { index: previewIndex }),
+            ...(previewMimeType ? { mimeType: previewMimeType } : {})
           }
         }
       : {}),
