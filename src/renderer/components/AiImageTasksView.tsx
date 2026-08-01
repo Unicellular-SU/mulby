@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type {
   AiImageSystemTaskDetail,
+  AiImageTask,
   AiImageTaskExportSelection
 } from '../../shared/types/ai'
 import {
@@ -44,10 +45,10 @@ export function imageTaskRetryConfirmation(task: AiImageSystemTaskDetail): {
   const highRisk = imageTaskRetryRisk(task) === 'high'
   return {
     highRisk,
-    title: highRisk ? '确认高风险重试' : '确认重试图片任务',
+    title: '确认重试',
     message: highRisk
       ? '当前任务存在计费不确定性，重试可能产生新的图片费用。'
-      : '重试会创建一个新任务，并可能产生新的图片费用。',
+      : '重试可能产生新的图片费用。',
     ...(highRisk
       ? {
           detail: `State: ${task.state}\nBilled: ${task.billed}\nError code: ${task.error?.code || '—'}`
@@ -56,10 +57,28 @@ export function imageTaskRetryConfirmation(task: AiImageSystemTaskDetail): {
   }
 }
 
+export function imageTaskRetrySuccessMessage(result: {
+  task: AiImageTask
+  createdNewTask: boolean
+}): string {
+  return result.createdNewTask ? '已创建重试任务' : '已恢复任务'
+}
+
+export function imageTaskCancelSuccessMessage(task: AiImageTask): string {
+  if (task.cancellation?.scope === 'provider') {
+    return '已向供应商发送取消请求'
+  }
+  if (task.cancellation?.scope === 'local') {
+    return '已停止 Mulby 本地跟踪，远端任务可能继续执行'
+  }
+  return '已更新任务取消状态'
+}
+
 export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
   const viewModel = useAiImageTasksViewModel()
   const { list, selection, detail, exportState, actions } = viewModel
   const [pendingAction, setPendingAction] = useState<'cancel' | 'retry' | null>(null)
+  const exportTriggerRef = useRef<HTMLButtonElement>(null)
   const selectedTaskIds = useMemo(() => [...selection.taskIds], [selection.taskIds])
 
   const handleCancel = useCallback(async (task: AiImageSystemTaskDetail) => {
@@ -78,8 +97,11 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
 
     setPendingAction('cancel')
     try {
-      await actions.cancelTask(task.taskId)
-      window.mulby.notification.show('已提交图片任务取消请求', 'success')
+      const result = await actions.cancelTask(task.taskId)
+      window.mulby.notification.show(
+        imageTaskCancelSuccessMessage(result),
+        'success'
+      )
     } catch {
       await actions.refresh()
       window.mulby.notification.show('取消图片任务失败，已刷新任务状态', 'error')
@@ -96,7 +118,7 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
       title: copy.title,
       message: copy.message,
       ...(copy.detail ? { detail: copy.detail } : {}),
-      buttons: ['取消', '创建重试任务'],
+      buttons: ['取消', '确认重试'],
       defaultId: 0,
       cancelId: 0
     })
@@ -104,8 +126,11 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
 
     setPendingAction('retry')
     try {
-      await actions.retryTask(task.taskId, copy.highRisk)
-      window.mulby.notification.show('已创建重试任务', 'success')
+      const result = await actions.retryTask(task.taskId, copy.highRisk)
+      window.mulby.notification.show(
+        imageTaskRetrySuccessMessage(result),
+        'success'
+      )
     } catch {
       window.mulby.notification.show('重试图片任务失败，原任务保持不变', 'error')
     } finally {
@@ -164,6 +189,7 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
               {list.loading ? '刷新中…' : '刷新'}
             </button>
             <button
+              ref={exportTriggerRef}
               type="button"
               className={settingsLikeHeaderPrimaryButtonClass}
               onClick={() => actions.openExport('all')}
@@ -190,6 +216,7 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
             error={list.error}
             degraded={list.degraded}
             nextCursor={list.nextCursor}
+            group={list.group}
             query={list.query}
             onSelectTask={(taskId) => actions.selectTask(taskId)}
             onToggleTask={selection.toggle}
@@ -226,6 +253,7 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
           preview={exportState.preview}
           loading={exportState.loading}
           error={exportState.error}
+          triggerRef={exportTriggerRef}
           onClose={actions.closeExport}
           onPreview={handlePreviewExport}
           onExport={handleExport}

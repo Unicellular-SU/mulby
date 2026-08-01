@@ -1,4 +1,7 @@
-import type { AiImageSystemTaskSummary } from '../../../shared/types/ai'
+import type {
+  AiImageSystemTaskGroup,
+  AiImageSystemTaskSummary
+} from '../../../shared/types/ai'
 import {
   formatTaskTime,
   taskBilledLabel,
@@ -15,6 +18,7 @@ export interface AiImageTaskListProps {
   error: string | null
   degraded: boolean
   nextCursor?: string
+  group: AiImageSystemTaskGroup
   query: string
   onSelectTask: (taskId: string) => void
   onToggleTask: (taskId: string) => void
@@ -31,6 +35,7 @@ export function AiImageTaskList({
   error,
   degraded,
   nextCursor,
+  group,
   query,
   onSelectTask,
   onToggleTask,
@@ -67,7 +72,9 @@ export function AiImageTaskList({
       <div className="min-h-0 flex-1 overflow-y-auto">
         {tasks.length === 0 && !loading ? (
           <div className="grid h-full min-h-40 place-items-center px-6 text-center text-sm text-slate-500 dark:text-slate-400">
-            {query.trim() ? '当前筛选条件下没有任务' : '暂无图片任务'}
+            {group === 'all' && query.trim() === ''
+              ? '暂无图片任务'
+              : '当前筛选条件下没有任务'}
           </div>
         ) : (
           <ul className="divide-y divide-slate-100 dark:divide-slate-800">

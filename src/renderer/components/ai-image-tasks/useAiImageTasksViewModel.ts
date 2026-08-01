@@ -705,7 +705,11 @@ export function createAiImageTasksCoordinator({
   const retryTask = async (taskId: string, confirmBillableRisk = false) => {
     const result = await retryImageTask(tasks, taskId, confirmBillableRisk)
     if (active) {
-      if (result.createdNewTask) selectTask(result.task.taskId)
+      if (result.createdNewTask) {
+        selectTask(result.task.taskId)
+      } else {
+        updateTaskSnapshot(result.task)
+      }
       void refresh()
     }
     return result

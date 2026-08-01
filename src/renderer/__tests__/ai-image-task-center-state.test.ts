@@ -443,6 +443,16 @@ function createCoordinatorHarness() {
       },
       retry: async (input) => {
         retryCalls.push(input)
+        if (input.taskId === 'task-resume') {
+          return {
+            task: systemTaskSummary({
+              taskId: input.taskId,
+              state: 'running',
+              revision: 9
+            }),
+            createdNewTask: false
+          }
+        }
         return {
           task: systemTaskSummary({ taskId: `${input.taskId}-retry` }),
           createdNewTask: true
@@ -719,5 +729,38 @@ describe('AI image task view model coordinator', () => {
     ])
     assert.deepEqual(harness.previewExportCalls, [selection])
     assert.deepEqual(harness.exportArchiveCalls, [request])
+  })
+
+  it('restores the original task when retry does not create a new task', async () => {
+    const harness = createCoordinatorHarness()
+    const initial = harness.coordinator.actions.refresh()
+    harness.listDeferreds[0].resolve({
+      tasks: [systemTaskSummary({
+        taskId: 'task-resume',
+        state: 'safe_to_retry',
+        revision: 4
+      })]
+    })
+    await initial
+
+    const result = await harness.coordinator.actions.retryTask('task-resume')
+
+    assert.equal(result.createdNewTask, false)
+    assert.equal(result.task.taskId, 'task-resume')
+    assert.equal(
+      harness.coordinator.getSnapshot().list.tasks[0].state,
+      'running'
+    )
+    assert.equal(harness.coordinator.getSnapshot().detail.loading, false)
+    assert.deepEqual(harness.retryCalls, [{ taskId: 'task-resume' }])
+
+    harness.listDeferreds[1].resolve({
+      tasks: [systemTaskSummary({
+        taskId: 'task-resume',
+        state: 'running',
+        revision: 9
+      })]
+    })
+    await new Promise((resolve) => setImmediate(resolve))
   })
 })

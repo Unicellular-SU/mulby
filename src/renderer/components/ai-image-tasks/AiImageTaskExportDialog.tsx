@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject
+} from 'react'
 import type {
   AiImageSystemTaskGroup,
   AiImageTaskExportContents,
@@ -21,6 +27,97 @@ export function hasSensitiveContents(contents: AiImageTaskExportContents): boole
   return contents.prompt || contents.base64 || contents.sourceUrls || contents.imageBinary
 }
 
+const modalFocusableSelector = [
+  'button:not([disabled])',
+  '[href]',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])'
+].join(',')
+
+function modalFocusableElements(dialog: HTMLDialogElement): HTMLElement[] {
+  return Array.from(dialog.querySelectorAll<HTMLElement>(modalFocusableSelector))
+    .filter((element) => !('disabled' in element && element.disabled) && element.tabIndex >= 0)
+}
+
+export function installModalFocusController({
+  dialog,
+  trigger,
+  documentTarget,
+  onClose
+}: {
+  dialog: HTMLDialogElement
+  trigger?: HTMLElement | null
+  documentTarget?: Document
+  onClose: () => void
+}): () => void {
+  const inerted: Array<{ element: HTMLElement; previous: boolean }> = []
+  let current: HTMLElement | null = dialog
+  while (current) {
+    const parent: HTMLElement | null = current.parentElement
+    if (!parent) break
+    for (const sibling of Array.from(parent.children)) {
+      const element = sibling as HTMLElement
+      if (element === current || !('inert' in element)) continue
+      inerted.push({ element, previous: element.inert })
+      element.inert = true
+    }
+    if (documentTarget?.body === parent) break
+    current = parent
+  }
+
+  if (!dialog.open) {
+    if (typeof dialog.showModal === 'function') dialog.showModal()
+    else dialog.setAttribute('open', '')
+  }
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      onClose()
+      return
+    }
+    if (event.key !== 'Tab') return
+    const focusable = modalFocusableElements(dialog)
+    if (focusable.length === 0) {
+      event.preventDefault()
+      dialog.focus()
+      return
+    }
+    const activeIndex = focusable.indexOf(
+      documentTarget?.activeElement as HTMLElement
+    )
+    const next = event.shiftKey
+      ? activeIndex <= 0 ? focusable.at(-1) : undefined
+      : activeIndex === -1 || activeIndex === focusable.length - 1
+        ? focusable[0]
+        : undefined
+    if (next) {
+      event.preventDefault()
+      next.focus()
+    }
+  }
+
+  dialog.addEventListener('keydown', onKeyDown)
+  const initialFocus = modalFocusableElements(dialog)[0]
+  if (initialFocus) initialFocus.focus()
+  else {
+    dialog.tabIndex = -1
+    dialog.focus()
+  }
+
+  return () => {
+    dialog.removeEventListener('keydown', onKeyDown)
+    if (dialog.open && typeof dialog.close === 'function') dialog.close()
+    else dialog.removeAttribute('open')
+    for (const { element, previous } of inerted.reverse()) {
+      element.inert = previous
+    }
+    trigger?.focus()
+  }
+}
+
 export interface AiImageTaskExportDialogProps {
   open: boolean
   initialScope?: AiImageExportScopeKind
@@ -32,6 +129,7 @@ export interface AiImageTaskExportDialogProps {
   preview: AiImageTaskExportPreview | null
   loading: boolean
   error: string | null
+  triggerRef?: RefObject<HTMLElement | null>
   onClose: () => void
   onPreview: (selection: AiImageTaskExportSelection) => Promise<void>
   onExport: (selection: AiImageTaskExportSelection) => Promise<void>
@@ -71,10 +169,12 @@ export function AiImageTaskExportDialog({
   preview,
   loading,
   error,
+  triggerRef,
   onClose,
   onPreview,
   onExport
 }: AiImageTaskExportDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
   const [scopeKind, setScopeKind] = useState<AiImageExportScopeKind>(initialScope)
   const [contents, setContents] = useState<AiImageTaskExportContents>(initialContents)
   const selection = useMemo<AiImageTaskExportSelection>(() => ({
@@ -98,6 +198,17 @@ export function AiImageTaskExportDialog({
     }
   }, [open, onPreview, selectionKey])
 
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!open || !dialog) return
+    return installModalFocusController({
+      dialog,
+      trigger: triggerRef?.current,
+      documentTarget: typeof document === 'undefined' ? undefined : document,
+      onClose
+    })
+  }, [onClose, open, triggerRef])
+
   if (!open) return null
 
   const sensitive = hasSensitiveContents(contents)
@@ -107,13 +218,21 @@ export function AiImageTaskExportDialog({
   }
 
   return (
-    <div className="absolute inset-0 z-50 grid place-items-center bg-slate-950/40 p-4" role="presentation">
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="ai-image-export-title"
-        className="flex max-h-[min(44rem,calc(100vh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
-      >
+    <dialog
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ai-image-export-title"
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+      className="m-0 h-full max-h-none w-full max-w-none border-0 bg-transparent p-0 backdrop:bg-slate-950/40"
+    >
+      <div className="grid h-full place-items-center p-4">
+        <section
+          className="flex max-h-[min(44rem,calc(100vh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        >
         <header className="flex items-center gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="min-w-0 flex-1">
             <h2 id="ai-image-export-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">导出图片任务记录</h2>
@@ -202,7 +321,8 @@ export function AiImageTaskExportDialog({
             导出 ZIP
           </button>
         </footer>
-      </section>
-    </div>
+        </section>
+      </div>
+    </dialog>
   )
 }

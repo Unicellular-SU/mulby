@@ -9,7 +9,10 @@ import type {
   AiImageTaskExportRequest
 } from '../../shared/types/ai'
 import { AiImageTaskDetail } from '../components/ai-image-tasks/AiImageTaskDetail'
-import { AiImageTaskExportDialog } from '../components/ai-image-tasks/AiImageTaskExportDialog'
+import {
+  AiImageTaskExportDialog,
+  installModalFocusController
+} from '../components/ai-image-tasks/AiImageTaskExportDialog'
 import { AiImageTaskFilters } from '../components/ai-image-tasks/AiImageTaskFilters'
 import { AiImageTaskList } from '../components/ai-image-tasks/AiImageTaskList'
 import {
@@ -19,7 +22,9 @@ import {
 } from '../components/ai-image-tasks/useAiImageTasksViewModel'
 import {
   imageTaskCancelConfirmation,
-  imageTaskRetryConfirmation
+  imageTaskCancelSuccessMessage,
+  imageTaskRetryConfirmation,
+  imageTaskRetrySuccessMessage
 } from '../components/AiImageTasksView'
 
 const summary: AiImageSystemTaskSummary = {
@@ -108,6 +113,126 @@ const events: AiImageSystemTaskEvent[] = [
   }
 ]
 
+class FakeModalDocument {
+  activeElement: FakeModalElement | null = null
+}
+
+class FakeModalElement {
+  parentElement: FakeModalElement | null = null
+  children: FakeModalElement[] = []
+  inert = false
+  disabled = false
+  tabIndex = 0
+
+  constructor(readonly documentTarget: FakeModalDocument) {}
+
+  append(...elements: FakeModalElement[]): void {
+    for (const element of elements) {
+      element.parentElement = this
+      this.children.push(element)
+    }
+  }
+
+  contains(target: unknown): boolean {
+    return target === this || this.children.some((child) => child.contains(target))
+  }
+
+  focus(): void {
+    this.documentTarget.activeElement = this
+  }
+}
+
+class FakeDialogElement extends FakeModalElement {
+  open = false
+  focusables: FakeModalElement[] = []
+  private keydownListener?: (event: KeyboardEvent) => void
+
+  querySelectorAll(): FakeModalElement[] {
+    return this.focusables
+  }
+
+  addEventListener(type: string, listener: EventListener): void {
+    if (type === 'keydown') {
+      this.keydownListener = listener as (event: KeyboardEvent) => void
+    }
+  }
+
+  removeEventListener(type: string, listener: EventListener): void {
+    if (type === 'keydown' && this.keydownListener === listener) {
+      this.keydownListener = undefined
+    }
+  }
+
+  showModal(): void {
+    this.open = true
+  }
+
+  close(): void {
+    this.open = false
+  }
+
+  dispatchKey(key: string, shiftKey = false): boolean {
+    let prevented = false
+    this.keydownListener?.({
+      key,
+      shiftKey,
+      preventDefault: () => {
+        prevented = true
+      }
+    } as KeyboardEvent)
+    return prevented
+  }
+}
+
+describe('AI image task export modal focus controller', () => {
+  it('traps keyboard focus, closes on Escape, inerts background, and restores trigger focus', () => {
+    const documentTarget = new FakeModalDocument()
+    const body = new FakeModalElement(documentTarget)
+    const app = new FakeModalElement(documentTarget)
+    const background = new FakeModalElement(documentTarget)
+    const trigger = new FakeModalElement(documentTarget)
+    const dialog = new FakeDialogElement(documentTarget)
+    const first = new FakeModalElement(documentTarget)
+    const last = new FakeModalElement(documentTarget)
+    body.append(app)
+    app.append(background, dialog)
+    background.append(trigger)
+    dialog.append(first, last)
+    dialog.focusables = [first, last]
+    trigger.focus()
+    let closeCalls = 0
+
+    const cleanup = installModalFocusController({
+      dialog: dialog as unknown as HTMLDialogElement,
+      trigger: trigger as unknown as HTMLElement,
+      documentTarget: documentTarget as unknown as Document,
+      onClose: () => {
+        closeCalls += 1
+      }
+    })
+
+    assert.equal(dialog.open, true)
+    assert.equal(documentTarget.activeElement, first)
+    assert.equal(background.inert, true)
+
+    last.focus()
+    assert.equal(dialog.dispatchKey('Tab'), true)
+    assert.equal(documentTarget.activeElement, first)
+
+    first.focus()
+    assert.equal(dialog.dispatchKey('Tab', true), true)
+    assert.equal(documentTarget.activeElement, last)
+
+    assert.equal(dialog.dispatchKey('Escape'), true)
+    assert.equal(closeCalls, 1)
+
+    cleanup()
+    assert.equal(dialog.open, false)
+    assert.equal(background.inert, false)
+    assert.equal(documentTarget.activeElement, trigger)
+  })
+})
+
 describe('AI image task center presentational UI', () => {
   it('renders all filter groups and an accessible search control', () => {
     const html = renderToStaticMarkup(createElement(AiImageTaskFilters, {
@@ -132,6 +257,7 @@ describe('AI image task center presentational UI', () => {
       error: '列表暂时不可用',
       degraded: true,
       nextCursor: 'next-page',
+      group: 'all',
       query: 'tech',
       onSelectTask: () => {},
       onToggleTask: () => {},
@@ -165,6 +291,7 @@ describe('AI image task center presentational UI', () => {
       loading: false,
       error: null,
       degraded: false,
+      group: 'all' as const,
       onSelectTask: () => {},
       onToggleTask: () => {},
       onTogglePage: () => {},
@@ -179,9 +306,16 @@ describe('AI image task center presentational UI', () => {
       ...common,
       query: 'missing'
     }))
+    const grouped = renderToStaticMarkup(createElement(AiImageTaskList, {
+      ...common,
+      group: 'completed',
+      query: ''
+    }))
 
     assert.match(unfiltered, /暂无图片任务/)
     assert.match(filtered, /当前筛选条件下没有任务/)
+    assert.match(grouped, /当前筛选条件下没有任务/)
+    assert.doesNotMatch(grouped, /暂无图片任务/)
   })
 
   it('renders public detail, data-url preview, error diagnostics, and event revisions', () => {
@@ -249,6 +383,45 @@ describe('AI image task center presentational UI', () => {
     assert.match(html, /gemini-image/)
     assert.match(html, /完整请求不可用/)
     assert.match(html, /解密失败/)
+  })
+
+  it('keeps public profile metadata visible when lifecycle is unavailable', () => {
+    const html = renderToStaticMarkup(createElement(AiImageTaskDetail, {
+      task: {
+        ...detail,
+        lifecycle: undefined,
+        lifecycleUnavailableReason: 'decrypt_failed'
+      },
+      events: [],
+      previews: {},
+      loading: false,
+      error: null,
+      pendingAction: null,
+      onCancel: () => {},
+      onRetry: () => {},
+      onLoadMoreEvents: () => {}
+    }))
+
+    assert.match(html, /async-image-v2 \/ 2\.4\.0/)
+    assert.match(html, /生命周期不可用：Profile 快照解密或验证失败/)
+    assert.doesNotMatch(html, /secret\.example|authorization|endpoint|headers/)
+
+    const historicalHtml = renderToStaticMarkup(createElement(AiImageTaskDetail, {
+      task: {
+        ...detail,
+        lifecycle: undefined,
+        lifecycleUnavailableReason: 'historical_profile_not_retained'
+      },
+      events: [],
+      previews: {},
+      loading: false,
+      error: null,
+      pendingAction: null,
+      onCancel: () => {},
+      onRetry: () => {},
+      onLoadMoreEvents: () => {}
+    }))
+    assert.match(historicalHtml, /生命周期不可用：历史 Profile 快照未保留/)
   })
 
   it('shows cancel only for active non-cancelling tasks', () => {
@@ -363,6 +536,7 @@ describe('AI image task center presentational UI', () => {
         loading: false,
         error: null,
         degraded: false,
+        group: 'all',
         query: '',
         onSelectTask: () => {},
         onToggleTask: () => {},
@@ -406,7 +580,7 @@ describe('AI image task center production action helpers', () => {
     )
     assert.deepEqual(imageTaskRetryConfirmation(detail), {
       highRisk: true,
-      title: '确认高风险重试',
+      title: '确认重试',
       message: '当前任务存在计费不确定性，重试可能产生新的图片费用。',
       detail: 'State: unknown\nBilled: unknown\nError code: submit_ambiguous'
     })
@@ -417,9 +591,39 @@ describe('AI image task center production action helpers', () => {
       error: { ...detail.error!, code: 'provider_unavailable', billed: 'no' }
     }), {
       highRisk: false,
-      title: '确认重试图片任务',
-      message: '重试会创建一个新任务，并可能产生新的图片费用。'
+      title: '确认重试',
+      message: '重试可能产生新的图片费用。'
     })
+  })
+
+  it('reports whether retry created a task or resumed the original task', () => {
+    assert.equal(imageTaskRetrySuccessMessage({
+      task: summary,
+      createdNewTask: true
+    }), '已创建重试任务')
+    assert.equal(imageTaskRetrySuccessMessage({
+      task: { ...summary, state: 'running' },
+      createdNewTask: false
+    }), '已恢复任务')
+  })
+
+  it('reports provider and local cancellation scopes separately', () => {
+    assert.equal(imageTaskCancelSuccessMessage({
+      ...summary,
+      cancellation: {
+        scope: 'provider',
+        remoteMayContinue: false,
+        requestedAt: '2026-08-01T09:08:00.000Z'
+      }
+    }), '已向供应商发送取消请求')
+    assert.equal(imageTaskCancelSuccessMessage({
+      ...summary,
+      cancellation: {
+        scope: 'local',
+        remoteMayContinue: true,
+        requestedAt: '2026-08-01T09:08:00.000Z'
+      }
+    }), '已停止 Mulby 本地跟踪，远端任务可能继续执行')
   })
 
   it('sends only the task id when cancelling', async () => {

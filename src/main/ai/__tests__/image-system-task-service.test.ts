@@ -249,6 +249,7 @@ describe('ImageSystemTaskService', () => {
     assert.deepEqual(detail?.lifecycle, {
       mode: 'async', nativePreview: true, cancellable: true
     })
+    assert.equal(detail?.lifecycleUnavailableReason, undefined)
     assert.doesNotMatch(JSON.stringify(detail), /secret\.example|authorization/)
 
     const first = fixture.systemTasks.listEvents({ taskId: 'task-a', limit: 1 })
@@ -298,8 +299,64 @@ describe('ImageSystemTaskService', () => {
     assert.equal(detail?.ownerPluginId, 'plugin-a')
     assert.equal(detail?.fullRequest, undefined)
     assert.equal(detail?.fullRequestUnavailableReason, 'decrypt_failed')
+    assert.equal(detail?.lifecycle, undefined)
+    assert.equal(detail?.lifecycleUnavailableReason, 'decrypt_failed')
+    assert.equal(detail?.profileId, 'test-profile')
+    assert.equal(detail?.profileVersion, '1')
     assert.equal(detail?.sourceExport.available, false)
     assert.equal(detail?.sourceExport.unavailableReason, 'decrypt_failed')
+    assert.doesNotMatch(
+      JSON.stringify(detail),
+      /secret\.example|authorization|endpoint|headers/
+    )
+  })
+
+  it('fails closed when a retained profile lifecycle is invalid', () => {
+    const fixture = createSystemTaskFixture()
+    fixture.db.prepare(
+      'UPDATE ai_image_tasks SET profile_snapshot_encrypted = ? WHERE task_id = ?'
+    ).run(
+      fixture.codec.encrypt(JSON.stringify({
+        capabilities: {
+          lifecycle: {
+            mode: 'async',
+            nativePreview: true,
+            cancellable: 'yes'
+          }
+        },
+        endpoint: 'https://secret-profile.example/images',
+        headers: { authorization: 'private-profile-token' }
+      })),
+      'task-a'
+    )
+
+    const detail = fixture.systemTasks.getDetail({ taskId: 'task-a' })
+
+    assert.equal(detail?.lifecycle, undefined)
+    assert.equal(detail?.lifecycleUnavailableReason, 'decrypt_failed')
+    assert.equal(detail?.profileId, 'test-profile')
+    assert.equal(detail?.profileVersion, '1')
+    assert.doesNotMatch(
+      JSON.stringify(detail),
+      /secret-profile|private-profile-token|endpoint|headers/
+    )
+  })
+
+  it('distinguishes a historical task with no retained profile snapshot', () => {
+    const fixture = createSystemTaskFixture()
+    fixture.db.prepare(
+      'UPDATE ai_image_tasks SET profile_snapshot_encrypted = ? WHERE task_id = ?'
+    ).run(Buffer.alloc(0), 'task-a')
+
+    const detail = fixture.systemTasks.getDetail({ taskId: 'task-a' })
+
+    assert.equal(detail?.lifecycle, undefined)
+    assert.equal(
+      detail?.lifecycleUnavailableReason,
+      'historical_profile_not_retained'
+    )
+    assert.equal(detail?.profileId, 'test-profile')
+    assert.equal(detail?.profileVersion, '1')
   })
 
   it('reports retained-source availability without exposing source URLs', () => {

@@ -215,15 +215,20 @@ export class ImageSystemTaskService {
     } catch {
       detail.fullRequestUnavailableReason = 'decrypt_failed'
     }
-    try {
-      const profile = objectValue(JSON.parse(
-        this.deps.codec.decrypt(record.profileSnapshotEncrypted)
-      ))
-      const capabilities = objectValue(profile?.capabilities)
-      const lifecycle = publicLifecycle(capabilities?.lifecycle)
-      if (lifecycle) detail.lifecycle = lifecycle
-    } catch {
-      // The public summary remains usable when a historical snapshot cannot decrypt.
+    if (record.profileSnapshotEncrypted.length === 0) {
+      detail.lifecycleUnavailableReason = 'historical_profile_not_retained'
+    } else {
+      try {
+        const profile = objectValue(JSON.parse(
+          this.deps.codec.decrypt(record.profileSnapshotEncrypted)
+        ))
+        const capabilities = objectValue(profile?.capabilities)
+        const lifecycle = publicLifecycle(capabilities?.lifecycle)
+        if (!lifecycle) throw new Error('invalid profile lifecycle snapshot')
+        detail.lifecycle = lifecycle
+      } catch {
+        detail.lifecycleUnavailableReason = 'decrypt_failed'
+      }
     }
     return detail
   }

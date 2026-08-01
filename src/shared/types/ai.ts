@@ -688,6 +688,9 @@ export interface AiImageSystemTaskDetail
   fullRequest?: AiImageRequest
   fullRequestUnavailableReason?: 'decrypt_failed'
   lifecycle?: AiImageCapabilities['lifecycle']
+  lifecycleUnavailableReason?:
+    | 'decrypt_failed'
+    | 'historical_profile_not_retained'
   sourceExport: {
     available: boolean
     urlCount: number
