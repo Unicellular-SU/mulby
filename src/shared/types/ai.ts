@@ -625,6 +625,65 @@ export interface AiImageTaskEvent {
   timestamp: number
 }
 
+export interface AiImageSystemTaskSummary extends AiImageTask {
+  ownerPluginId: string
+  providerId: string
+  profileId: string
+  profileVersion: string
+  bindingId?: string
+  adapter: { id: string; version: string }
+  resolution?: ImageProtocolResolutionDiagnostic
+}
+
+export type AiImageSystemTaskUnavailableReason =
+  | 'historical_source_not_retained'
+  | 'provider_returned_no_urls'
+  | 'task_not_completed'
+  | 'decrypt_failed'
+
+export interface AiImageSystemTaskDetail
+  extends AiImageSystemTaskSummary {
+  fullRequest?: AiImageRequest
+  fullRequestUnavailableReason?: 'decrypt_failed'
+  lifecycle?: AiImageCapabilities['lifecycle']
+  sourceExport: {
+    available: boolean
+    urlCount: number
+    unavailableReason?: AiImageSystemTaskUnavailableReason
+  }
+}
+
+export interface AiImageSystemTaskEvent {
+  eventId: string
+  taskId: string
+  revision: number
+  type: AiImageTaskEvent['type']
+  state: AiImageTaskState
+  progress?: number
+  preview?: {
+    available: boolean
+    index?: number
+    mimeType?: string
+  }
+  artifact?: AiImageArtifact
+  error?: AiImageTaskError
+  usage?: AiImageUsage
+  timestamp: number
+}
+
+export interface AiImageSystemTaskEventPage {
+  events: AiImageSystemTaskEvent[]
+  nextCursor?: string
+}
+
+export interface AiImageArtifactPreview {
+  artifactId: string
+  mimeType: 'image/webp'
+  width?: number
+  height?: number
+  dataUrl: string
+}
+
 export interface AiImageValidationIssue {
   code: AiImageTaskErrorCode
   message: string

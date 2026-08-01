@@ -51,6 +51,7 @@ import {
   type ImageSqliteLike
 } from './task-store'
 import { ImageTaskWorker } from './task-worker'
+import { ImageSystemTaskService } from './system-task-service'
 import {
   assertImageUrlAllowed,
   fetchImageUrl
@@ -159,6 +160,7 @@ export interface CreateImagePlatformOptions {
 export interface ImagePlatform {
   store: ImageTaskStore
   tasks: ImageTaskService
+  systemTasks: ImageSystemTaskService
   worker: ImageTaskWorker
   listProfileIds(): string[]
   start(): Promise<void>
@@ -890,6 +892,12 @@ export function createImagePlatform(
       }
     }
   })
+  const systemTasks = new ImageSystemTaskService({
+    store,
+    tasks,
+    codec: options.secretCodec,
+    attachmentStore: options.attachmentStore
+  })
   const worker = new ImageTaskWorker({ store, service: tasks })
 
   // describe/validate 与 submit 共用同一个 resolver；解析诊断（已脱敏为
@@ -978,6 +986,7 @@ export function createImagePlatform(
   return {
     store,
     tasks,
+    systemTasks,
     worker,
     listProfileIds: listAvailableImageProfileIds,
     start,

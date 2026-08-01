@@ -1098,6 +1098,38 @@ export class ImageTaskStore {
       })
   }
 
+  listEventsPage(input: {
+    taskId: string
+    afterRevision?: number
+    limit: number
+  }): ImageTaskEventRecord[] {
+    const limit = Number.isFinite(input.limit)
+      ? Math.max(1, Math.min(101, Math.floor(input.limit)))
+      : 1
+    const afterRevision = Number.isFinite(input.afterRevision)
+      ? Math.max(-1, Math.floor(input.afterRevision as number))
+      : -1
+    return this.db
+      .prepare(
+        `SELECT * FROM ai_image_task_events
+         WHERE task_id = ? AND revision > ?
+         ORDER BY revision ASC
+         LIMIT ?`
+      )
+      .all(input.taskId, afterRevision, limit)
+      .map((value) => {
+        const row = value as Record<string, unknown>
+        return {
+          eventId: String(row.event_id),
+          taskId: String(row.task_id),
+          revision: Number(row.revision),
+          type: String(row.type) as AiImageTaskEvent['type'],
+          payloadJson: String(row.payload_json),
+          createdAt: Number(row.created_at)
+        }
+      })
+  }
+
   publishEvent(
     taskId: string,
     input: {
@@ -1296,6 +1328,28 @@ export class ImageTaskStore {
           createdAt: new Date(Number(row.created_at)).toISOString()
         }
       })
+  }
+
+  getArtifact(taskId: string, artifactId: string): ImageArtifactRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM ai_image_artifacts
+         WHERE task_id = ? AND artifact_id = ?`
+      )
+      .get(taskId, artifactId) as Record<string, unknown> | undefined
+    if (!row) return null
+    return {
+      artifactId: String(row.artifact_id),
+      taskId: String(row.task_id),
+      attachmentId: String(row.attachment_id),
+      relativePath: String(row.relative_path),
+      mimeType: String(row.mime_type),
+      size: Number(row.size),
+      width: optionalNumber(row.width),
+      height: optionalNumber(row.height),
+      sha256: String(row.sha256),
+      createdAt: new Date(Number(row.created_at)).toISOString()
+    }
   }
 
   listRecoverable(): ImageTaskRecord[] {
