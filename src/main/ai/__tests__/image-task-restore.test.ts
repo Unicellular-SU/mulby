@@ -3,6 +3,50 @@ import { describe, it } from 'node:test'
 import { createImageTaskHarness } from './helpers/image-task-harness'
 
 describe('image task restart recovery', () => {
+  it('restores a lookup-protected sentinel by reconciling without resubmission', async () => {
+    const harness = createImageTaskHarness({
+      autoRun: false,
+      submissionSafety: 'lookup'
+    })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    harness.store.transition(task.taskId, ['queued'], {
+      state: 'submitting'
+    })
+    harness.store.markSubmitStarted(task.taskId)
+
+    await harness.service.restore()
+
+    assert.equal(harness.store.get(task.taskId)?.state, 'reconciling')
+    assert.equal(harness.submitCalls, 0)
+  })
+
+  it('restores a strong-idempotency sentinel with the same task identity', async () => {
+    const harness = createImageTaskHarness({
+      autoRun: false,
+      submissionSafety: 'idempotency'
+    })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    harness.store.transition(task.taskId, ['queued'], {
+      state: 'submitting'
+    })
+    harness.store.markSubmitStarted(task.taskId)
+
+    await harness.service.restore()
+
+    assert.equal(harness.store.get(task.taskId)?.state, 'completed')
+    assert.equal(harness.store.get(task.taskId)?.submitAttempt, 1)
+    assert.equal(harness.submitCalls, 1)
+    assert.deepEqual(harness.submitTaskIds, [task.taskId])
+    assert.equal(
+      harness.store.get(task.taskId)?.correlationId,
+      task.taskId
+    )
+  })
+
   it('restores a submitted task by polling its pinned handle', async () => {
     const harness = createImageTaskHarness({
       asyncSubmit: true,

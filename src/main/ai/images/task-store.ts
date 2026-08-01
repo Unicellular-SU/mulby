@@ -855,6 +855,22 @@ export class ImageTaskStore {
     return Number(result.changes || 0) === 1
   }
 
+  incrementSubmitAttempt(
+    taskId: string,
+    expectedAttempt: number
+  ): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE ai_image_tasks
+         SET submit_attempt = submit_attempt + 1, updated_at = ?
+         WHERE task_id = ?
+           AND state = 'submitting'
+           AND submit_attempt = ?`
+      )
+      .run(this.now(), taskId, expectedAttempt)
+    return Number(result.changes || 0) === 1
+  }
+
   transition(
     taskId: string,
     fromStates: AiImageTaskState[],

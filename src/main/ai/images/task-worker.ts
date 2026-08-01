@@ -2,6 +2,7 @@ import type { ImageTaskService } from './task-service'
 import type { ImageTaskRecord, ImageTaskStore } from './task-store'
 
 const WORKER_STATES = new Set([
+  'reconciling',
   'submitted',
   'running',
   'cancelling',

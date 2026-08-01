@@ -11,6 +11,7 @@ import type {
   RemoteAttachmentRef
 } from '../../attachments'
 import type {
+  AdapterRecoveryResult,
   AdapterSubmitResult,
   ProviderTaskHandle
 } from '../../images/adapter'
@@ -50,6 +51,7 @@ interface HarnessOptions {
   attachmentSize?: number
   attachmentBytes?: Buffer
   maxBytesPerImage?: number
+  submissionSafety?: 'lookup' | 'idempotency' | 'none'
 }
 
 class HarnessAttachmentStore implements AttachmentStoreLike {
@@ -129,14 +131,18 @@ export interface ImageTaskHarness {
   request: AiImageRequest
   editRequest: AiImageRequest
   submitCalls: number
+  submitTaskIds: string[]
+  recoverCalls: number
   pollCalls: number
   cancelCalls: number
   pollResults: Array<ImageTaskLifecycleResult | Error>
+  recoverResults: Array<AdapterRecoveryResult | Error>
   cancelResults: Array<ImageTaskLifecycleResult | Error>
   persistOutputErrors: Error[]
   onSubmit: () => AdapterSubmitResult | Promise<AdapterSubmitResult>
   onUpload: () => ImageInputUploadResult | Promise<ImageInputUploadResult>
   asyncHandle: ProviderTaskHandle
+  failSubmitAfterDispatch(): void
   restart(): ImageTaskHarness
   dumpDatabaseText(): string
 }
@@ -196,9 +202,12 @@ function buildHarness(
   }
   const controls = {
     submitCalls: 0,
+    submitTaskIds: [] as string[],
+    recoverCalls: 0,
     pollCalls: 0,
     cancelCalls: 0,
     pollResults: [] as Array<ImageTaskLifecycleResult | Error>,
+    recoverResults: [] as Array<AdapterRecoveryResult | Error>,
     cancelResults: [] as Array<ImageTaskLifecycleResult | Error>,
     persistOutputErrors: [] as Error[],
     asyncHandle: {
@@ -240,6 +249,24 @@ function buildHarness(
         : 'openai-images'
   )
   if (options.uploadTransport) profile.request.editTransport = 'uploads'
+  if (options.submissionSafety === 'lookup') {
+    profile.submissionSafety = {
+      mode: 'lookup',
+      requestTarget: 'business_id',
+      recoverEndpoint: '/images/generations/{recoveryId}',
+      recoverIdSource: 'task.id',
+      consistencyWindowMs: 30_000,
+      authoritativeNotFound: true
+    }
+  } else if (options.submissionSafety === 'idempotency') {
+    profile.submissionSafety = {
+      mode: 'idempotency',
+      location: 'header',
+      target: 'Idempotency-Key'
+    }
+  } else if (options.submissionSafety === 'none') {
+    profile.submissionSafety = { mode: 'none' }
+  }
   if (options.maxBytesPerImage !== undefined) {
     profile.capabilities.input.maxBytesPerImage = options.maxBytesPerImage
   }
@@ -274,16 +301,25 @@ function buildHarness(
     store,
     codec,
     attachmentStore,
+    wait: async () => undefined,
     randomId: () => {
       shared.taskCounter.value += 1
       return `task-${shared.taskCounter.value}`
     },
     resolveExecution: () => execution,
-    executeSubmit: async () => {
+    executeSubmit: async (_plan, context) => {
       controls.submitCalls += 1
+      controls.submitTaskIds.push(context.taskId)
       return await (controls.onSubmit as () =>
         | AdapterSubmitResult
         | Promise<AdapterSubmitResult>)()
+    },
+    recoverTask: async () => {
+      controls.recoverCalls += 1
+      const result = controls.recoverResults.shift()
+      if (!result) return { kind: 'pending', retryAfterMs: 1_000 }
+      if (result instanceof Error) throw result
+      return result
     },
     pollTask: async () => {
       controls.pollCalls += 1
@@ -363,6 +399,10 @@ function buildHarness(
     get submitCalls() {
       return controls.submitCalls
     },
+    submitTaskIds: controls.submitTaskIds,
+    get recoverCalls() {
+      return controls.recoverCalls
+    },
     get pollCalls() {
       return controls.pollCalls
     },
@@ -370,6 +410,7 @@ function buildHarness(
       return controls.cancelCalls
     },
     pollResults: controls.pollResults,
+    recoverResults: controls.recoverResults,
     cancelResults: controls.cancelResults,
     persistOutputErrors: controls.persistOutputErrors,
     get onSubmit() {
@@ -393,6 +434,13 @@ function buildHarness(
     },
     set asyncHandle(value) {
       controls.asyncHandle = value
+    },
+    failSubmitAfterDispatch() {
+      controls.onSubmit = () => {
+        throw Object.assign(new Error('connection closed'), {
+          dispatched: true
+        })
+      }
     },
     restart() {
       return buildHarness(options, shared)

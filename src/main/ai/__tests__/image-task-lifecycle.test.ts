@@ -3,6 +3,203 @@ import { describe, it } from 'node:test'
 import { createImageTaskHarness } from './helpers/image-task-harness'
 
 describe('image task lifecycle', () => {
+  it('reconciles an ambiguous lookup submission without resubmitting', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'lookup'
+    })
+    harness.failSubmitAfterDispatch()
+    harness.recoverResults.push({
+      kind: 'found',
+      result: {
+        kind: 'async',
+        handle: harness.asyncHandle
+      }
+    })
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(task.state, 'reconciling')
+
+    await harness.worker.runOnce()
+    assert.equal(harness.store.get(task.taskId)?.state, 'submitted')
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.recoverCalls, 1)
+  })
+
+  it('keeps early lookup absence reconciling', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'lookup'
+    })
+    harness.failSubmitAfterDispatch()
+    harness.recoverResults.push({ kind: 'pending', retryAfterMs: 1_000 })
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    await harness.worker.runOnce()
+
+    assert.equal(harness.store.get(task.taskId)?.state, 'reconciling')
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.recoverCalls, 1)
+  })
+
+  it('marks authoritative absence safe without automatic submission', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'lookup'
+    })
+    harness.failSubmitAfterDispatch()
+    harness.recoverResults.push({ kind: 'not_found_authoritative' })
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    await harness.worker.runUntilIdle()
+
+    assert.equal(harness.store.get(task.taskId)?.state, 'safe_to_retry')
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.recoverCalls, 1)
+  })
+
+  it('allows explicit replacement of authoritative absence without risk confirmation', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'lookup'
+    })
+    harness.failSubmitAfterDispatch()
+    harness.recoverResults.push({ kind: 'not_found_authoritative' })
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    await harness.worker.runUntilIdle()
+    harness.onSubmit = () => ({
+      kind: 'completed',
+      outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+    })
+
+    const retried = await harness.service.retry(
+      { taskId: task.taskId },
+      { ownerPluginId: 'plugin-a' }
+    )
+
+    assert.equal(retried.createdNewTask, true)
+    assert.notEqual(retried.task.taskId, task.taskId)
+    assert.equal(retried.task.state, 'completed')
+    assert.equal(harness.submitCalls, 2)
+  })
+
+  it('keeps no-guarantee ambiguous submissions unknown', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'none'
+    })
+    harness.failSubmitAfterDispatch()
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    assert.equal(task.state, 'unknown')
+    assert.equal(harness.recoverCalls, 0)
+    assert.equal(harness.submitCalls, 1)
+  })
+
+  it('retries an ambiguous strong-idempotency submit with the same task identity', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'idempotency'
+    })
+    harness.onSubmit = () => {
+      if (harness.submitCalls === 1) {
+        throw Object.assign(new Error('connection closed'), {
+          dispatched: true
+        })
+      }
+      return {
+        kind: 'completed',
+        outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+      }
+    }
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    const record = harness.store.get(task.taskId)
+
+    assert.equal(record?.state, 'completed')
+    assert.equal(record?.submitAttempt, 1)
+    assert.equal(record?.correlationId, task.taskId)
+    assert.deepEqual(harness.submitTaskIds, [task.taskId, task.taskId])
+  })
+
+  it('bounds repeated strong-idempotency submission attempts', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'idempotency'
+    })
+    harness.failSubmitAfterDispatch()
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    const record = harness.store.get(task.taskId)
+
+    assert.equal(record?.state, 'unknown')
+    assert.equal(record?.submitAttempt, 2)
+    assert.equal(harness.submitCalls, 3)
+    assert.deepEqual(harness.submitTaskIds, [
+      task.taskId,
+      task.taskId,
+      task.taskId
+    ])
+  })
+
+  it('completes from a recovered lookup result without another submission', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'lookup'
+    })
+    harness.failSubmitAfterDispatch()
+    harness.recoverResults.push({
+      kind: 'found',
+      result: {
+        kind: 'completed',
+        outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+      }
+    })
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    await harness.worker.runUntilIdle()
+
+    assert.equal(harness.store.get(task.taskId)?.state, 'completed')
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.recoverCalls, 1)
+  })
+
+  it('marks a non-retryable lookup failure unknown', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'lookup'
+    })
+    harness.failSubmitAfterDispatch()
+    harness.recoverResults.push({
+      kind: 'failed',
+      error: {
+        code: 'reconcile_failed',
+        phase: 'poll',
+        message: 'lookup rejected',
+        retryable: false,
+        billed: 'unknown'
+      }
+    })
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    await harness.worker.runUntilIdle()
+
+    const record = harness.store.get(task.taskId)
+    assert.equal(record?.state, 'unknown')
+    assert.equal(JSON.parse(record?.errorJson || '{}').code, 'reconcile_failed')
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.recoverCalls, 1)
+  })
+
   it('keeps an in-flight sync submission reconcilable after local cancellation', async () => {
     const harness = createImageTaskHarness()
     let resolveSubmit:

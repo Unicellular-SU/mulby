@@ -146,6 +146,7 @@ export interface ImageTaskServiceDependencies {
   artifactTempDir?: string
   randomId?: () => string
   now?: () => number
+  wait?: (delayMs: number) => Promise<void>
   eventHub?: ImageEventHub
 }
 
@@ -160,6 +161,12 @@ const SETTLED_STATES = new Set<AiImageTaskState>([
   'unknown',
   'safe_to_retry'
 ])
+
+const MAX_IDEMPOTENT_SUBMIT_ATTEMPTS = 2
+
+function idempotentSubmitDelay(attempt: number): number {
+  return Math.min(2_000, 250 * 2 ** Math.max(0, attempt - 1))
+}
 
 function resolveEndpoint(
   baseURL: string | undefined,
@@ -229,7 +236,11 @@ export class ImageTaskService {
   private readonly submissionLocks = new Map<string, Promise<void>>()
   private readonly pendingHandles = new Map<
     string,
-    { handle: ProviderTaskHandle; execution: ResolvedImageExecution }
+    {
+      handle: ProviderTaskHandle
+      execution: ResolvedImageExecution
+      fromStates: AiImageTaskState[]
+    }
   >()
 
   constructor(private readonly deps: ImageTaskServiceDependencies) {
@@ -621,7 +632,8 @@ export class ImageTaskService {
   private async persistAsyncHandle(
     taskId: string,
     handle: ProviderTaskHandle,
-    execution: ResolvedImageExecution
+    execution: ResolvedImageExecution,
+    fromStates: AiImageTaskState[] = ['submitting']
   ): Promise<boolean> {
     const patch = {
       state: 'submitted' as const,
@@ -638,7 +650,7 @@ export class ImageTaskService {
     }
     const persisted = this.deps.store.transition(
       taskId,
-      ['submitting'],
+      fromStates,
       patch
     )
     const current = persisted ? null : this.deps.store.get(taskId)
@@ -649,7 +661,11 @@ export class ImageTaskService {
       this.pendingHandles.delete(taskId)
       return true
     }
-    this.pendingHandles.set(taskId, { handle, execution })
+    this.pendingHandles.set(taskId, {
+      handle,
+      execution,
+      fromStates
+    })
     return false
   }
 
@@ -663,7 +679,8 @@ export class ImageTaskService {
         await this.persistAsyncHandle(
           taskId,
           pending.handle,
-          pending.execution
+          pending.execution,
+          pending.fromStates
         )
       } catch {
         // Keep the accepted handle in memory for the worker's next wake.
@@ -811,6 +828,144 @@ export class ImageTaskService {
   async processPendingTask(taskId: string): Promise<void> {
     const record = this.deps.store.get(taskId)
     if (!record) return
+    if (record.state === 'reconciling') {
+      const { request, execution } = await this.loadExecution(record)
+      if (!this.deps.recoverTask) {
+        this.deps.store.transition(taskId, ['reconciling'], {
+          state: 'unknown',
+          billed: 'unknown',
+          nextPollAt: null,
+          errorJson: JSON.stringify({
+            code: 'reconcile_failed',
+            phase: 'poll',
+            message: 'Image task reconciliation is not configured',
+            retryable: false,
+            billed: 'unknown'
+          } satisfies AiImageTaskError)
+        })
+        return
+      }
+      let outcome: AdapterRecoveryResult
+      try {
+        outcome = await this.deps.recoverTask({
+          taskId,
+          correlationId: record.correlationId,
+          request,
+          elapsedMs: Math.max(
+            0,
+            this.now() - (record.reconcileStartedAt ?? record.updatedAt)
+          ),
+          execution
+        })
+      } catch (error) {
+        const classified = classifyImageError(error, { phase: 'poll' })
+        if (classified.retryable) {
+          const attempt = record.pollAttempt + 1
+          this.deps.store.transition(taskId, ['reconciling'], {
+            state: 'reconciling',
+            nextPollAt: this.now() + this.pollDelay(attempt),
+            pollAttempt: attempt,
+            errorJson: JSON.stringify({
+              ...classified,
+              code: 'reconcile_failed',
+              billed: 'unknown'
+            })
+          })
+          return
+        }
+        this.deps.store.transition(taskId, ['reconciling'], {
+          state: 'unknown',
+          billed: 'unknown',
+          nextPollAt: null,
+          errorJson: JSON.stringify({
+            ...classified,
+            code: 'reconcile_failed',
+            retryable: false,
+            billed: 'unknown'
+          })
+        })
+        return
+      }
+      if (outcome.kind === 'pending') {
+        const attempt = record.pollAttempt + 1
+        this.deps.store.transition(taskId, ['reconciling'], {
+          state: 'reconciling',
+          nextPollAt:
+            this.now() +
+            this.pollDelay(attempt, outcome.retryAfterMs),
+          pollAttempt: attempt
+        })
+        return
+      }
+      if (outcome.kind === 'not_found_authoritative') {
+        this.deps.store.transition(taskId, ['reconciling'], {
+          state: 'safe_to_retry',
+          billed: 'no',
+          nextPollAt: null,
+          errorJson: null
+        })
+        return
+      }
+      if (outcome.kind === 'failed') {
+        if (outcome.error.retryable) {
+          const attempt = record.pollAttempt + 1
+          this.deps.store.transition(taskId, ['reconciling'], {
+            state: 'reconciling',
+            nextPollAt: this.now() + this.pollDelay(attempt),
+            pollAttempt: attempt,
+            errorJson: JSON.stringify({
+              ...outcome.error,
+              code: 'reconcile_failed',
+              billed: 'unknown'
+            })
+          })
+          return
+        }
+        this.deps.store.transition(taskId, ['reconciling'], {
+          state: 'unknown',
+          billed: 'unknown',
+          nextPollAt: null,
+          errorJson: JSON.stringify({
+            ...outcome.error,
+            code: 'reconcile_failed',
+            retryable: false,
+            billed: 'unknown'
+          })
+        })
+        return
+      }
+      if (outcome.result.kind === 'async') {
+        this.pendingHandles.set(taskId, {
+          handle: outcome.result.handle,
+          execution,
+          fromStates: ['reconciling']
+        })
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            if (
+              await this.persistAsyncHandle(
+                taskId,
+                outcome.result.handle,
+                execution,
+                ['reconciling']
+              )
+            ) {
+              break
+            }
+          } catch {
+            // Keep the recovered handle in memory and never submit again.
+          }
+        }
+        return
+      }
+      await this.completeOutputs({
+        record,
+        execution,
+        outputs: outcome.result.outputs,
+        fromStates: ['reconciling']
+      })
+      return
+    }
     if (record.state === 'downloading') {
       const existing = this.deps.store.listArtifacts(taskId)
       if (existing.length >= this.expectedArtifactCount(record)) {
@@ -977,10 +1132,27 @@ export class ImageTaskService {
 
   private async executeSubmission(taskId: string): Promise<void> {
     const record = this.deps.store.get(taskId)
-    if (!record || record.state !== 'queued' || record.submitStartedAt) return
+    if (!record) return
+    const resumingIdempotentSubmit =
+      record.state === 'submitting' &&
+      record.submitStartedAt !== undefined &&
+      record.providerTaskIdEncrypted === undefined
+    if (
+      !resumingIdempotentSubmit &&
+      (record.state !== 'queued' || record.submitStartedAt !== undefined)
+    ) {
+      return
+    }
     const owner = { ownerPluginId: record.ownerPluginId }
     const { request, execution } = await this.loadExecution(record)
+    const safety = execution.profile.profile.submissionSafety || {
+      mode: 'none' as const
+    }
+    if (resumingIdempotentSubmit && safety.mode !== 'idempotency') {
+      return
+    }
     if (
+      !resumingIdempotentSubmit &&
       !this.deps.store.transition(taskId, ['queued'], {
         state: 'preparing'
       })
@@ -996,7 +1168,7 @@ export class ImageTaskService {
         ((value) => this.defaultPrepareInputs(value))
       )({ taskId, request, owner, execution })
       const context: AdapterSubmitContext = {
-        taskId,
+        taskId: record.correlationId,
         request: {
           ...request,
           model: providerImageModelId(request.model)
@@ -1020,48 +1192,130 @@ export class ImageTaskService {
             billed: 'unknown'
           }
         : classified
-      this.deps.store.transition(taskId, ['preparing'], {
-        state: ambiguousUpload ? 'blocked' : 'failed',
-        billed: blockedError.billed,
-        errorJson: JSON.stringify(blockedError),
-        completedAt: ambiguousUpload ? null : this.now()
-      })
-      return
-    }
-
-    if (
-      !this.deps.store.transition(taskId, ['preparing'], {
-        state: 'submitting'
-      })
-    ) {
-      return
-    }
-    if (!this.deps.store.markSubmitStarted(taskId)) return
-
-    let result: AdapterSubmitResult
-    try {
-      result = await this.deps.executeSubmit(plan, {
+      this.deps.store.transition(
         taskId,
-        request,
-        execution
-      })
-    } catch (error) {
-      const classified = classifyImageError(error, { phase: 'submit' })
-      this.deps.store.transition(taskId, ['submitting'], {
-        state:
-          classified.code === 'submit_ambiguous' ? 'unknown' : 'failed',
-        billed: classified.billed,
-        errorJson: JSON.stringify(classified),
-        completedAt:
-          classified.code === 'submit_ambiguous' ? null : this.now()
-      })
+        [resumingIdempotentSubmit ? 'submitting' : 'preparing'],
+        {
+          state: ambiguousUpload ? 'blocked' : 'failed',
+          billed: blockedError.billed,
+          errorJson: JSON.stringify(blockedError),
+          completedAt: ambiguousUpload ? null : this.now()
+        }
+      )
       return
+    }
+
+    if (!resumingIdempotentSubmit) {
+      if (
+        !this.deps.store.transition(taskId, ['preparing'], {
+          state: 'submitting'
+        })
+      ) {
+        return
+      }
+      if (!this.deps.store.markSubmitStarted(taskId)) return
+    }
+
+    let submitAttempt = record.submitAttempt
+    if (resumingIdempotentSubmit) {
+      if (submitAttempt >= MAX_IDEMPOTENT_SUBMIT_ATTEMPTS) {
+        this.deps.store.transition(taskId, ['submitting'], {
+          state: 'unknown',
+          billed: 'unknown',
+          errorJson: JSON.stringify({
+            code: 'submit_ambiguous',
+            phase: 'submit',
+            message:
+              'Image submission remains ambiguous after bounded idempotent retries',
+            retryable: true,
+            billed: 'unknown'
+          } satisfies AiImageTaskError)
+        })
+        return
+      }
+      if (
+        !this.deps.store.incrementSubmitAttempt(taskId, submitAttempt)
+      ) {
+        return
+      }
+      submitAttempt += 1
+      await (
+        this.deps.wait ||
+        ((delayMs: number) =>
+          new Promise<void>((resolvePromise) =>
+            setTimeout(resolvePromise, delayMs)
+          ))
+      )(idempotentSubmitDelay(submitAttempt))
+    }
+    let result: AdapterSubmitResult | undefined
+    while (!result) {
+      try {
+        result = await this.deps.executeSubmit(plan, {
+          taskId,
+          request,
+          execution
+        })
+      } catch (error) {
+        const classified = classifyImageError(error, { phase: 'submit' })
+        if (
+          classified.code === 'submit_ambiguous' &&
+          safety.mode === 'lookup'
+        ) {
+          const now = this.now()
+          this.deps.store.transition(taskId, ['submitting'], {
+            state: 'reconciling',
+            billed: 'unknown',
+            reconcileStartedAt: now,
+            nextPollAt: now,
+            errorJson: JSON.stringify(classified),
+            completedAt: null
+          })
+          return
+        }
+        if (
+          classified.code === 'submit_ambiguous' &&
+          safety.mode === 'idempotency' &&
+          submitAttempt < MAX_IDEMPOTENT_SUBMIT_ATTEMPTS
+        ) {
+          if (
+            !this.deps.store.incrementSubmitAttempt(
+              taskId,
+              submitAttempt
+            )
+          ) {
+            return
+          }
+          submitAttempt += 1
+          await (
+            this.deps.wait ||
+            ((delayMs: number) =>
+              new Promise<void>((resolvePromise) =>
+                setTimeout(resolvePromise, delayMs)
+              ))
+          )(idempotentSubmitDelay(submitAttempt))
+          continue
+        }
+        this.deps.store.transition(taskId, ['submitting'], {
+          state:
+            classified.code === 'submit_ambiguous'
+              ? 'unknown'
+              : 'failed',
+          billed: classified.billed,
+          errorJson: JSON.stringify(classified),
+          completedAt:
+            classified.code === 'submit_ambiguous'
+              ? null
+              : this.now()
+        })
+        return
+      }
     }
 
     if (result.kind === 'async') {
       this.pendingHandles.set(taskId, {
         handle: result.handle,
-        execution
+        execution,
+        fromStates: ['submitting']
       })
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
@@ -1352,7 +1606,8 @@ export class ImageTaskService {
     if (
       record.state === 'queued' ||
       record.state === 'preparing' ||
-      record.state === 'submitting'
+      record.state === 'submitting' ||
+      record.state === 'reconciling'
     ) {
       throw new Error(
         'Cannot replace an active image task while submission is in progress'
@@ -1410,7 +1665,11 @@ export class ImageTaskService {
       }
     }
 
-    if (record.billed !== 'no' && !input.confirmBillableRisk) {
+    if (
+      record.state !== 'safe_to_retry' &&
+      record.billed !== 'no' &&
+      !input.confirmBillableRisk
+    ) {
       throw new Error(
         'confirmBillableRisk=true is required to replace this image task'
       )
@@ -1449,18 +1708,50 @@ export class ImageTaskService {
             record.state === 'preparing' ||
             record.state === 'submitting')
         ) {
-          this.deps.store.transition(record.taskId, [record.state], {
-            state: 'unknown',
-            billed: 'unknown',
-            errorJson: JSON.stringify({
-              code: 'submit_ambiguous',
-              phase: 'submit',
-              message:
-                'Image submission may have reached the provider; automatic resubmission is disabled',
-              retryable: true,
-              billed: 'unknown'
-            } satisfies AiImageTaskError)
-          })
+          const { execution } = await this.loadExecution(record)
+          const safety =
+            execution.profile.profile.submissionSafety || {
+              mode: 'none' as const
+            }
+          if (safety.mode === 'lookup') {
+            const now = this.now()
+            this.deps.store.transition(record.taskId, [record.state], {
+              state: 'reconciling',
+              billed: 'unknown',
+              reconcileStartedAt: record.reconcileStartedAt ?? now,
+              nextPollAt: now,
+              errorJson: JSON.stringify({
+                code: 'submit_ambiguous',
+                phase: 'submit',
+                message:
+                  'Image submission may have reached the provider; recovering by stable business ID',
+                retryable: true,
+                billed: 'unknown'
+              } satisfies AiImageTaskError)
+            })
+          } else if (safety.mode === 'idempotency') {
+            if (record.state !== 'submitting') {
+              this.deps.store.transition(
+                record.taskId,
+                [record.state],
+                { state: 'submitting' }
+              )
+            }
+            await this.runSubmission(record.taskId)
+          } else {
+            this.deps.store.transition(record.taskId, [record.state], {
+              state: 'unknown',
+              billed: 'unknown',
+              errorJson: JSON.stringify({
+                code: 'submit_ambiguous',
+                phase: 'submit',
+                message:
+                  'Image submission may have reached the provider; automatic resubmission is disabled',
+                retryable: true,
+                billed: 'unknown'
+              } satisfies AiImageTaskError)
+            })
+          }
         } else if (
           !record.submitStartedAt &&
           (record.state === 'queued' ||
