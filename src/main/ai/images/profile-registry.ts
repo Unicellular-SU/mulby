@@ -9,6 +9,7 @@ import type {
 import type {
   AiImageProtocolBinding,
   AiImageProviderProfile,
+  AiImageRequestMappingV2,
   ResolvedImageProfile
 } from './provider-profile'
 import {
@@ -307,25 +308,25 @@ function cloneCapabilities(source: AiImageCapabilities): AiImageCapabilities {
 }
 
 function cloneProfile(source: AiImageProviderProfile): AiImageProviderProfile {
-  return {
-    ...source,
-    capabilities: cloneCapabilities(source.capabilities),
-    endpoints: { ...source.endpoints },
-    request: { ...source.request },
-    response: {
-      ...source.response,
-      outputsPaths: source.response.outputsPaths
-        ? [...source.response.outputsPaths]
-        : undefined
-    },
-    statusMapping: source.statusMapping
-      ? { ...source.statusMapping }
-      : undefined,
-    errorRules: source.errorRules?.map((rule) => ({ ...rule })),
-    allowedControlOrigins: source.allowedControlOrigins
-      ? [...source.allowedControlOrigins]
-      : undefined
+  return JSON.parse(JSON.stringify(source)) as AiImageProviderProfile
+}
+
+function applyBindingRequestOverrides(
+  profile: AiImageProviderProfile,
+  overrides: NonNullable<AiImageProtocolBinding['requestOverrides']>
+): void {
+  const request = profile.request as unknown as Partial<AiImageRequestMappingV2>
+  if (
+    (request.encoding !== 'json' && request.encoding !== 'multipart') ||
+    !Array.isArray(request.fieldMappings)
+  ) {
+    throw new Error(
+      `Image binding request overrides require a declarative profile: ${profile.id}`
+    )
   }
+  profile.request = JSON.parse(
+    JSON.stringify({ ...request, ...overrides })
+  ) as AiImageProviderProfile['request']
 }
 
 export function getBuiltinImageProfile(id: string): AiImageProviderProfile {
@@ -612,6 +613,10 @@ export function resolveImageProfile(input: {
       ...profile.endpoints,
       ...binding.endpointOverrides
     }
+  }
+
+  if (binding?.requestOverrides) {
+    applyBindingRequestOverrides(profile, binding.requestOverrides)
   }
 
   if (providerImages?.endpointOverrides) {

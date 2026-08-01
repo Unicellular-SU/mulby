@@ -5,8 +5,10 @@ import { validateImageRequest } from '../images/capability-validator'
 import type { AiImageProtocolBinding } from '../images/provider-profile'
 import {
   getBuiltinImageProfile,
+  getImageProfile,
   replaceImageCatalogBindings,
   replaceImageCatalogProfiles,
+  replaceImageProtocolCatalog,
   resolveImageProfile,
   toPublicImageProtocolDiagnostic
 } from '../images/profile-registry'
@@ -239,5 +241,93 @@ describe('image protocol binding integration', () => {
     })
     assert.equal(resolved.profile.id, 'openai-images')
     assert.equal(resolved.requiresConfirmation, false)
+  })
+
+  it('applies declarative request overrides from the matched binding', () => {
+    const profile = {
+      ...getBuiltinImageProfile('openai-compatible-images'),
+      id: 'binding-request-override-profile',
+      adapter: 'declarative-http-images',
+      request: {
+        encoding: 'json',
+        responseMode: 'json',
+        fieldMappings: [
+          { source: 'prompt', target: 'original', transport: 'json' }
+        ]
+      }
+    }
+    replaceImageProtocolCatalog({
+      version: 'request-override-test',
+      profiles: [profile as never],
+      bindings: [
+        {
+          id: 'request-override-binding',
+          profileId: profile.id,
+          profileVersion: profile.version,
+          match: { origins: ['https://image.gateway.example'] },
+          requestOverrides: {
+            fieldMappings: [
+              {
+                source: 'prompt',
+                target: 'overridden',
+                transport: 'json'
+              }
+            ]
+          }
+        }
+      ]
+    })
+    try {
+      const resolved = resolveImageProfile({ provider: gatewayProvider })
+      const request = resolved.profile.request as unknown as {
+        fieldMappings: Array<{ target: string }>
+      }
+      assert.equal(resolved.diagnostic?.matchedBindingId, 'request-override-binding')
+      assert.equal(request.fieldMappings[0]?.target, 'overridden')
+    } finally {
+      replaceImageProtocolCatalog({ version: '', profiles: [], bindings: [] })
+    }
+  })
+
+  it('does not expose mutable nested catalog profile state', () => {
+    const profile = {
+      ...getBuiltinImageProfile('openai-compatible-images'),
+      id: 'immutable-v2-profile',
+      adapter: 'declarative-http-images',
+      request: {
+        encoding: 'json',
+        responseMode: 'json',
+        fieldMappings: [
+          { source: 'prompt', target: 'prompt', transport: 'json' }
+        ]
+      },
+      submissionSafety: {
+        mode: 'idempotency',
+        location: 'json',
+        target: 'metadata.request_id'
+      }
+    }
+    replaceImageProtocolCatalog({
+      version: 'immutable-test',
+      profiles: [profile as never],
+      bindings: []
+    })
+    try {
+      const first = getImageProfile(profile.id) as unknown as {
+        request: { fieldMappings: Array<{ target: string }> }
+        submissionSafety: { target: string }
+      }
+      first.request.fieldMappings[0].target = 'tampered'
+      first.submissionSafety.target = 'tampered'
+
+      const second = getImageProfile(profile.id) as unknown as {
+        request: { fieldMappings: Array<{ target: string }> }
+        submissionSafety: { target: string }
+      }
+      assert.equal(second.request.fieldMappings[0]?.target, 'prompt')
+      assert.equal(second.submissionSafety.target, 'metadata.request_id')
+    } finally {
+      replaceImageProtocolCatalog({ version: '', profiles: [], bindings: [] })
+    }
   })
 })

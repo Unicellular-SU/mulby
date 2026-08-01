@@ -1365,7 +1365,10 @@ export class ImageProfileCatalogService {
       ((catalog) => {
         replaceImageProtocolCatalog({
           version: catalog.version,
-          profiles: catalog.profiles,
+          profiles: [
+            ...catalog.profiles,
+            ...(catalog.protocolProfiles as unknown as AiImageProviderProfile[])
+          ],
           bindings: catalog.bindings
         })
       })

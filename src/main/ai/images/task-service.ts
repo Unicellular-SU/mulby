@@ -483,7 +483,14 @@ export class ImageTaskService {
       })
     }
 
-    if (input.execution.profile.profile.request.editTransport !== 'uploads') {
+    const requestMapping = input.execution.profile.profile.request as unknown as {
+      editTransport?: string
+      referenceImages?: { mode?: string }
+    }
+    const usesProviderUploads =
+      requestMapping.editTransport === 'uploads' ||
+      requestMapping.referenceImages?.mode === 'uploaded-urls'
+    if (!usesProviderUploads) {
       return prepared
     }
     const endpointTemplate =

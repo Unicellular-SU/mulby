@@ -780,6 +780,123 @@ describe('image platform bootstrap', () => {
     }
   })
 
+  it('uploads references for a declarative uploaded-urls edit before submitting', async () => {
+    const root = await mkdtemp(
+      join(tmpdir(), 'mulby-image-declarative-upload-')
+    )
+    const db = new DatabaseSync(':memory:')
+    const provider = {
+      id: 'declarative-upload-gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: 'http://127.0.0.1:4567/v1',
+      images: {
+        profileId: 'declarative-upload-profile',
+        allowInsecureLocalhost: true
+      }
+    }
+    const settings = { providers: [provider], models: [] } as AiSettings
+    const attachmentStore = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      secretCodec: codec
+    })
+    const attachment = await attachmentStore.upload(
+      {
+        buffer: new Uint8Array([1, 2, 3]).buffer,
+        mimeType: 'image/png'
+      },
+      { ownerPluginId: 'plugin-a' }
+    )
+    const profile = {
+      ...getBuiltinImageProfile('openai-compatible-images'),
+      id: 'declarative-upload-profile',
+      adapter: 'declarative-http-images',
+      endpoints: {
+        generate: '/images/generations',
+        edit: '/images/generations',
+        upload: '/uploads/images'
+      },
+      request: {
+        encoding: 'json',
+        responseMode: 'json',
+        fieldMappings: [
+          { source: 'model', target: 'model', transport: 'json' },
+          { source: 'prompt', target: 'prompt', transport: 'json' }
+        ],
+        referenceImages: {
+          mode: 'uploaded-urls',
+          target: 'image_urls'
+        },
+        upload: {
+          encoding: 'multipart',
+          fileField: 'asset',
+          response: {
+            fileIdPath: 'data.id',
+            urlPath: 'data.url'
+          }
+        }
+      } as unknown as AiImageProviderProfile['request']
+    }
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    replaceImageCatalogProfiles([profile])
+    try {
+      const platform = createImagePlatform({
+        db,
+        attachmentStore,
+        getSettings: () => settings,
+        resolveProviderRuntime: () => ({
+          providerType: 'openai-compatible',
+          providerConfig: provider
+        }),
+        secretCodec: codec,
+        artifactRoot: () => join(root, 'artifacts'),
+        fetchImpl: async (url, init) => {
+          calls.push({ url, init })
+          if (url.endsWith('/uploads/images')) {
+            return new Response(
+              JSON.stringify({
+                data: {
+                  id: 'upload-1',
+                  url: 'http://127.0.0.1:4567/files/source.png'
+                }
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          }
+          return new Response(
+            JSON.stringify({ data: [{ b64_json: ONE_PIXEL_PNG }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+      })
+
+      const task = await platform.tasks.submit(
+        {
+          operation: 'edit',
+          model: 'declarative-upload-gateway:image-model',
+          prompt: 'keep the character',
+          inputs: [{ attachmentId: attachment.attachmentId, role: 'source' }]
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+
+      assert.equal(task.state, 'completed')
+      assert.equal(calls.length, 2)
+      assert.equal(calls[0]?.url.endsWith('/uploads/images'), true)
+      const uploadForm = calls[0]?.init.body as FormData
+      assert.equal(uploadForm.getAll('asset').length, 1)
+      assert.deepEqual(JSON.parse(String(calls[1]?.init.body)), {
+        model: 'image-model',
+        prompt: 'keep the character',
+        image_urls: ['http://127.0.0.1:4567/files/source.png']
+      })
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
+  })
+
   it('resolves the same binding for describe and submit without a paid probe', async () => {
     // 验签目录快照（原子激活 profiles + bindings）：new-api 网关的异步图片协议。
     const gatewayAsyncImageProfile = {

@@ -47,13 +47,54 @@ describe('system image profile catalog runtime', () => {
           endpoints: {
             generate: '/images/generations'
           }
+        },
+        {
+          id: 'system-cache-v2-profile',
+          version: '1',
+          adapter: 'declarative-http-images',
+          capabilities: {
+            operations: ['generate'],
+            input: {
+              maxSourceImages: 0,
+              maxReferenceImages: 0,
+              supportsMask: false,
+              acceptedMimeTypes: ['image/png']
+            },
+            output: {
+              sizeMode: 'omit',
+              maxCount: 1
+            },
+            lifecycle: {
+              mode: 'sync',
+              nativePreview: false,
+              cancellable: false
+            }
+          },
+          endpoints: {
+            generate: '/images/generations'
+          },
+          request: {
+            encoding: 'json',
+            responseMode: 'json',
+            fieldMappings: [
+              {
+                source: 'prompt',
+                target: 'prompt',
+                transport: 'json'
+              }
+            ]
+          },
+          response: {
+            lifecycle: 'sync',
+            outputsPaths: ['data']
+          }
         }
       ],
       bindings: [
         {
           id: 'system-cache-binding',
-          profileId: 'system-cache-profile',
-          profileVersion: '2',
+          profileId: 'system-cache-v2-profile',
+          profileVersion: '1',
           match: {
             origins: ['https://gateway.example']
           }
@@ -104,6 +145,10 @@ describe('system image profile catalog runtime', () => {
 
       await platform.start()
       assert.equal(getImageProfile('system-cache-profile').version, '2')
+      assert.equal(
+        getImageProfile('system-cache-v2-profile').adapter,
+        'declarative-http-images'
+      )
       assert.equal(
         getImageProtocolBindings()[0]?.id,
         'system-cache-binding'
