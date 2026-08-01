@@ -267,6 +267,72 @@ describe('ImageTaskStore', () => {
     )
   })
 
+  it('groups completed, failed, blocked, cancelled, and state-risk tasks', () => {
+    const db = new DatabaseSync(':memory:')
+    let now = 1_000
+    const store = new ImageTaskStore(db, { now: () => now })
+    insertTask(store, {
+      taskId: 'completed-task',
+      ownerPluginId: 'manga',
+      state: 'completed',
+      providerId: 'vibe'
+    })
+    now += 1
+    insertTask(store, {
+      taskId: 'failed-task',
+      ownerPluginId: 'manga',
+      state: 'failed',
+      providerId: 'vibe'
+    })
+    now += 1
+    insertTask(store, {
+      taskId: 'blocked-task',
+      ownerPluginId: 'manga',
+      state: 'blocked',
+      providerId: 'vibe'
+    })
+    now += 1
+    insertTask(store, {
+      taskId: 'cancelled-task',
+      ownerPluginId: 'manga',
+      state: 'cancelled',
+      providerId: 'vibe'
+    })
+    now += 1
+    insertTask(store, {
+      taskId: 'unknown-risk-task',
+      ownerPluginId: 'manga',
+      state: 'unknown',
+      providerId: 'vibe',
+      billed: 'no'
+    })
+    now += 1
+    insertTask(store, {
+      taskId: 'safe-to-retry-risk-task',
+      ownerPluginId: 'manga',
+      state: 'safe_to_retry',
+      providerId: 'vibe',
+      billed: 'yes'
+    })
+
+    assert.deepEqual(
+      store.listSystem({ group: 'completed', limit: 10 }).map((task) => task.taskId),
+      ['completed-task']
+    )
+    assert.deepEqual(
+      store
+        .listSystem({ group: 'failed_or_blocked', limit: 10 })
+        .map((task) => task.taskId),
+      ['cancelled-task', 'blocked-task', 'failed-task']
+    )
+    assert.deepEqual(
+      store
+        .listSystem({ group: 'billing_risk', limit: 10 })
+        .map((task) => task.taskId),
+      ['safe-to-retry-risk-task', 'unknown-risk-task']
+    )
+  })
+
   it('migrates an existing task table with reconciliation columns', () => {
     const db = new DatabaseSync(':memory:')
     createLegacyTaskSchema(db)
