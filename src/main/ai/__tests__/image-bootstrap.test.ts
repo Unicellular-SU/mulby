@@ -1001,6 +1001,15 @@ describe('image platform bootstrap', () => {
       })
       assert.equal(fetchCalls, 1)
       assert.equal(task.state, 'submitted')
+      const record = platform.store.get(task.taskId)
+      assert.equal(record?.bindingId, 'gateway-async-image')
+      assert.equal(record?.correlationId, task.taskId)
+      assert.equal(record?.submitAttempt, 0)
+      assert.equal(
+        JSON.parse(record?.resolutionDiagnosticJson || '{}')
+          .matchedBindingId,
+        'gateway-async-image'
+      )
     } finally {
       replaceImageProtocolCatalog({ version: '', profiles: [], bindings: [] })
     }

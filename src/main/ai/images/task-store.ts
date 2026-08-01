@@ -27,6 +27,9 @@ export interface ImageSqliteLike {
 
 export interface ImageTaskInsert {
   taskId: string
+  correlationId: string
+  bindingId?: string
+  resolutionDiagnosticJson?: string
   ownerPluginId: string
   clientTag?: string
   operation: AiImageOperation
@@ -58,6 +61,8 @@ export interface ImageTaskRecord extends ImageTaskInsert {
   cancelUrlEncrypted?: Buffer
   nextPollAt?: number
   pollAttempt: number
+  submitAttempt: number
+  reconcileStartedAt?: number
   billed: 'yes' | 'no' | 'unknown'
   cancellationJson?: string
   errorJson?: string
@@ -76,6 +81,7 @@ export interface ImageTaskTransitionPatch {
   cancelUrlEncrypted?: Buffer | null
   nextPollAt?: number | null
   pollAttempt?: number
+  reconcileStartedAt?: number | null
   billed?: 'yes' | 'no' | 'unknown'
   cancellationJson?: string | null
   errorJson?: string | null
@@ -187,6 +193,11 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     adapter_id TEXT NOT NULL,
     adapter_version TEXT NOT NULL,
     credential_generation TEXT NOT NULL DEFAULT 'legacy-unpinned',
+    binding_id TEXT,
+    correlation_id TEXT NOT NULL,
+    submit_attempt INTEGER NOT NULL DEFAULT 0,
+    reconcile_started_at INTEGER,
+    resolution_diagnostic_json TEXT,
     input_links_migrated INTEGER NOT NULL DEFAULT 0,
     request_encrypted BLOB NOT NULL,
     request_summary_json TEXT NOT NULL,
@@ -306,6 +317,7 @@ const TRANSITION_COLUMNS: Record<
   cancelUrlEncrypted: 'cancel_url_encrypted',
   nextPollAt: 'next_poll_at',
   pollAttempt: 'poll_attempt',
+  reconcileStartedAt: 'reconcile_started_at',
   billed: 'billed',
   cancellationJson: 'cancellation_json',
   errorJson: 'error_json',
@@ -348,6 +360,19 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
       row.credential_generation === undefined
         ? 'legacy-unpinned'
         : String(row.credential_generation),
+    bindingId:
+      row.binding_id === null || row.binding_id === undefined
+        ? undefined
+        : String(row.binding_id),
+    correlationId:
+      row.correlation_id === null || row.correlation_id === undefined
+        ? String(row.task_id)
+        : String(row.correlation_id),
+    resolutionDiagnosticJson:
+      row.resolution_diagnostic_json === null ||
+      row.resolution_diagnostic_json === undefined
+        ? undefined
+        : String(row.resolution_diagnostic_json),
     inputLinksMigrated: Number(row.input_links_migrated || 0) === 1,
     requestEncrypted: Buffer.from(row.request_encrypted as Uint8Array),
     requestSummaryJson: String(row.request_summary_json),
@@ -361,6 +386,8 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
     cancelUrlEncrypted: optionalBuffer(row.cancel_url_encrypted),
     nextPollAt: optionalNumber(row.next_poll_at),
     pollAttempt: Number(row.poll_attempt),
+    submitAttempt: Number(row.submit_attempt || 0),
+    reconcileStartedAt: optionalNumber(row.reconcile_started_at),
     billed: String(row.billed) as ImageTaskRecord['billed'],
     retryOf:
       row.retry_of === null || row.retry_of === undefined
@@ -407,7 +434,9 @@ const IMAGE_TASK_STATES = new Set<AiImageTaskState>([
   'failed',
   'cancelled',
   'blocked',
-  'unknown'
+  'unknown',
+  'reconciling',
+  'safe_to_retry'
 ])
 const PREVIEW_PAYLOAD_SANITIZATION_MIGRATION =
   'preview-payload-sanitization-v2'
@@ -512,6 +541,30 @@ export class ImageTaskStore {
         'ALTER TABLE ai_image_tasks ADD COLUMN input_links_migrated INTEGER NOT NULL DEFAULT 0'
       )
     }
+    if (!columns.includes('binding_id')) {
+      this.db.exec('ALTER TABLE ai_image_tasks ADD COLUMN binding_id TEXT')
+    }
+    if (!columns.includes('correlation_id')) {
+      this.db.exec('ALTER TABLE ai_image_tasks ADD COLUMN correlation_id TEXT')
+    }
+    this.db.exec(
+      "UPDATE ai_image_tasks SET correlation_id = task_id WHERE correlation_id IS NULL OR correlation_id = ''"
+    )
+    if (!columns.includes('submit_attempt')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN submit_attempt INTEGER NOT NULL DEFAULT 0'
+      )
+    }
+    if (!columns.includes('reconcile_started_at')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN reconcile_started_at INTEGER'
+      )
+    }
+    if (!columns.includes('resolution_diagnostic_json')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN resolution_diagnostic_json TEXT'
+      )
+    }
     this.sanitizeHistoricalPreviewEvents()
   }
 
@@ -604,10 +657,12 @@ export class ImageTaskStore {
             task_id, owner_plugin_id, client_tag, operation, model, provider_id,
             profile_id, profile_version, profile_snapshot_encrypted,
             adapter_id, adapter_version, credential_generation,
+            binding_id, correlation_id, submit_attempt, reconcile_started_at,
+            resolution_diagnostic_json,
             input_links_migrated, request_encrypted, request_summary_json,
             state, revision,
             poll_attempt, billed, retry_of, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'queued', 0, 0, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, 1, ?, ?, 'queued', 0, 0, ?, ?, ?, ?)`
         )
         .run(
           input.taskId,
@@ -622,6 +677,9 @@ export class ImageTaskStore {
           input.adapterId,
           input.adapterVersion,
           input.credentialGeneration || 'legacy-unpinned',
+          input.bindingId ?? null,
+          input.correlationId,
+          input.resolutionDiagnosticJson ?? null,
           input.requestEncrypted,
           input.requestSummaryJson,
           input.billed || 'no',

@@ -506,6 +506,8 @@ export type AiImageTaskState =
   | 'cancelled'
   | 'blocked'
   | 'unknown'
+  | 'reconciling'
+  | 'safe_to_retry'
 
 export interface AiImageRequestSummary {
   operation: AiImageOperation

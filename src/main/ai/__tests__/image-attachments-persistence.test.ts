@@ -88,6 +88,7 @@ describe('persistent AI attachments', () => {
     const tasks = new ImageTaskStore(db)
     tasks.insert({
       taskId: 'active-task',
+      correlationId: 'active-task',
       ownerPluginId: 'plugin-a',
       operation: 'edit',
       model: 'm',
@@ -131,6 +132,7 @@ describe('persistent AI attachments', () => {
     const tasks = new ImageTaskStore(db)
     tasks.insert({
       taskId: 'artifact-task',
+      correlationId: 'artifact-task',
       ownerPluginId: 'plugin-a',
       operation: 'generate',
       model: 'm',
@@ -178,6 +180,7 @@ describe('persistent AI attachments', () => {
     const tasks = new ImageTaskStore(db)
     tasks.insert({
       taskId: 'terminal-task',
+      correlationId: 'terminal-task',
       ownerPluginId: 'plugin-a',
       operation: 'edit',
       model: 'm',

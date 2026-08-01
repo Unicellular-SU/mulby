@@ -8,6 +8,7 @@ import { ImageTaskWorker } from '../images/task-worker'
 function insertSubmitted(store: ImageTaskStore, taskId: string): void {
   store.insert({
     taskId,
+    correlationId: taskId,
     ownerPluginId: 'plugin-a',
     operation: 'generate',
     model: 'm',

@@ -100,7 +100,8 @@ const SETTLED_STATES = new Set<AiImageTask['state']>([
   'failed',
   'cancelled',
   'blocked',
-  'unknown'
+  'unknown',
+  'safe_to_retry'
 ])
 
 function imageTaskError(task: AiImageTask): Error {

@@ -8,7 +8,8 @@ import type {
   AiImageTaskError,
   AiImageTaskEvent,
   AiImageTaskState,
-  AiProviderConfig
+  AiProviderConfig,
+  ImageProtocolResolutionDiagnostic
 } from '../../../shared/types/ai'
 import type {
   AttachmentOwnerContext,
@@ -45,6 +46,7 @@ import {
   normalizeImageRequest,
   parseExactSize
 } from './request-normalizer'
+import { redactImageDiagnostic } from './redaction'
 import type { ImageSecretCodec } from './secret-codec'
 import type {
   ImageTaskRecord,
@@ -57,6 +59,10 @@ export interface ResolvedImageExecution {
   adapter: AiImageAdapter
   credentialGeneration?: string
   allowInsecureLocalhost?: boolean
+  /** Signed catalog binding selected for this execution, when applicable. */
+  bindingId?: string
+  /** Public resolution trace persisted for support diagnostics. */
+  resolution?: ImageProtocolResolutionDiagnostic
 }
 
 export type ImageInputUploadResult = AdapterUploadResult
@@ -143,7 +149,8 @@ const TERMINAL_STATES = new Set<AiImageTaskState>([
 const SETTLED_STATES = new Set<AiImageTaskState>([
   ...TERMINAL_STATES,
   'blocked',
-  'unknown'
+  'unknown',
+  'safe_to_retry'
 ])
 
 function resolveEndpoint(
@@ -312,6 +319,11 @@ export class ImageTaskService {
     const taskId = this.randomId()
     this.deps.store.insert({
       taskId,
+      correlationId: taskId,
+      bindingId: execution.bindingId,
+      resolutionDiagnosticJson: execution.resolution
+        ? JSON.stringify(redactImageDiagnostic(execution.resolution))
+        : undefined,
       ownerPluginId: owner.ownerPluginId,
       clientTag: normalized.clientTag,
       operation: normalized.operation,

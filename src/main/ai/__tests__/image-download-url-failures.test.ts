@@ -40,6 +40,7 @@ async function redirectFailure(
   const tasks = new ImageTaskStore(db)
   tasks.insert({
     taskId: 'download-task',
+    correlationId: 'download-task',
     ownerPluginId: 'plugin-a',
     operation: 'generate',
     model: 'm',

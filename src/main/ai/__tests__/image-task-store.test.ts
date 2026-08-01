@@ -8,6 +8,69 @@ import {
   type ImageSqliteLike
 } from '../images/task-store'
 
+function createLegacyTaskSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE ai_image_tasks (
+      task_id TEXT PRIMARY KEY,
+      owner_plugin_id TEXT NOT NULL,
+      client_tag TEXT,
+      operation TEXT NOT NULL,
+      model TEXT NOT NULL,
+      provider_id TEXT NOT NULL,
+      profile_id TEXT NOT NULL,
+      profile_version TEXT NOT NULL,
+      profile_snapshot_encrypted BLOB NOT NULL,
+      adapter_id TEXT NOT NULL,
+      adapter_version TEXT NOT NULL,
+      request_encrypted BLOB NOT NULL,
+      request_summary_json TEXT NOT NULL,
+      state TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 0,
+      progress REAL,
+      submit_started_at INTEGER,
+      provider_task_id_encrypted BLOB,
+      status_url_encrypted BLOB,
+      result_url_encrypted BLOB,
+      cancel_url_encrypted BLOB,
+      next_poll_at INTEGER,
+      poll_attempt INTEGER NOT NULL DEFAULT 0,
+      billed TEXT NOT NULL DEFAULT 'no',
+      retry_of TEXT,
+      cancellation_json TEXT,
+      error_json TEXT,
+      usage_json TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      completed_at INTEGER
+    );
+  `)
+  db.prepare(
+    `INSERT INTO ai_image_tasks (
+      task_id, owner_plugin_id, operation, model, provider_id,
+      profile_id, profile_version, profile_snapshot_encrypted,
+      adapter_id, adapter_version, request_encrypted,
+      request_summary_json, state, billed, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    'legacy-task',
+    'plugin-a',
+    'generate',
+    'm',
+    'p',
+    'openai-images',
+    '1',
+    Buffer.from('profile'),
+    'openai-images',
+    '1',
+    Buffer.from('request'),
+    '{}',
+    'unknown',
+    'unknown',
+    1,
+    1
+  )
+}
+
 function insertLegacyPreviewFixture(
   db: DatabaseSync,
   count = 1
@@ -17,11 +80,12 @@ function insertLegacyPreviewFixture(
     `INSERT INTO ai_image_tasks (
       task_id, owner_plugin_id, operation, model, provider_id,
       profile_id, profile_version, profile_snapshot_encrypted,
-      adapter_id, adapter_version, request_encrypted,
+      adapter_id, adapter_version, correlation_id, request_encrypted,
       request_summary_json, state, billed, created_at, updated_at
     ) VALUES (
       'legacy-preview-task', 'plugin-a', 'generate', 'm', 'p',
-      'openai-images', '1', ?, 'openai-images', '1', ?,
+      'openai-images', '1', ?, 'openai-images', '1',
+      'legacy-preview-task', ?,
       '{}', 'running', 'unknown', 60, 60
     )`
   ).run(Buffer.from('profile'), Buffer.from('request'))
@@ -89,6 +153,64 @@ function trackPreviewMigrationReads(db: DatabaseSync): {
 }
 
 describe('ImageTaskStore', () => {
+  it('migrates an existing task table with reconciliation columns', () => {
+    const db = new DatabaseSync(':memory:')
+    createLegacyTaskSchema(db)
+
+    const store = new ImageTaskStore(db)
+    const columns = db
+      .prepare('PRAGMA table_info(ai_image_tasks)')
+      .all()
+      .map((row) => String((row as { name: string }).name))
+
+    for (const column of [
+      'binding_id',
+      'correlation_id',
+      'submit_attempt',
+      'reconcile_started_at',
+      'resolution_diagnostic_json'
+    ]) {
+      assert.equal(columns.includes(column), true, column)
+    }
+    const record = store.get('legacy-task')
+    assert.equal(record?.state, 'unknown')
+    assert.equal(record?.correlationId, 'legacy-task')
+    assert.equal(record?.submitAttempt, 0)
+    assert.equal(record?.reconcileStartedAt, undefined)
+  })
+
+  it('round-trips pinned image protocol reconciliation metadata', () => {
+    const db = new DatabaseSync(':memory:')
+    const store = new ImageTaskStore(db, { now: () => 25 })
+    const record = store.insert({
+      taskId: 'metadata-task',
+      correlationId: 'metadata-task',
+      bindingId: 'gateway-async-image',
+      resolutionDiagnosticJson: JSON.stringify({
+        matchedBindingId: 'gateway-async-image'
+      }),
+      ownerPluginId: 'plugin-a',
+      operation: 'generate',
+      model: 'm',
+      providerId: 'p',
+      profileId: 'openai-images',
+      profileVersion: '1',
+      adapterId: 'openai-images',
+      adapterVersion: '1',
+      profileSnapshotEncrypted: Buffer.from('profile'),
+      requestEncrypted: Buffer.from('request'),
+      requestSummaryJson: '{}'
+    })
+
+    assert.equal(record.bindingId, 'gateway-async-image')
+    assert.equal(record.correlationId, record.taskId)
+    assert.equal(record.submitAttempt, 0)
+    assert.equal(record.reconcileStartedAt, undefined)
+    assert.deepEqual(JSON.parse(record.resolutionDiagnosticJson || '{}'), {
+      matchedBindingId: 'gateway-async-image'
+    })
+  })
+
   it('persists transient preview events with a monotonic task revision', () => {
     const db = new DatabaseSync(':memory:')
     const store = new ImageTaskStore(db, { now: () => 50 })
@@ -96,6 +218,7 @@ describe('ImageTaskStore', () => {
     store.setEventListener((_owner, event) => seen.push(event))
     store.insert({
       taskId: 'preview-task',
+      correlationId: 'preview-task',
       ownerPluginId: 'plugin-a',
       operation: 'generate',
       model: 'm',
@@ -185,6 +308,7 @@ describe('ImageTaskStore', () => {
     const store = new ImageTaskStore(db, { now: () => 100 })
     store.insert({
       taskId: 't1',
+      correlationId: 't1',
       ownerPluginId: 'plugin-a',
       operation: 'generate',
       model: 'm',
@@ -207,6 +331,7 @@ describe('ImageTaskStore', () => {
     const store = new ImageTaskStore(db, { now: () => 200 })
     store.insert({
       taskId: 't2',
+      correlationId: 't2',
       ownerPluginId: 'plugin-a',
       operation: 'generate',
       model: 'm',
@@ -235,6 +360,7 @@ describe('ImageTaskStore', () => {
     const store = new ImageTaskStore(db, { now: () => 10_000 })
     const base = {
       taskId: 't3',
+      correlationId: 't3',
       ownerPluginId: 'plugin-a',
       operation: 'generate' as const,
       model: 'm',
@@ -258,6 +384,7 @@ describe('ImageTaskStore', () => {
     const store = new ImageTaskStore(db, { now: () => 300 })
     store.insert({
       taskId: 't4',
+      correlationId: 't4',
       ownerPluginId: 'plugin-a',
       operation: 'generate',
       model: 'm',
@@ -306,6 +433,7 @@ describe('ImageTaskStore', () => {
       () =>
         store.insert({
           taskId: 't5',
+          correlationId: 't5',
           ownerPluginId: 'plugin-a',
           operation: 'edit',
           model: 'm',

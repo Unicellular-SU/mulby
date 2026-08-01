@@ -7,8 +7,7 @@ import type {
   AiImageValidationResult,
   AiModel,
   AiProviderConfig,
-  AiSettings,
-  ImageProtocolResolutionDiagnostic
+  AiSettings
 } from '../../../shared/types/ai'
 import {
   getRotatedApiKey,
@@ -59,18 +58,6 @@ import type {
   ImageProfileCatalog,
   SignedImageProfileCatalogUpdate
 } from './catalog-service'
-
-// Task 10：运行时 binding 解析结果随 execution 一起传递。字段仅由本文件的
-// resolveExecution 填充（pinned 路径不填充）；task-service 只透传 execution，
-// 不读取这些字段，因此其定义保持在本模块以维持 task-service 的稳定依赖面。
-declare module './task-service' {
-  interface ResolvedImageExecution {
-    /** 本次解析命中的已验签 catalog binding ID（未命中/pinned 路径为 undefined）。 */
-    bindingId?: string
-    /** 脱敏后的公共解析诊断（显式/固定 Profile 路径为 undefined）。 */
-    resolution?: ImageProtocolResolutionDiagnostic
-  }
-}
 
 /**
  * 运行时 models.dev 身份补全：已保存的 `AiModel.catalogIdentity` 优先；

@@ -17,6 +17,7 @@ const PNG_1X1 = Buffer.from(
 function insertTask(store: ImageTaskStore): void {
   store.insert({
     taskId: 'task-1',
+    correlationId: 'task-1',
     ownerPluginId: 'plugin-a',
     operation: 'generate',
     model: 'm',

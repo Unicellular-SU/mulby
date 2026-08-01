@@ -276,7 +276,9 @@ const TASK_STATES = new Set<AiImageTaskState>([
   'failed',
   'cancelled',
   'blocked',
-  'unknown'
+  'unknown',
+  'reconciling',
+  'safe_to_retry'
 ])
 const ERROR_CODES = new Set<AiImageTaskErrorCode>([
   'invalid_request',
