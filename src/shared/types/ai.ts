@@ -509,6 +509,20 @@ export type AiImageTaskState =
   | 'reconciling'
   | 'safe_to_retry'
 
+export type AiImageSystemTaskGroup =
+  | 'all'
+  | 'active'
+  | 'completed'
+  | 'failed_or_blocked'
+  | 'billing_risk'
+
+export interface AiImageSystemTaskListInput {
+  group?: AiImageSystemTaskGroup
+  query?: string
+  limit?: number
+  cursor?: string
+}
+
 export interface AiImageRequestSummary {
   operation: AiImageOperation
   model: string

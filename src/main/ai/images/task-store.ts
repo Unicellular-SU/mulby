@@ -5,6 +5,7 @@ import type {
   AiImageTaskError,
   AiImageTaskEvent,
   AiImageTaskState,
+  AiImageSystemTaskGroup,
   AiImageUsage
 } from '../../../shared/types/ai'
 
@@ -110,6 +111,25 @@ export interface ImageTaskCursor {
 
 export const IMAGE_TASK_LIST_DEFAULT_LIMIT = 20
 export const IMAGE_TASK_LIST_MAX_LIMIT = 100
+
+export const IMAGE_SYSTEM_TASK_GROUP_STATES = {
+  active: [
+    'queued',
+    'preparing',
+    'submitting',
+    'submitted',
+    'running',
+    'cancelling',
+    'downloading',
+    'reconciling'
+  ],
+  completed: ['completed'],
+  failed_or_blocked: ['failed', 'blocked', 'cancelled'],
+  billing_risk: ['unknown', 'safe_to_retry']
+} as const satisfies Record<
+  Exclude<AiImageSystemTaskGroup, 'all'>,
+  readonly AiImageTaskState[]
+>
 
 export function normalizeImageTaskListLimit(limit?: number): number {
   if (!Number.isFinite(limit)) return IMAGE_TASK_LIST_DEFAULT_LIMIT
@@ -829,6 +849,76 @@ export class ImageTaskStore {
         )
       )
     )
+    return this.db
+      .prepare(
+        `SELECT * FROM ai_image_tasks
+         WHERE ${clauses.length > 0 ? clauses.join(' AND ') : '1 = 1'}
+         ORDER BY created_at DESC, task_id DESC
+         LIMIT ?`
+      )
+      .all(...params)
+      .map(taskFromRow)
+      .filter((task): task is ImageTaskRecord => Boolean(task))
+  }
+
+  listSystem(input: {
+    group?: AiImageSystemTaskGroup
+    query?: string
+    limit?: number
+    beforeCreatedAt?: number
+    beforeTaskId?: string
+  }): ImageTaskRecord[] {
+    const group = input.group || 'all'
+    const search = input.query?.trim().slice(0, 200).toLowerCase()
+    const escaped = search?.replace(/[\\%_]/g, '\\$&')
+    const clauses: string[] = []
+    const params: unknown[] = []
+
+    if (group === 'billing_risk') {
+      clauses.push("(state IN ('unknown', 'safe_to_retry') OR billed = 'unknown')")
+    } else if (group !== 'all') {
+      const states = IMAGE_SYSTEM_TASK_GROUP_STATES[group]
+      clauses.push(`state IN (${states.map(() => '?').join(', ')})`)
+      params.push(...states)
+    }
+    if (escaped) {
+      const pattern = `%${escaped}%`
+      clauses.push(`(
+        LOWER(task_id) LIKE ? ESCAPE '\\' OR
+        LOWER(owner_plugin_id) LIKE ? ESCAPE '\\' OR
+        LOWER(model) LIKE ? ESCAPE '\\' OR
+        LOWER(provider_id) LIKE ? ESCAPE '\\' OR
+        LOWER(COALESCE(client_tag, '')) LIKE ? ESCAPE '\\'
+      )`)
+      params.push(pattern, pattern, pattern, pattern, pattern)
+    }
+    if (
+      input.beforeCreatedAt !== undefined &&
+      input.beforeTaskId !== undefined
+    ) {
+      clauses.push(
+        '(created_at < ? OR (created_at = ? AND task_id < ?))'
+      )
+      params.push(
+        input.beforeCreatedAt,
+        input.beforeCreatedAt,
+        input.beforeTaskId
+      )
+    } else if (input.beforeCreatedAt !== undefined) {
+      clauses.push('created_at < ?')
+      params.push(input.beforeCreatedAt)
+    }
+    const requestedLimit = input.limit
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.max(
+          1,
+          Math.min(
+            IMAGE_TASK_LIST_MAX_LIMIT + 1,
+            Math.floor(requestedLimit as number)
+          )
+        )
+      : IMAGE_TASK_LIST_DEFAULT_LIMIT
+    params.push(limit)
     return this.db
       .prepare(
         `SELECT * FROM ai_image_tasks

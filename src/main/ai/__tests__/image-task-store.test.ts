@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
+import type { AiImageTaskState } from '../../../shared/types/ai'
 import { ElectronImageSecretCodec } from '../images/secret-codec'
 import {
   IMAGE_TASK_SCHEMA_SQL,
@@ -152,7 +153,120 @@ function trackPreviewMigrationReads(db: DatabaseSync): {
   }
 }
 
+function insertTask(
+  store: ImageTaskStore,
+  input: {
+    taskId: string
+    ownerPluginId: string
+    state: AiImageTaskState
+    providerId: string
+    model?: string
+    clientTag?: string
+    billed?: 'yes' | 'no' | 'unknown'
+  }
+): void {
+  store.insert({
+    taskId: input.taskId,
+    correlationId: input.taskId,
+    ownerPluginId: input.ownerPluginId,
+    clientTag: input.clientTag,
+    operation: 'generate',
+    model: input.model || 'image-model',
+    providerId: input.providerId,
+    profileId: 'openai-images',
+    profileVersion: '1',
+    profileSnapshotEncrypted: Buffer.from('profile'),
+    adapterId: 'openai-images',
+    adapterVersion: '1',
+    requestEncrypted: Buffer.from('request'),
+    requestSummaryJson: '{}',
+    billed: input.billed || 'no'
+  })
+  if (input.state !== 'queued') {
+    assert.equal(
+      store.transition(input.taskId, ['queued'], {
+        state: input.state,
+        billed: input.billed || 'no'
+      }),
+      true
+    )
+  }
+}
+
 describe('ImageTaskStore', () => {
+  it('filters and searches global image tasks in stable keyset order', () => {
+    const db = new DatabaseSync(':memory:')
+    let now = 1_000
+    const store = new ImageTaskStore(db, { now: () => now })
+    insertTask(store, {
+      taskId: 'run-b',
+      ownerPluginId: 'manga',
+      state: 'running',
+      providerId: 'vibe',
+      clientTag: 'campaign-alpha'
+    })
+    insertTask(store, {
+      taskId: 'run-a',
+      ownerPluginId: 'other',
+      state: 'running',
+      providerId: 'toapis'
+    })
+    now = 2_000
+    insertTask(store, {
+      taskId: 'risk',
+      ownerPluginId: 'manga',
+      state: 'failed',
+      billed: 'unknown',
+      model: 'gemini-image',
+      providerId: 'risk-provider'
+    })
+
+    assert.deepEqual(
+      store.listSystem({ group: 'active', limit: 10 }).map((task) => task.taskId),
+      ['run-b', 'run-a']
+    )
+    assert.deepEqual(
+      store
+        .listSystem({ group: 'billing_risk', query: 'GEMINI', limit: 10 })
+        .map((task) => task.taskId),
+      ['risk']
+    )
+    assert.deepEqual(
+      store
+        .listSystem({
+          group: 'active',
+          limit: 10,
+          beforeCreatedAt: 1_000,
+          beforeTaskId: 'run-b'
+        })
+        .map((task) => task.taskId),
+      ['run-a']
+    )
+
+    assert.deepEqual(
+      store.listSystem({ group: 'all', query: 'RUN-B', limit: 10 }).map((task) => task.taskId),
+      ['run-b']
+    )
+    assert.deepEqual(
+      store.listSystem({ group: 'all', query: 'MANGA', limit: 10 }).map((task) => task.taskId),
+      ['risk', 'run-b']
+    )
+    assert.deepEqual(
+      store.listSystem({ group: 'all', query: 'VIBE', limit: 10 }).map((task) => task.taskId),
+      ['run-b']
+    )
+    assert.deepEqual(
+      store
+        .listSystem({ group: 'all', query: 'CAMPAIGN-ALPHA', limit: 10 })
+        .map((task) => task.taskId),
+      ['run-b']
+    )
+    assert.deepEqual(
+      store.list({ ownerPluginId: 'manga', limit: 10 }).map((task) => task.taskId),
+      ['risk', 'run-b']
+    )
+  })
+
   it('migrates an existing task table with reconciliation columns', () => {
     const db = new DatabaseSync(':memory:')
     createLegacyTaskSchema(db)
