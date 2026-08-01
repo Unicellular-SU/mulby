@@ -3,6 +3,50 @@ import { describe, it } from 'node:test'
 import { createImageTaskHarness } from './helpers/image-task-harness'
 
 describe('image task lifecycle', () => {
+  it('retains encrypted final output URLs after artifacts complete', async () => {
+    const harness = createImageTaskHarness()
+    harness.onSubmit = () => ({
+      kind: 'completed',
+      outputs: [{ url: 'https://cdn.example/signed.png?token=secret' }]
+    })
+
+    await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    const record = harness.store.get(harness.taskId)
+    assert.deepEqual(
+      JSON.parse(harness.codec.decrypt(record!.outputSourcesEncrypted!)),
+      ['https://cdn.example/signed.png?token=secret']
+    )
+    assert.equal(record?.resultUrlEncrypted, undefined)
+    assert.doesNotMatch(
+      harness.dumpDatabaseText(),
+      /cdn\.example|signed\.png|token=secret/
+    )
+  })
+
+  it('does not duplicate inline Base64 in the output source snapshot', async () => {
+    const harness = createImageTaskHarness()
+    harness.onSubmit = () => ({
+      kind: 'completed',
+      outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+    })
+
+    await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    assert.deepEqual(
+      JSON.parse(
+        harness.codec.decrypt(
+          harness.store.get(harness.taskId)!.outputSourcesEncrypted!
+        )
+      ),
+      []
+    )
+  })
+
   it('reconciles an ambiguous lookup submission without resubmitting', async () => {
     const harness = createImageTaskHarness({
       submissionSafety: 'lookup'

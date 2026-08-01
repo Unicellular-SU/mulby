@@ -47,7 +47,7 @@ db.exec(`
 `)
 
 // ====== Schema 版本迁移 ======
-const LATEST_SCHEMA_VERSION = 2
+const LATEST_SCHEMA_VERSION = 3
 let currentSchemaVersion = (db.pragma('user_version') as { user_version: number }[])[0]?.user_version ?? 0
 
 if (currentSchemaVersion < 1) {
@@ -63,8 +63,24 @@ if (currentSchemaVersion < 1) {
 
 if (currentSchemaVersion < 2) {
   db.exec(IMAGE_TASK_SCHEMA_SQL)
-  db.pragma(`user_version = ${LATEST_SCHEMA_VERSION}`)
+  db.pragma('user_version = 2')
+  currentSchemaVersion = 2
   log.info('[DB] Schema 迁移完成: v1 → v2 (增加 AI 图片任务与附件表)')
+}
+
+if (currentSchemaVersion < 3) {
+  const taskColumns = db
+    .prepare('PRAGMA table_info(ai_image_tasks)')
+    .all()
+    .map((row) => String((row as { name: string }).name))
+  if (!taskColumns.includes('output_sources_encrypted')) {
+    db.exec(
+      'ALTER TABLE ai_image_tasks ADD COLUMN output_sources_encrypted BLOB'
+    )
+  }
+  db.pragma('user_version = 3')
+  currentSchemaVersion = 3
+  log.info('[DB] Schema 迁移完成: v2 → v3 (保留 AI 图片输出来源快照)')
 }
 
 /**

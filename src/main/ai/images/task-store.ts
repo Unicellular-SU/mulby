@@ -59,6 +59,7 @@ export interface ImageTaskRecord extends ImageTaskInsert {
   providerTaskIdEncrypted?: Buffer
   statusUrlEncrypted?: Buffer
   resultUrlEncrypted?: Buffer
+  outputSourcesEncrypted?: Buffer
   cancelUrlEncrypted?: Buffer
   nextPollAt?: number
   pollAttempt: number
@@ -228,6 +229,7 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     provider_task_id_encrypted BLOB,
     status_url_encrypted BLOB,
     result_url_encrypted BLOB,
+    output_sources_encrypted BLOB,
     cancel_url_encrypted BLOB,
     next_poll_at INTEGER,
     poll_attempt INTEGER NOT NULL DEFAULT 0,
@@ -403,6 +405,7 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
     providerTaskIdEncrypted: optionalBuffer(row.provider_task_id_encrypted),
     statusUrlEncrypted: optionalBuffer(row.status_url_encrypted),
     resultUrlEncrypted: optionalBuffer(row.result_url_encrypted),
+    outputSourcesEncrypted: optionalBuffer(row.output_sources_encrypted),
     cancelUrlEncrypted: optionalBuffer(row.cancel_url_encrypted),
     nextPollAt: optionalNumber(row.next_poll_at),
     pollAttempt: Number(row.poll_attempt),
@@ -583,6 +586,11 @@ export class ImageTaskStore {
     if (!columns.includes('resolution_diagnostic_json')) {
       this.db.exec(
         'ALTER TABLE ai_image_tasks ADD COLUMN resolution_diagnostic_json TEXT'
+      )
+    }
+    if (!columns.includes('output_sources_encrypted')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN output_sources_encrypted BLOB'
       )
     }
     this.sanitizeHistoricalPreviewEvents()
@@ -800,6 +808,17 @@ export class ImageTaskStore {
         )
         .get(taskId, ownerPluginId)
     )
+  }
+
+  setOutputSources(taskId: string, encrypted: Buffer): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE ai_image_tasks
+         SET output_sources_encrypted = ?, updated_at = ?
+         WHERE task_id = ?`
+      )
+      .run(encrypted, this.now(), taskId)
+    return Number(result.changes || 0) === 1
   }
 
   list(input: {

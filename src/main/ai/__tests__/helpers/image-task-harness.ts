@@ -124,6 +124,7 @@ interface HarnessShared {
 
 export interface ImageTaskHarness {
   db: DatabaseSync
+  codec: ImageSecretCodec
   store: ImageTaskStore
   service: ImageTaskService
   worker: ImageTaskWorker
@@ -390,6 +391,7 @@ function buildHarness(
 
   const harness: ImageTaskHarness = {
     db,
+    codec,
     store,
     service,
     worker,
@@ -456,6 +458,7 @@ function buildHarness(
             hex(status_url_encrypted) AS status_url_encrypted,
             hex(result_url_encrypted) AS result_url_encrypted,
             hex(cancel_url_encrypted) AS cancel_url_encrypted,
+            hex(output_sources_encrypted) AS output_sources_encrypted,
             error_json
           FROM ai_image_tasks`
         )

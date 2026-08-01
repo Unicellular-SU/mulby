@@ -348,7 +348,8 @@ describe('ImageTaskStore', () => {
       'correlation_id',
       'submit_attempt',
       'reconcile_started_at',
-      'resolution_diagnostic_json'
+      'resolution_diagnostic_json',
+      'output_sources_encrypted'
     ]) {
       assert.equal(columns.includes(column), true, column)
     }
@@ -357,6 +358,13 @@ describe('ImageTaskStore', () => {
     assert.equal(record?.correlationId, 'legacy-task')
     assert.equal(record?.submitAttempt, 0)
     assert.equal(record?.reconcileStartedAt, undefined)
+    assert.equal(record?.outputSourcesEncrypted, undefined)
+
+    store.setOutputSources('legacy-task', Buffer.from('encrypted-urls'))
+    assert.equal(
+      store.get('legacy-task')?.outputSourcesEncrypted?.toString(),
+      'encrypted-urls'
+    )
   })
 
   it('round-trips pinned image protocol reconciliation metadata', () => {

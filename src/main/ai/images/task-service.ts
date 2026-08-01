@@ -760,6 +760,17 @@ export class ImageTaskService {
     fromStates: AiImageTaskState[]
   }): Promise<void> {
     const { record, execution, outputs } = input
+    const sourceUrls = outputs
+      .map((output) => output.url?.trim())
+      .filter((url): url is string => Boolean(url))
+    if (outputs.length > 0) {
+      const encrypted = this.deps.codec.encrypt(
+        JSON.stringify([...new Set(sourceUrls)])
+      )
+      if (!this.deps.store.setOutputSources(record.taskId, encrypted)) {
+        throw new Error(`Image task not found: ${record.taskId}`)
+      }
+    }
     const existingArtifacts = this.deps.store.listArtifacts(record.taskId)
     if (existingArtifacts.length >= this.expectedArtifactCount(record)) {
       this.deps.store.transition(record.taskId, input.fromStates, {
