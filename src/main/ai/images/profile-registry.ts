@@ -6,6 +6,7 @@ import type {
   AiProviderConfig,
   ImageProtocolResolutionDiagnostic as PublicImageProtocolResolutionDiagnostic
 } from '../../../shared/types/ai'
+import builtinImageProtocolBindings from '../../../shared/ai/data/image-protocol-bindings.json'
 import type {
   AiImageProtocolBinding,
   AiImageProviderProfile,
@@ -37,6 +38,14 @@ const OPENAI_OUTPUT: AiImageCapabilities['output'] = {
   maxCount: 10
 }
 
+const RATIO_IMAGE_OUTPUT: AiImageCapabilities['output'] = {
+  sizeMode: 'ratio',
+  aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9'],
+  resolutions: ['auto', '1K', '2K', '4K'],
+  formats: ['png', 'jpeg', 'webp'],
+  maxCount: 4
+}
+
 function capabilities(
   operations: AiImageCapabilities['operations'],
   output: AiImageCapabilities['output'] = OPENAI_OUTPUT,
@@ -64,6 +73,285 @@ function capabilities(
 }
 
 export const BUILTIN_IMAGE_PROFILES: Record<string, AiImageProviderProfile> = {
+  'sync-openai-images-v1': {
+    id: 'sync-openai-images-v1',
+    version: '1',
+    adapter: 'declarative-http-images',
+    capabilities: capabilities(['generate']),
+    endpoints: { generate: '/images/generations' },
+    request: {
+      encoding: 'json',
+      responseMode: 'json',
+      fieldMappings: [
+        { source: 'model', target: 'model', transport: 'json' },
+        { source: 'prompt', target: 'prompt', transport: 'json' },
+        {
+          source: 'output.count',
+          target: 'n',
+          transport: 'json',
+          transform: 'number',
+          omitIfEmpty: true
+        },
+        {
+          source: 'output.exactSize',
+          target: 'size',
+          transport: 'json',
+          transform: 'size-wxh',
+          omitIfEmpty: true
+        },
+        {
+          source: 'output.format',
+          target: 'output_format',
+          transport: 'json',
+          transform: 'string',
+          omitIfEmpty: true
+        }
+      ]
+    } as unknown as AiImageProviderProfile['request'],
+    response: {
+      lifecycle: 'sync',
+      outputsPaths: ['data', 'output', 'result']
+    },
+    submissionSafety: { mode: 'none' }
+  },
+  'async-json-image-task-v1': {
+    id: 'async-json-image-task-v1',
+    version: '1',
+    adapter: 'declarative-http-images',
+    capabilities: capabilities(
+      ['generate'],
+      RATIO_IMAGE_OUTPUT,
+      { mode: 'async', nativePreview: false, cancellable: false }
+    ),
+    endpoints: {
+      generate: '/images/generations',
+      poll: '/images/generations/{providerTaskId}'
+    },
+    request: {
+      encoding: 'json',
+      responseMode: 'json',
+      fieldMappings: [
+        { source: 'model', target: 'model', transport: 'json' },
+        { source: 'prompt', target: 'prompt', transport: 'json' },
+        {
+          source: 'output.aspectRatio',
+          target: 'size',
+          transport: 'json',
+          transform: 'aspect-ratio',
+          omitIfEmpty: true
+        },
+        {
+          source: 'output.count',
+          target: 'n',
+          transport: 'json',
+          transform: 'number',
+          omitIfEmpty: true
+        },
+        {
+          source: 'output.resolution',
+          target: 'metadata.resolution',
+          transport: 'json',
+          transform: 'string',
+          omitIfEmpty: true
+        }
+      ]
+    } as unknown as AiImageProviderProfile['request'],
+    response: {
+      lifecycle: 'async',
+      taskIdPath: 'id',
+      statusPath: 'status',
+      progressPath: 'progress',
+      outputsPaths: ['result.data']
+    },
+    submissionSafety: { mode: 'none' },
+    statusMapping: {
+      queued: 'submitted',
+      pending: 'submitted',
+      running: 'running',
+      in_progress: 'running',
+      completed: 'downloading',
+      failed: 'failed',
+      cancelled: 'cancelled'
+    }
+  },
+  'async-upload-reference-image-task-v1': {
+    id: 'async-upload-reference-image-task-v1',
+    version: '1',
+    adapter: 'declarative-http-images',
+    capabilities: capabilities(
+      ['generate', 'edit'],
+      RATIO_IMAGE_OUTPUT,
+      { mode: 'async', nativePreview: false, cancellable: false },
+      {
+        maxSourceImages: 1,
+        maxReferenceImages: 16,
+        supportsMask: false,
+        acceptedMimeTypes: ['image/png', 'image/jpeg', 'image/webp']
+      }
+    ),
+    endpoints: {
+      generate: '/images/generations',
+      edit: '/images/generations',
+      upload: '/uploads/images',
+      poll: '/images/generations/{providerTaskId}',
+      recover: '/images/generations/{recoveryId}'
+    },
+    request: {
+      encoding: 'json',
+      responseMode: 'json',
+      fieldMappings: [
+        { source: 'model', target: 'model', transport: 'json' },
+        { source: 'prompt', target: 'prompt', transport: 'json' },
+        {
+          source: 'output.aspectRatio',
+          target: 'size',
+          transport: 'json',
+          transform: 'aspect-ratio',
+          omitIfEmpty: true
+        },
+        {
+          source: 'output.count',
+          target: 'n',
+          transport: 'json',
+          transform: 'number'
+        },
+        {
+          source: 'output.resolution',
+          target: 'metadata.resolution',
+          transport: 'json',
+          transform: 'string',
+          omitIfEmpty: true
+        },
+        {
+          source: 'preparedInputs.urls',
+          target: 'image_urls',
+          transport: 'json',
+          transform: 'array',
+          omitIfEmpty: true
+        },
+        {
+          source: 'task.id',
+          target: 'client_business_id',
+          transport: 'json'
+        }
+      ],
+      referenceImages: {
+        mode: 'uploaded-urls',
+        target: 'image_urls'
+      },
+      upload: {
+        encoding: 'multipart',
+        fileField: 'file',
+        fieldMappings: [
+          {
+            constant: 'generation',
+            target: 'purpose',
+            transport: 'multipart'
+          }
+        ],
+        response: {
+          fileIdPath: 'data.id',
+          urlPath: 'data.url'
+        }
+      }
+    } as unknown as AiImageProviderProfile['request'],
+    response: {
+      lifecycle: 'async',
+      taskIdPath: 'id',
+      statusPath: 'status',
+      progressPath: 'progress',
+      outputsPaths: ['result.data']
+    },
+    submissionSafety: {
+      mode: 'lookup',
+      requestTarget: 'client_business_id',
+      recoverEndpoint: '/images/generations/{recoveryId}',
+      recoverIdSource: 'task.id',
+      consistencyWindowMs: 30_000,
+      authoritativeNotFound: true
+    },
+    statusMapping: {
+      queued: 'submitted',
+      in_progress: 'running',
+      completed: 'downloading',
+      failed: 'failed'
+    }
+  },
+  'multipart-image-edit-v1': {
+    id: 'multipart-image-edit-v1',
+    version: '1',
+    adapter: 'declarative-http-images',
+    capabilities: capabilities(
+      ['edit'],
+      OPENAI_OUTPUT,
+      { mode: 'sync', nativePreview: false, cancellable: false },
+      {
+        maxSourceImages: 1,
+        maxReferenceImages: 16,
+        supportsMask: false,
+        acceptedMimeTypes: ['image/png', 'image/jpeg', 'image/webp']
+      }
+    ),
+    endpoints: { edit: '/images/edits' },
+    request: {
+      encoding: 'multipart',
+      responseMode: 'json',
+      fieldMappings: [
+        { source: 'model', target: 'model', transport: 'multipart' },
+        { source: 'prompt', target: 'prompt', transport: 'multipart' },
+        {
+          source: 'output.count',
+          target: 'n',
+          transport: 'multipart',
+          transform: 'number',
+          omitIfEmpty: true
+        },
+        {
+          source: 'output.exactSize',
+          target: 'size',
+          transport: 'multipart',
+          transform: 'size-wxh',
+          omitIfEmpty: true
+        }
+      ],
+      referenceImages: {
+        mode: 'inline-multipart',
+        target: 'image',
+        maxCount: 16
+      }
+    } as unknown as AiImageProviderProfile['request'],
+    response: {
+      lifecycle: 'sync',
+      outputsPaths: ['data', 'output', 'result']
+    },
+    submissionSafety: { mode: 'none' }
+  },
+  'gemini-native-images-v1': {
+    id: 'gemini-native-images-v1',
+    version: '1',
+    adapter: 'gemini-images',
+    capabilities: capabilities(
+      ['generate', 'edit'],
+      {
+        ...RATIO_IMAGE_OUTPUT,
+        formats: ['png', 'jpeg']
+      },
+      { mode: 'sync', nativePreview: false, cancellable: false },
+      {
+        maxSourceImages: 1,
+        maxReferenceImages: 15,
+        supportsMask: false,
+        acceptedMimeTypes: ['image/png', 'image/jpeg', 'image/webp']
+      }
+    ),
+    endpoints: {},
+    request: {
+      sizeMode: 'ratio',
+      editTransport: 'multipart'
+    },
+    response: { lifecycle: 'sync', outputsPaths: ['images'] },
+    submissionSafety: { mode: 'none' }
+  },
   'openai-images': {
     id: 'openai-images',
     version: '1',
@@ -232,6 +520,9 @@ export const BUILTIN_IMAGE_PROFILES: Record<string, AiImageProviderProfile> = {
   }
 }
 
+export const BUILTIN_IMAGE_PROTOCOL_BINDINGS: readonly AiImageProtocolBinding[] =
+  builtinImageProtocolBindings as AiImageProtocolBinding[]
+
 /**
  * 已验签目录的原子快照：profiles 与 bindings 作为同一个已验证版本一起切换。
  * 替换时先完整 clone 出 next 快照，再一次赋值换掉引用，读侧永远只看到完整的一代。
@@ -255,6 +546,18 @@ function cloneBinding(
   binding: AiImageProtocolBinding
 ): AiImageProtocolBinding {
   return JSON.parse(JSON.stringify(binding)) as AiImageProtocolBinding
+}
+
+function effectiveImageProtocolBindings(): AiImageProtocolBinding[] {
+  const activeIds = new Set(
+    activeImageProtocolCatalog.bindings.map((binding) => binding.id)
+  )
+  return [
+    ...activeImageProtocolCatalog.bindings,
+    ...BUILTIN_IMAGE_PROTOCOL_BINDINGS.filter(
+      (binding) => !activeIds.has(binding.id)
+    )
+  ].map(cloneBinding)
 }
 
 export function replaceImageProtocolCatalog(input: {
@@ -567,7 +870,7 @@ export function resolveImageProfile(input: {
       provider,
       providerModelId: providerModelIdOf(model),
       identity: catalogIdentityOf(model),
-      bindings: [...activeImageProtocolCatalog.bindings]
+      bindings: effectiveImageProtocolBindings()
     })
     diagnostic = resolution.diagnostic
     if (resolution.binding) {

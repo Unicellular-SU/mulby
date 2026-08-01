@@ -53,7 +53,18 @@ describe('image request normalization', () => {
             aspectRatio: '1:1'
           }
         }),
-      /only one of exactSize, aspectRatio, or resolution/
+      /only one of exactSize or aspectRatio/
     )
+  })
+
+  it('allows a resolution tier alongside an aspect ratio', () => {
+    const request = normalizeImageRequest({
+      operation: 'generate',
+      model: 'm',
+      prompt: 'p',
+      output: { aspectRatio: '3:4', resolution: '2K' }
+    })
+    assert.equal(request.output?.aspectRatio, '3:4')
+    assert.equal(request.output?.resolution, '2K')
   })
 })

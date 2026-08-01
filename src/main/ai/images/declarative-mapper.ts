@@ -424,11 +424,15 @@ export function buildDeclarativeSubmit(
           `Declarative reference images exceed maxCount: ${reference.maxCount}`
         )
       }
-      if (json) {
-        setJsonPath(json, reference.target, urls)
-      } else if (form) {
-        parseSafeImagePathSegments(reference.target)
-        for (const referenceUrl of urls) form.append(reference.target, referenceUrl)
+      if (urls.length > 0) {
+        if (json) {
+          setJsonPath(json, reference.target, urls)
+        } else if (form) {
+          parseSafeImagePathSegments(reference.target)
+          for (const referenceUrl of urls) {
+            form.append(reference.target, referenceUrl)
+          }
+        }
       }
     } else if (reference.mode === 'inline-multipart') {
       if (!form) {

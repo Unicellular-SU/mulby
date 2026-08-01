@@ -1,0 +1,16 @@
+[
+  {
+    "id": "toapis-gemini-image-async-v1",
+    "profileId": "async-upload-reference-image-task-v1",
+    "profileVersion": "1",
+    "match": {
+      "origins": ["https://toapis.com"],
+      "basePathPrefixes": ["/v1"],
+      "providerModelIds": [
+        "nano_banana_2",
+        "gemini-3.1-flash-image-preview"
+      ]
+    },
+    "canonicalModelId": "google/gemini-3.1-flash-image-preview"
+  }
+]

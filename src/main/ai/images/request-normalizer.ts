@@ -33,12 +33,11 @@ function normalizeOutput(
 ): NonNullable<AiImageRequest['output']> {
   const selectors = [
     output?.exactSize,
-    output?.aspectRatio,
-    output?.resolution
+    output?.aspectRatio
   ].filter((value) => value !== undefined)
   if (selectors.length > 1) {
     throw new Error(
-      'Image output accepts only one of exactSize, aspectRatio, or resolution'
+      'Image output accepts only one of exactSize or aspectRatio'
     )
   }
 

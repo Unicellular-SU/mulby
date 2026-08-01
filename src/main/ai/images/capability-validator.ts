@@ -181,7 +181,11 @@ export function validateImageRequest(
       )
     )
   }
-  if (output.resolution && sizeMode !== 'resolution') {
+  if (
+    output.resolution &&
+    sizeMode !== 'resolution' &&
+    !capabilities.output.resolutions
+  ) {
     errors.push(
       issue(
         'unsupported_parameter',

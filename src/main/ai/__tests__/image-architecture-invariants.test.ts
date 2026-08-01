@@ -45,6 +45,17 @@ describe('image architecture invariants', () => {
     )
   })
 
+  it('keeps provider brands out of the declarative image adapter runtime', () => {
+    const source = [
+      'src/main/ai/images/adapters/declarative-http-images.ts',
+      'src/main/ai/images/declarative-mapper.ts',
+      'src/main/ai/images/declarative-response.ts'
+    ]
+      .map((file) => readFileSync(join(process.cwd(), file), 'utf8'))
+      .join('\n')
+    assert.doesNotMatch(source, /toapis|pixel[-_ ]?relay/i)
+  })
+
   it('exposes owner-scoped image tasks to backend plugins', () => {
     const pluginApi = readFileSync(
       join(process.cwd(), 'src/main/plugin/api.ts'),
