@@ -2,6 +2,7 @@ import type { AiProviderConfig, AiModelParameters, AiSettings } from '../../../s
 import type { ProviderValidationResult } from '../../../shared/ai/providerValidation'
 import SliderWithTicks from '../SliderWithTicks'
 import UnifiedSelect from '../UnifiedSelect'
+import { modelBelongsToProvider } from './providerUtils'
 import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_TEMPERATURE,
@@ -18,6 +19,7 @@ import {
   parseOptionalNumber,
   parseStopSequences,
   resolveImageProfileOption,
+  useImageProtocolSummary,
   type AiImageProfileOption
 } from './shared'
 
@@ -59,7 +61,6 @@ export default function ProviderConfigPanel({
   selectedProviderSupportsEndpointRouting,
   selectedProviderDefaultBaseURL,
   selectedProviderDefaultAnthropicBaseURL,
-  isTestingConnection,
   pillClass,
   primaryPillClass,
   actionButtonClass,
@@ -67,7 +68,6 @@ export default function ProviderConfigPanel({
   miniInputClass,
   tipWrapClass,
   tipBubbleClass,
-  onTestConnection,
   onUpdateSelectedProvider,
   onRemoveSelectedProvider,
   onSelectedProviderTypeChange,
@@ -78,6 +78,21 @@ export default function ProviderConfigPanel({
   getProviderKey,
   getProviderTypeLabel
 }: ProviderConfigPanelProps) {
+  const selectedImageModel = selectedProvider
+    ? (aiDraft?.models || []).find(
+        (model) =>
+          model.id === selectedProvider.defaultModel &&
+          modelBelongsToProvider(model, selectedProvider)
+      ) ||
+      (aiDraft?.models || []).find((model) =>
+        modelBelongsToProvider(model, selectedProvider)
+      )
+    : undefined
+  const imageProtocolSummary = useImageProtocolSummary(
+    selectedProvider,
+    selectedImageModel
+  )
+
   if (!selectedProvider) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-200/80 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
@@ -90,10 +105,20 @@ export default function ProviderConfigPanel({
     resolveImageProfileOption(selectedProvider)
   const imageProfileSummary =
     getImageProfileSummary(selectedProvider)
-  const requiresConfirmation =
-    imageProfileSummary.requiresConfirmation
   const customImageProfile =
     selectedImageProfile === 'custom'
+  const imageProtocolStatusLabel = {
+    matched: '已匹配',
+    explicit: '手动覆盖',
+    unresolved: '未识别',
+    conflict: '存在冲突'
+  }[imageProtocolSummary.status]
+  const autoOpenAdvancedImageSettings =
+    imageProtocolSummary.status === 'conflict' ||
+    (imageProtocolSummary.status === 'unresolved' &&
+      !imageProtocolSummary.reasons.includes(
+        'no_runtime_description'
+      ))
 
   return (
     <>
@@ -105,19 +130,6 @@ export default function ProviderConfigPanel({
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            className={`${pillClass} no-drag`}
-            onClick={onTestConnection}
-            disabled={isTestingConnection || !selectedProviderValidation.canTestConnection}
-            title={
-              selectedProviderValidation.testConnectionHint ||
-              '测试连接（可能计费）'
-            }
-          >
-            {isTestingConnection
-              ? '测试中…'
-              : '测试连接（可能计费）'}
-          </button>
           <button
             className={selectedProvider.enabled ? primaryPillClass : pillClass}
             onClick={() => onUpdateSelectedProvider({ enabled: !selectedProvider.enabled })}
@@ -209,9 +221,65 @@ export default function ProviderConfigPanel({
           {selectedProviderValidation.issues.join('；')}
         </div>
       )}
-      <details className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
+      {/* Default image protocol summary */}
+      <div className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-medium">图片协议自动识别</div>
+          <span className="rounded-full bg-white px-2.5 py-1 text-[11px] text-slate-600 shadow-sm dark:bg-slate-950 dark:text-slate-300">
+            {imageProtocolStatusLabel}
+          </span>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
+          <div>
+            <span className="text-slate-400">模型：</span>
+            {imageProtocolSummary.modelName}（可在下方获取模型）
+          </div>
+          <div>
+            <span className="text-slate-400">模态：</span>
+            {imageProtocolSummary.modalities}
+          </div>
+          <div>
+            <span className="text-slate-400">Profile：</span>
+            {imageProtocolSummary.profile}
+          </div>
+          <div>
+            <span className="text-slate-400">来源：</span>
+            {imageProtocolSummary.source}
+          </div>
+          <div>
+            <span className="text-slate-400">支持操作：</span>
+            {imageProtocolSummary.operations}
+          </div>
+          <div>
+            <span className="text-slate-400">生命周期：</span>
+            {imageProtocolSummary.lifecycle}
+          </div>
+          {imageProtocolSummary.matchedBindingId && (
+            <div className="sm:col-span-2">
+              <span className="text-slate-400">Binding：</span>
+              {imageProtocolSummary.matchedBindingId}
+            </div>
+          )}
+        </div>
+        {imageProtocolSummary.reasons.length > 0 &&
+          !imageProtocolSummary.reasons.includes(
+            'no_runtime_description'
+          ) && (
+            <div className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+              识别原因：{imageProtocolSummary.reasons.join('、')}
+            </div>
+          )}
+        <div className="mt-2 text-[11px] text-slate-400">
+          识别只读取本地目录与已保存配置，不会生成图片或产生图片费用。
+        </div>
+      </div>
+      {/* Advanced image protocol settings */}
+      <details
+        open={autoOpenAdvancedImageSettings}
+        className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200"
+      >
         <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">
-          图片协议与能力
+          高级图片协议设置
         </summary>
         <div className="mt-3 flex flex-col gap-1">
           <label className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -223,11 +291,14 @@ export default function ProviderConfigPanel({
               onUpdateSelectedProvider(
                 imageProfilePatch(
                   selectedProvider,
-                  e.target.value as AiImageProfileOption
+                  e.target.value as
+                    | AiImageProfileOption
+                    | 'auto'
                 )
               )
             }
           >
+            <option value="auto">自动识别（推荐）</option>
             {selectedImageProfile ===
               'legacy-openai-compatible' && (
               <option value="legacy-openai-compatible">
@@ -275,11 +346,6 @@ export default function ProviderConfigPanel({
             {imageProfileSummary.capabilitySource}
           </div>
         </div>
-        {requiresConfirmation && (
-          <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-200">
-            需要确认：自定义或旧网关的协议能力无法通过免费探测可靠判断，请核对 Profile 后再发起可能计费的图片请求。
-          </div>
-        )}
         {customImageProfile && (
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <input

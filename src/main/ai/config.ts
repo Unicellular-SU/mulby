@@ -71,15 +71,24 @@ function imageProfileDefaults(profileId?: string): {
     case 'openai-compatible-images':
     case 'async-job-images':
     case 'multipart-images':
+    case 'sync-openai-images-v1':
+    case 'multipart-image-edit-v1':
     case 'legacy-openai-compatible':
       return {
         sizeFormat: 'pixels',
         editTransport: 'multipart'
       }
     case 'gemini-images':
+    case 'async-json-image-task-v1':
+    case 'async-upload-reference-image-task-v1':
+    case 'gemini-native-images-v1':
       return {
         sizeFormat: 'ratio',
-        editTransport: 'multipart'
+        editTransport:
+          profileId ===
+          'async-upload-reference-image-task-v1'
+            ? 'uploads'
+            : 'multipart'
       }
     default:
       return {}

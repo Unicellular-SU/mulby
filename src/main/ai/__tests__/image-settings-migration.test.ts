@@ -9,6 +9,16 @@ import {
 import { resolveImageProfile } from '../images/profile-registry'
 
 describe('image settings migration', () => {
+  it('keeps image settings absent for runtime automatic binding', () => {
+    const provider = normalizeImageProviderSettings({
+      id: 'gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      baseURL: 'https://gateway.example/v1'
+    })
+    assert.equal(provider.images, undefined)
+  })
+
   it('maps legacy task gateway fields to the legacy profile', () => {
     const provider = normalizeImageProviderSettings({
       id: 'gateway',
@@ -44,6 +54,36 @@ describe('image settings migration', () => {
     })
     assert.deepEqual(provider.images, {
       profileId: 'async-job-images',
+      profileVersion: '1'
+    })
+  })
+
+  it('keeps explicit legacy image settings until a deterministic binding exists', () => {
+    const provider = normalizeImageProviderSettings({
+      id: 'private-gateway',
+      type: 'new-api',
+      enabled: true,
+      baseURL: 'http://192.168.1.20:3000/v1',
+      imageSizeFormat: 'ratio',
+      imageEditTransport: 'uploads'
+    })
+    assert.equal(
+      provider.images?.profileId,
+      'legacy-openai-compatible'
+    )
+  })
+
+  it('preserves an explicit provider profile over a catalog binding', () => {
+    const provider = normalizeImageProviderSettings({
+      id: 'gateway',
+      enabled: true,
+      images: {
+        profileId: 'multipart-image-edit-v1',
+        profileVersion: '1'
+      }
+    })
+    assert.deepEqual(provider.images, {
+      profileId: 'multipart-image-edit-v1',
       profileVersion: '1'
     })
   })

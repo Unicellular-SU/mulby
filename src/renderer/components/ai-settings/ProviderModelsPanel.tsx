@@ -253,28 +253,6 @@ export default function ProviderModelsPanel({
                     ))}
                   </UnifiedSelect>
                 </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] text-slate-500 dark:text-slate-400">图片协议覆盖</label>
-                  <ModelImageProfileInput
-                    inputClass={inputClass}
-                    listId={`model-image-profile-options-${index}`}
-                    value={model.images?.profileId || ''}
-                    profileIds={modelImageProfileOptions(
-                      selectedProvider,
-                      model.images?.profileId,
-                      listAvailableProfileIds
-                    )}
-                    onCommit={(profileId) => {
-                      const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
-                      handleUpdateModel(actualIndex, {
-                        images: {
-                          ...model.images,
-                          profileId
-                        }
-                      })
-                    }}
-                  />
-                </div>
                 {selectedProviderSupportsEndpointRouting && (
                   <div className="flex flex-col gap-1">
                     <label className="text-[11px] text-slate-500 dark:text-slate-400">支持的端点类型（逗号分隔，可选）</label>
@@ -289,6 +267,35 @@ export default function ProviderModelsPanel({
                     />
                   </div>
                 )}
+                <details className="sm:col-span-2 rounded-2xl border border-slate-200/80 bg-slate-50 px-3 py-2 dark:border-slate-800/80 dark:bg-slate-950/60">
+                  <summary className="cursor-pointer text-xs font-medium text-slate-600 dark:text-slate-300">
+                    高级图片协议
+                  </summary>
+                  <div className="mt-3 flex flex-col gap-1">
+                    <label className="text-[11px] text-slate-500 dark:text-slate-400">图片协议覆盖</label>
+                    <ModelImageProfileInput
+                      inputClass={inputClass}
+                      listId={`model-image-profile-options-${index}`}
+                      value={model.images?.profileId || ''}
+                      profileIds={modelImageProfileOptions(
+                        selectedProvider,
+                        model.images?.profileId,
+                        listAvailableProfileIds
+                      )}
+                      onCommit={(profileId) => {
+                        const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
+                        handleUpdateModel(actualIndex, {
+                          images: profileId
+                            ? {
+                                ...model.images,
+                                profileId
+                              }
+                            : undefined
+                        })
+                      }}
+                    />
+                  </div>
+                </details>
               </div>
 
               <ModelCapabilitiesEditor
