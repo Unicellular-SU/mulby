@@ -23,6 +23,7 @@ import {
 import {
   imageTaskCancelConfirmation,
   imageTaskCancelSuccessMessage,
+  handleImageTaskRetryFailure,
   imageTaskRetryConfirmation,
   imageTaskRetrySuccessMessage
 } from '../components/AiImageTasksView'
@@ -93,6 +94,10 @@ const detail: AiImageSystemTaskDetail = {
     mode: 'async',
     nativePreview: true,
     cancellable: false
+  },
+  cancelExpectation: {
+    scope: 'local',
+    remoteMayContinue: true
   },
   sourceExport: {
     available: false,
@@ -564,15 +569,30 @@ describe('AI image task center presentational UI', () => {
 describe('AI image task center production action helpers', () => {
   it('builds lifecycle-aware cancel and billable retry confirmation copy', () => {
     assert.deepEqual(
-      imageTaskCancelConfirmation({ ...detail, state: 'running', lifecycle: {
-        mode: 'async',
-        nativePreview: false,
-        cancellable: true
-      } }),
+      imageTaskCancelConfirmation({
+        ...detail,
+        state: 'running',
+        cancelExpectation: {
+          scope: 'provider',
+          remoteMayContinue: false
+        }
+      }),
       { message: '取消后将向供应商发送取消请求。' }
     )
     assert.deepEqual(
-      imageTaskCancelConfirmation({ ...detail, state: 'submitting' }),
+      imageTaskCancelConfirmation({
+        ...detail,
+        state: 'submitting',
+        lifecycle: {
+          mode: 'async',
+          nativePreview: false,
+          cancellable: true
+        },
+        cancelExpectation: {
+          scope: 'local',
+          remoteMayContinue: true
+        }
+      }),
       {
         message: '取消后仅停止 Mulby 本地跟踪，远端可能继续执行并计费。',
         detail: '请求可能已经到达供应商。'
@@ -594,6 +614,33 @@ describe('AI image task center production action helpers', () => {
       title: '确认重试',
       message: '重试可能产生新的图片费用。'
     })
+  })
+
+  it('refreshes list and detail before reporting a retry failure without asserting stale state', async () => {
+    const calls: string[] = []
+    const notifications: Array<{ message: string; type?: string }> = []
+
+    await handleImageTaskRetryFailure({
+      refresh: async () => {
+        calls.push('refresh')
+        throw new Error('refresh failed')
+      },
+      selectTask: (taskId) => {
+        calls.push(`select:${taskId || ''}`)
+      }
+    }, summary.taskId, (message, type) => {
+      notifications.push({ message, type })
+    })
+
+    assert.deepEqual(calls, [
+      'refresh',
+      `select:${summary.taskId}`
+    ])
+    assert.deepEqual(notifications, [{
+      message: '重试图片任务失败，已尝试刷新任务状态',
+      type: 'error'
+    }])
+    assert.doesNotMatch(notifications[0]?.message || '', /原任务保持不变/)
   })
 
   it('reports whether retry created a task or resumed the original task', () => {

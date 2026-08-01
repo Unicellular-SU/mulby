@@ -677,6 +677,11 @@ export interface AiImageSystemTaskSummary extends AiImageTask {
   resolution?: ImageProtocolResolutionDiagnostic
 }
 
+export interface AiImageCancellationExpectation {
+  scope: 'provider' | 'local'
+  remoteMayContinue: boolean
+}
+
 export type AiImageSystemTaskUnavailableReason =
   | 'historical_source_not_retained'
   | 'provider_returned_no_urls'
@@ -687,6 +692,7 @@ export interface AiImageSystemTaskDetail
   extends AiImageSystemTaskSummary {
   fullRequest?: AiImageRequest
   fullRequestUnavailableReason?: 'decrypt_failed'
+  cancelExpectation: AiImageCancellationExpectation
   lifecycle?: AiImageCapabilities['lifecycle']
   lifecycleUnavailableReason?:
     | 'decrypt_failed'

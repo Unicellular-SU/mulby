@@ -201,11 +201,17 @@ export class ImageSystemTaskService {
     }
   }
 
-  getDetail(input: { taskId: string }): AiImageSystemTaskDetail | null {
+  async getDetail(
+    input: { taskId: string }
+  ): Promise<AiImageSystemTaskDetail | null> {
     const record = this.deps.store.get(input.taskId)
     if (!record) return null
     const detail: AiImageSystemTaskDetail = {
       ...this.summary(record),
+      cancelExpectation: await this.deps.tasks.getCancellationExpectation(
+        record.taskId,
+        { ownerPluginId: '__app__' }
+      ),
       sourceExport: sourceExport(record, this.deps.codec)
     }
     try {

@@ -485,6 +485,7 @@ function collectEvents(
     const page = store.listEventsPage({
       taskId: record.taskId,
       afterRevision,
+      throughRevision: record.revision,
       limit: EXPORT_PAGE_SIZE
     })
     events.push(...page.map((event) =>

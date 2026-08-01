@@ -121,12 +121,19 @@ export function AiImageTaskDetail({
             <DetailRow label="Profile / version">{task.profileId} / {task.profileVersion}</DetailRow>
             <DetailRow label="Lifecycle">
               {task.lifecycle
-                ? `${task.lifecycle.mode} · ${task.lifecycle.cancellable ? '供应商可取消' : '仅本地停止跟踪'}`
+                ? `${task.lifecycle.mode} · ${task.lifecycle.cancellable ? 'Profile 声明支持取消' : 'Profile 未声明远端取消'}`
                 : task.lifecycleUnavailableReason === 'historical_profile_not_retained'
                   ? '生命周期不可用：历史 Profile 快照未保留'
                   : task.lifecycleUnavailableReason === 'decrypt_failed'
                     ? '生命周期不可用：Profile 快照解密或验证失败'
                     : '—'}
+            </DetailRow>
+            <DetailRow label="当前取消方式">
+              {task.cancelExpectation.scope === 'provider'
+                ? '向供应商发送取消请求'
+                : task.cancelExpectation.remoteMayContinue
+                  ? '仅停止 Mulby 本地跟踪，远端可能继续执行或计费'
+                  : '仅停止 Mulby 本地跟踪'}
             </DetailRow>
             <DetailRow label="Binding">{task.bindingId || '—'}</DetailRow>
             <DetailRow label="Adapter / version">{task.adapter.id} / {task.adapter.version}</DetailRow>

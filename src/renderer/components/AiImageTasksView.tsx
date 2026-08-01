@@ -18,7 +18,10 @@ import {
 import { AiImageTaskFilters } from './ai-image-tasks/AiImageTaskFilters'
 import { AiImageTaskList } from './ai-image-tasks/AiImageTaskList'
 import { imageTaskRetryRisk, IMAGE_TASK_ACTIVE_STATES, IMAGE_TASK_RETRY_STATES } from './ai-image-tasks/state'
-import { useAiImageTasksViewModel } from './ai-image-tasks/useAiImageTasksViewModel'
+import {
+  useAiImageTasksViewModel,
+  type AiImageTasksViewModel
+} from './ai-image-tasks/useAiImageTasksViewModel'
 
 interface AiImageTasksViewProps {
   onBack: () => void
@@ -27,7 +30,8 @@ interface AiImageTasksViewProps {
 export function imageTaskCancelConfirmation(
   task: AiImageSystemTaskDetail
 ): { message: string; detail?: string } {
-  const message = task.lifecycle?.cancellable
+  const message = task.cancelExpectation.scope === 'provider' &&
+    !task.cancelExpectation.remoteMayContinue
     ? '取消后将向供应商发送取消请求。'
     : '取消后仅停止 Mulby 本地跟踪，远端可能继续执行并计费。'
   const submitRisk = task.state === 'submitting' || task.state === 'reconciling'
@@ -74,6 +78,24 @@ export function imageTaskCancelSuccessMessage(task: AiImageTask): string {
       : '已停止 Mulby 本地跟踪'
   }
   return '已更新任务取消状态'
+}
+
+export async function handleImageTaskRetryFailure(
+  actions: Pick<AiImageTasksViewModel['actions'], 'refresh' | 'selectTask'>,
+  taskId: string,
+  notify: (message: string, type?: string) => void | Promise<void>
+): Promise<void> {
+  let refresh: Promise<void>
+  try {
+    refresh = actions.refresh()
+  } catch {
+    refresh = Promise.resolve()
+  }
+  try {
+    actions.selectTask(taskId)
+  } catch {}
+  await Promise.allSettled([refresh])
+  await notify('重试图片任务失败，已尝试刷新任务状态', 'error')
 }
 
 export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
@@ -134,7 +156,11 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
         'success'
       )
     } catch {
-      window.mulby.notification.show('重试图片任务失败，原任务保持不变', 'error')
+      await handleImageTaskRetryFailure(
+        actions,
+        task.taskId,
+        (message, type) => window.mulby.notification.show(message, type)
+      )
     } finally {
       setPendingAction(null)
     }

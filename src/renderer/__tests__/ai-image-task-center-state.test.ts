@@ -281,6 +281,10 @@ function systemTaskDetail(
 ): AiImageSystemTaskDetail {
   return {
     ...systemTaskSummary({ taskId }),
+    cancelExpectation: {
+      scope: 'local',
+      remoteMayContinue: true
+    },
     sourceExport: {
       available: false,
       urlCount: 0,

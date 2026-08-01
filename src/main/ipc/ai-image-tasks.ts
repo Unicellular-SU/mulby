@@ -69,7 +69,7 @@ interface ImageSystemTaskApi {
     tasks: AiImageSystemTaskSummary[]
     nextCursor?: string
   }
-  getDetail(input: { taskId: string }): AiImageSystemTaskDetail | null
+  getDetail(input: { taskId: string }): Promise<AiImageSystemTaskDetail | null>
   listEvents(input: {
     taskId: string
     cursor?: string

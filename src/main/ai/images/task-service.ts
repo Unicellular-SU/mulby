@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   AiImageArtifact,
+  AiImageCancellationExpectation,
   AiImageProviderDescription,
   AiImageRequest,
   AiImageRequestSummary,
@@ -1512,6 +1513,70 @@ export class ImageTaskService {
     return await this.waitFor(taskId, SETTLED_STATES)
   }
 
+  private localCancellationExpectation(
+    record: ImageTaskRecord
+  ): AiImageCancellationExpectation | undefined {
+    if (TERMINAL_STATES.has(record.state)) {
+      return { scope: 'local', remoteMayContinue: false }
+    }
+    if (
+      (record.state === 'queued' ||
+        record.state === 'preparing' ||
+        record.state === 'submitting') &&
+      record.submitStartedAt
+    ) {
+      return { scope: 'local', remoteMayContinue: true }
+    }
+    if (
+      record.state === 'queued' ||
+      record.state === 'preparing' ||
+      record.state === 'downloading'
+    ) {
+      return { scope: 'local', remoteMayContinue: false }
+    }
+    return undefined
+  }
+
+  private async remoteCancellationContext(
+    record: ImageTaskRecord
+  ): Promise<{
+    handle: ProviderTaskHandle
+    execution: ResolvedImageExecution
+    cancelTask: NonNullable<ImageTaskServiceDependencies['cancelTask']>
+  } | null> {
+    const handle = this.readHandle(record)
+    const { execution } = await this.loadExecution(record)
+    const cancelTask = this.deps.cancelTask
+    if (
+      !handle?.cancelUrl ||
+      !execution.profile.capabilities.lifecycle.cancellable ||
+      !cancelTask
+    ) {
+      return null
+    }
+    return { handle, execution, cancelTask }
+  }
+
+  async getCancellationExpectation(
+    taskId: string,
+    owner: AttachmentOwnerContext
+  ): Promise<AiImageCancellationExpectation> {
+    const record = owner.ownerPluginId === '__app__'
+      ? this.deps.store.get(taskId)
+      : this.deps.store.getForOwner(taskId, owner.ownerPluginId)
+    if (!record) throw new Error(`Image task not found: ${taskId}`)
+    const local = this.localCancellationExpectation(record)
+    if (local) return local
+    try {
+      const remote = await this.remoteCancellationContext(record)
+      return remote
+        ? { scope: 'provider', remoteMayContinue: false }
+        : { scope: 'local', remoteMayContinue: true }
+    } catch {
+      return { scope: 'local', remoteMayContinue: true }
+    }
+  }
+
   async cancel(
     taskId: string,
     owner: AttachmentOwnerContext
@@ -1525,36 +1590,25 @@ export class ImageTaskService {
       return this.toPublicTask(record)
     }
     const requestedAt = new Date(this.now()).toISOString()
-    const handle = this.readHandle(record)
-    if (
-      (record.state === 'queued' ||
-        record.state === 'preparing' ||
-        record.state === 'submitting') &&
-      record.submitStartedAt
-    ) {
+    const local = this.localCancellationExpectation(record)
+    if (local?.remoteMayContinue) {
       this.deps.store.transition(taskId, [record.state], {
         state: record.state,
         billed: 'unknown',
         cancellationJson: JSON.stringify({
-          scope: 'local',
-          remoteMayContinue: true,
+          ...local,
           requestedAt
         })
       })
       return this.get(taskId, owner) as AiImageTask
     }
 
-    if (
-      record.state === 'queued' ||
-      record.state === 'preparing' ||
-      record.state === 'downloading'
-    ) {
+    if (local) {
       this.deps.store.transition(taskId, [record.state], {
         state: 'cancelled',
         billed: record.billed,
         cancellationJson: JSON.stringify({
-          scope: 'local',
-          remoteMayContinue: false,
+          ...local,
           requestedAt
         }),
         completedAt: this.now()
@@ -1562,13 +1616,8 @@ export class ImageTaskService {
       return this.get(taskId, owner) as AiImageTask
     }
 
-    const { execution } = await this.loadExecution(record)
-    const canCancelRemotely = Boolean(
-      handle?.cancelUrl &&
-        execution.profile.capabilities.lifecycle.cancellable &&
-        this.deps.cancelTask
-    )
-    if (!canCancelRemotely || !handle || !this.deps.cancelTask) {
+    const remote = await this.remoteCancellationContext(record)
+    if (!remote) {
       this.deps.store.transition(taskId, [record.state], {
         state: 'cancelled',
         billed: record.billed,
@@ -1598,7 +1647,11 @@ export class ImageTaskService {
     let outcome: AdapterPollResult & { retryAfterMs?: number }
     try {
       outcome = this.normalizeLifecycleResult(
-        await this.deps.cancelTask({ taskId, handle, execution })
+        await remote.cancelTask({
+          taskId,
+          handle: remote.handle,
+          execution: remote.execution
+        })
       )
     } catch {
       return this.get(taskId, owner) as AiImageTask
@@ -1608,7 +1661,7 @@ export class ImageTaskService {
     if (outcome.kind === 'completed') {
       await this.completeOutputs({
         record: cancellingRecord,
-        execution,
+        execution: remote.execution,
         outputs: outcome.outputs,
         fromStates: ['cancelling']
       })

@@ -57,7 +57,7 @@ interface ExportTaskManifest {
     values?: string[]
     unavailableReason?: string
   }
-  events: unknown[]
+  events: Array<{ eventId: string; revision: number }>
   artifacts: ExportArtifactManifest[]
 }
 
@@ -604,6 +604,48 @@ describe('ImageSystemTaskService export', () => {
     }
   })
 
+  it('keeps each task event snapshot fixed while binary entries are written', async () => {
+    const fixture = await createExportFixture()
+    try {
+      fixture.attachments.onFirstRead = () => {
+        fixture.db.prepare(
+          `INSERT INTO ai_image_task_events (
+            event_id, task_id, revision, type, payload_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?)`
+        ).run(
+          'late-event-after-export-start',
+          'task-a',
+          999,
+          'warning',
+          JSON.stringify({ state: 'completed' }),
+          99_999
+        )
+      }
+      const target = join(fixture.tempDir, 'event-snapshot.zip')
+      await fixture.systemTasks.exportArchiveTo({
+        scope: { kind: 'current', taskId: 'task-a' },
+        contents: { ...METADATA_ONLY, imageBinary: true },
+        confirmSensitive: true
+      }, target)
+
+      const { manifest } = await fixture.extract(target)
+      const events = manifest.tasks[0]?.events || []
+      assert.deepEqual(
+        events.map((event) => event.revision),
+        [1, 2]
+      )
+      assert.equal(
+        events.some((event) => event.eventId === 'late-event-after-export-start'),
+        false
+      )
+      assert.ok(fixture.store.listEvents('task-a').some(
+        (event) => event.eventId === 'late-event-after-export-start'
+      ))
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
   it('exports every all-scope database page beyond the first 100 tasks', async () => {
     const fixture = await createExportFixture()
     try {
@@ -647,6 +689,9 @@ describe('ImageSystemTaskService export', () => {
           20_000 + revision
         )
       }
+      fixture.db.prepare(
+        'UPDATE ai_image_tasks SET revision = ? WHERE task_id = ?'
+      ).run(125, 'task-a')
       const target = join(fixture.tempDir, 'events.zip')
       await fixture.systemTasks.exportArchiveTo({
         scope: { kind: 'current', taskId: 'task-a' },

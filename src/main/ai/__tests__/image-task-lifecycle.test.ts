@@ -519,6 +519,70 @@ describe('image task lifecycle', () => {
     assert.equal(harness.submitCalls, 1)
   })
 
+  it('derives cancellation expectation from the actual provider cancellation prerequisites', async () => {
+    const localHarness = createImageTaskHarness({ asyncSubmit: true })
+    const localTask = await localHarness.service.submit(localHarness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.deepEqual(
+      await localHarness.service.getCancellationExpectation(
+        localTask.taskId,
+        { ownerPluginId: 'plugin-a' }
+      ),
+      { scope: 'local', remoteMayContinue: true }
+    )
+
+    const providerHarness = createImageTaskHarness({
+      asyncSubmit: true,
+      cancellable: true
+    })
+    const providerTask = await providerHarness.service.submit(
+      providerHarness.request,
+      { ownerPluginId: 'plugin-a' }
+    )
+    assert.deepEqual(
+      await providerHarness.service.getCancellationExpectation(
+        providerTask.taskId,
+        { ownerPluginId: 'plugin-a' }
+      ),
+      { scope: 'provider', remoteMayContinue: false }
+    )
+  })
+
+  it('reports local-only cancellation while submission has no persisted remote handle', async () => {
+    const harness = createImageTaskHarness({
+      asyncSubmit: true,
+      cancellable: true
+    })
+    let resolveSubmit:
+      | ((value: {
+          kind: 'async'
+          handle: typeof harness.asyncHandle
+        }) => void)
+      | undefined
+    harness.onSubmit = () => new Promise((resolve) => {
+      resolveSubmit = resolve
+    })
+    const created = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    const submission = harness.service.runSubmission(created.taskId)
+    while (harness.store.get(created.taskId)?.state !== 'submitting') {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+
+    assert.deepEqual(
+      await harness.service.getCancellationExpectation(
+        created.taskId,
+        { ownerPluginId: 'plugin-a' }
+      ),
+      { scope: 'local', remoteMayContinue: true }
+    )
+
+    resolveSubmit?.({ kind: 'async', handle: harness.asyncHandle })
+    await submission
+  })
+
   it('lets a provider completion win a remote cancel race', async () => {
     const harness = createImageTaskHarness({
       asyncSubmit: true,

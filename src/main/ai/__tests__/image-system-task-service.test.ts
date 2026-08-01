@@ -240,10 +240,10 @@ describe('ImageSystemTaskService', () => {
     assert.equal(fixture.codec.decryptCalls, 0)
   })
 
-  it('decrypts details lazily and paginates sanitized events', () => {
+  it('decrypts details lazily and paginates sanitized events', async () => {
     const fixture = createSystemTaskFixture()
 
-    const detail = fixture.systemTasks.getDetail({ taskId: 'task-a' })
+    const detail = await fixture.systemTasks.getDetail({ taskId: 'task-a' })
     assert.equal(detail?.fullRequest?.prompt, 'draw secret prompt')
     assert.equal(detail?.ownerPluginId, 'plugin-a')
     assert.deepEqual(detail?.lifecycle, {
@@ -256,6 +256,7 @@ describe('ImageSystemTaskService', () => {
     assert.equal(first.events.length, 1)
     assert.ok(first.nextCursor)
     const events = fixture.systemTasks.listEvents({ taskId: 'task-a' })
+    assert.equal(events.events.at(-1)?.revision, 3)
     assert.deepEqual(events.events.at(-1)?.preview, {
       available: true, index: 0, mimeType: 'image/png'
     })
@@ -263,6 +264,19 @@ describe('ImageSystemTaskService', () => {
       JSON.stringify(events),
       /data:image|base64|private-image-data/
     )
+  })
+
+  it('reports a fail-closed current cancellation expectation instead of trusting profile capability', async () => {
+    const fixture = createSystemTaskFixture()
+
+    const detail = await fixture.systemTasks.getDetail({ taskId: 'task-b' })
+
+    assert.equal(detail?.lifecycle?.cancellable, true)
+    assert.deepEqual(detail?.cancelExpectation, {
+      scope: 'local',
+      remoteMayContinue: true
+    })
+    assert.doesNotMatch(JSON.stringify(detail), /cancelUrl|secret\.example/)
   })
 
   it('returns only a bounded system thumbnail for a task artifact', async () => {
@@ -290,11 +304,11 @@ describe('ImageSystemTaskService', () => {
     )
   })
 
-  it('keeps the public summary when detail decryption fails', () => {
+  it('keeps the public summary when detail decryption fails', async () => {
     const fixture = createSystemTaskFixture()
     fixture.codec.failOnDecrypt = true
 
-    const detail = fixture.systemTasks.getDetail({ taskId: 'task-a' })
+    const detail = await fixture.systemTasks.getDetail({ taskId: 'task-a' })
 
     assert.equal(detail?.ownerPluginId, 'plugin-a')
     assert.equal(detail?.fullRequest, undefined)
@@ -311,7 +325,7 @@ describe('ImageSystemTaskService', () => {
     )
   })
 
-  it('fails closed when a retained profile lifecycle is invalid', () => {
+  it('fails closed when a retained profile lifecycle is invalid', async () => {
     const fixture = createSystemTaskFixture()
     fixture.db.prepare(
       'UPDATE ai_image_tasks SET profile_snapshot_encrypted = ? WHERE task_id = ?'
@@ -330,7 +344,7 @@ describe('ImageSystemTaskService', () => {
       'task-a'
     )
 
-    const detail = fixture.systemTasks.getDetail({ taskId: 'task-a' })
+    const detail = await fixture.systemTasks.getDetail({ taskId: 'task-a' })
 
     assert.equal(detail?.lifecycle, undefined)
     assert.equal(detail?.lifecycleUnavailableReason, 'decrypt_failed')
@@ -342,13 +356,13 @@ describe('ImageSystemTaskService', () => {
     )
   })
 
-  it('distinguishes a historical task with no retained profile snapshot', () => {
+  it('distinguishes a historical task with no retained profile snapshot', async () => {
     const fixture = createSystemTaskFixture()
     fixture.db.prepare(
       'UPDATE ai_image_tasks SET profile_snapshot_encrypted = ? WHERE task_id = ?'
     ).run(Buffer.alloc(0), 'task-a')
 
-    const detail = fixture.systemTasks.getDetail({ taskId: 'task-a' })
+    const detail = await fixture.systemTasks.getDetail({ taskId: 'task-a' })
 
     assert.equal(detail?.lifecycle, undefined)
     assert.equal(
@@ -359,11 +373,11 @@ describe('ImageSystemTaskService', () => {
     assert.equal(detail?.profileVersion, '1')
   })
 
-  it('reports retained-source availability without exposing source URLs', () => {
+  it('reports retained-source availability without exposing source URLs', async () => {
     const fixture = createSystemTaskFixture()
     fixture.store.setOutputSources('task-a', fixture.codec.encrypt('[]'))
 
-    const base64Only = fixture.systemTasks.getDetail({ taskId: 'task-a' })
+    const base64Only = await fixture.systemTasks.getDetail({ taskId: 'task-a' })
     assert.deepEqual(base64Only?.sourceExport, {
       available: false,
       urlCount: 0,
@@ -373,7 +387,7 @@ describe('ImageSystemTaskService', () => {
     fixture.db.prepare(
       'UPDATE ai_image_tasks SET output_sources_encrypted = NULL WHERE task_id = ?'
     ).run('task-a')
-    const historical = fixture.systemTasks.getDetail({ taskId: 'task-a' })
+    const historical = await fixture.systemTasks.getDetail({ taskId: 'task-a' })
     assert.deepEqual(historical?.sourceExport, {
       available: false,
       urlCount: 0,
@@ -381,7 +395,7 @@ describe('ImageSystemTaskService', () => {
     })
   })
 
-  it('fails closed for mixed or oversized retained-source snapshots', () => {
+  it('fails closed for mixed or oversized retained-source snapshots', async () => {
     const fixture = createSystemTaskFixture()
 
     fixture.store.setOutputSources(
@@ -392,7 +406,7 @@ describe('ImageSystemTaskService', () => {
       ]))
     )
     assert.deepEqual(
-      fixture.systemTasks.getDetail({ taskId: 'task-a' })?.sourceExport,
+      (await fixture.systemTasks.getDetail({ taskId: 'task-a' }))?.sourceExport,
       {
         available: false,
         urlCount: 0,
@@ -409,7 +423,7 @@ describe('ImageSystemTaskService', () => {
       ))
     )
     assert.deepEqual(
-      fixture.systemTasks.getDetail({ taskId: 'task-a' })?.sourceExport,
+      (await fixture.systemTasks.getDetail({ taskId: 'task-a' }))?.sourceExport,
       {
         available: false,
         urlCount: 0,
