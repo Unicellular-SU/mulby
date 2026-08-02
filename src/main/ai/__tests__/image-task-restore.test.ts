@@ -22,7 +22,7 @@ describe('image task restart recovery', () => {
     assert.equal(harness.submitCalls, 0)
   })
 
-  it('restores a strong-idempotency sentinel with the same task identity', async () => {
+  it('restores a strong-idempotency sentinel as unknown without resubmission', async () => {
     const harness = createImageTaskHarness({
       autoRun: false,
       submissionSafety: 'idempotency'
@@ -37,14 +37,14 @@ describe('image task restart recovery', () => {
 
     await harness.service.restore()
 
-    assert.equal(harness.store.get(task.taskId)?.state, 'completed')
-    assert.equal(harness.store.get(task.taskId)?.submitAttempt, 1)
-    assert.equal(harness.submitCalls, 1)
-    assert.deepEqual(harness.submitTaskIds, [task.taskId])
-    assert.equal(
-      harness.store.get(task.taskId)?.correlationId,
-      task.taskId
-    )
+    const restored = harness.store.get(task.taskId)
+    assert.equal(restored?.taskId, task.taskId)
+    assert.equal(restored?.state, 'unknown')
+    assert.equal(restored?.billed, 'unknown')
+    assert.equal(restored?.submitAttempt, 0)
+    assert.equal(harness.submitCalls, 0)
+    assert.deepEqual(harness.submitTaskIds, [])
+    assert.equal(restored?.correlationId, task.taskId)
   })
 
   it('restores a submitted task by polling its pinned handle', async () => {
