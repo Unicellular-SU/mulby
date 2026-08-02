@@ -65,6 +65,7 @@ export interface ImageTaskRecord extends ImageTaskInsert {
   pollAttempt: number
   submitAttempt: number
   downloadAttempt: number
+  manualDownloadResume: boolean
   downloadLeaseId?: string
   downloadLeaseExpiresAt?: number
   reconcileStartedAt?: number
@@ -93,6 +94,7 @@ export interface ImageTaskTransitionPatch {
   errorJson?: string | null
   usageJson?: string | null
   completedAt?: number | null
+  manualDownloadResume?: boolean
 }
 
 export interface ImageTaskEventRecord {
@@ -222,6 +224,7 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     correlation_id TEXT NOT NULL,
     submit_attempt INTEGER NOT NULL DEFAULT 0,
     download_attempt INTEGER NOT NULL DEFAULT 0,
+    manual_download_resume INTEGER NOT NULL DEFAULT 0,
     download_lease_id TEXT,
     download_lease_expires_at INTEGER,
     reconcile_started_at INTEGER,
@@ -351,7 +354,8 @@ const TRANSITION_COLUMNS: Record<
   cancellationJson: 'cancellation_json',
   errorJson: 'error_json',
   usageJson: 'usage_json',
-  completedAt: 'completed_at'
+  completedAt: 'completed_at',
+  manualDownloadResume: 'manual_download_resume'
 }
 
 function optionalNumber(value: unknown): number | undefined {
@@ -418,6 +422,7 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
     pollAttempt: Number(row.poll_attempt),
     submitAttempt: Number(row.submit_attempt || 0),
     downloadAttempt: Number(row.download_attempt || 0),
+    manualDownloadResume: Number(row.manual_download_resume || 0) === 1,
     downloadLeaseId:
       row.download_lease_id === null || row.download_lease_id === undefined
         ? undefined
@@ -595,6 +600,11 @@ export class ImageTaskStore {
     if (!columns.includes('download_attempt')) {
       this.db.exec(
         'ALTER TABLE ai_image_tasks ADD COLUMN download_attempt INTEGER NOT NULL DEFAULT 0'
+      )
+    }
+    if (!columns.includes('manual_download_resume')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN manual_download_resume INTEGER NOT NULL DEFAULT 0'
       )
     }
     if (!columns.includes('download_lease_id')) {
@@ -1057,7 +1067,7 @@ export class ImageTaskStore {
       ) {
         return { kind: 'busy' as const }
       }
-      if (current.downloadAttempt >= 3) {
+      if (!current.manualDownloadResume && current.downloadAttempt >= 3) {
         if (current.downloadLeaseId) {
           this.db.prepare(
             `UPDATE ai_image_tasks
@@ -1071,7 +1081,11 @@ export class ImageTaskStore {
       const claimed = this.db
         .prepare(
           `UPDATE ai_image_tasks
-           SET download_attempt = download_attempt + 1,
+           SET download_attempt = CASE
+                 WHEN manual_download_resume = 1 THEN download_attempt
+                 ELSE download_attempt + 1
+               END,
+               manual_download_resume = 0,
                download_lease_id = ?,
                download_lease_expires_at = ?,
                updated_at = ?
@@ -1082,7 +1096,10 @@ export class ImageTaskStore {
                download_lease_expires_at IS NULL OR
                download_lease_expires_at <= ?
              )
-             AND download_attempt < 3`
+             AND (
+               manual_download_resume = 1 OR
+               download_attempt < 3
+             )`
         )
         .run(leaseId, now + Math.max(1, leaseDurationMs), now, taskId, now)
       if (Number(claimed.changes || 0) === 1) {
@@ -1092,6 +1109,19 @@ export class ImageTaskStore {
       }
       return { kind: 'busy' as const }
     })
+  }
+
+  claimManualDownloadResume(taskId: string): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE ai_image_tasks
+         SET manual_download_resume = 0, updated_at = ?
+         WHERE task_id = ?
+           AND state = 'downloading'
+           AND manual_download_resume = 1`
+      )
+      .run(this.now(), taskId)
+    return Number(result.changes || 0) === 1
   }
 
   transitionDownloadLease(
@@ -1208,7 +1238,13 @@ export class ImageTaskStore {
       >) {
         if (patch[key] !== undefined) {
           assignments.push(`${column} = ?`)
-          params.push(patch[key] ?? null)
+          params.push(
+            key === 'manualDownloadResume'
+              ? patch.manualDownloadResume
+                ? 1
+                : 0
+              : patch[key] ?? null
+          )
         }
       }
       const placeholders = fromStates.map(() => '?').join(', ')

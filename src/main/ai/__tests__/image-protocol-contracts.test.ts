@@ -293,6 +293,7 @@ describe('generic image protocol contracts', () => {
           providerConfig: localProvider
         }),
         secretCodec: codec,
+        resultFetchImpl: (url, init) => fetch(url, init),
         artifactRoot: () => join(root, 'artifacts')
       })
 

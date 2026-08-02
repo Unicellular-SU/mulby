@@ -8,6 +8,7 @@ import type {
   AiImageTask,
   AiImageTaskError,
   AiImageTaskEvent,
+  AiImageRecoveryAction,
   AiImageTaskState,
   AiProviderConfig,
   ImageProtocolResolutionDiagnostic
@@ -854,6 +855,7 @@ export class ImageTaskService {
       return
     }
     const containsUrl = outputs.some((output) => Boolean(output.url))
+    const manualResume = record.manualDownloadResume
     let leaseId: string | undefined
     let downloadAttempt = record.downloadAttempt
     if (containsUrl) {
@@ -880,6 +882,11 @@ export class ImageTaskService {
         return
       }
       downloadAttempt = claim.downloadAttempt
+    } else if (
+      manualResume &&
+      !this.deps.store.claimManualDownloadResume(record.taskId)
+    ) {
+      return
     }
     const controller = containsUrl ? new AbortController() : undefined
     const heartbeat = leaseId
@@ -925,6 +932,7 @@ export class ImageTaskService {
           classified.httpStatus === 403 ||
           classified.httpStatus === 404)
       if (
+        !manualResume &&
         expiredOutputUrl &&
         leaseId &&
         this.deps.store.refreshExpiredOutput(record.taskId, leaseId)
@@ -934,6 +942,7 @@ export class ImageTaskService {
       if (
         classified.retryable &&
         pendingOutputsEncrypted &&
+        !manualResume &&
         (!containsUrl || downloadAttempt < 3)
       ) {
         const patch = {
@@ -1524,7 +1533,7 @@ export class ImageTaskService {
       error: parseJson<AiImageTaskError>(record.errorJson),
       billed: record.billed,
       downloadAttempt: record.downloadAttempt,
-      recoveryAction: 'none',
+      recoveryAction: this.recoveryAction(record),
       retryOf: record.retryOf,
       cancellation: parseJson(record.cancellationJson),
       usage: parseJson(record.usageJson),
@@ -1532,6 +1541,46 @@ export class ImageTaskService {
       updatedAt: toIso(record.updatedAt) as string,
       completedAt: toIso(record.completedAt)
     }
+  }
+
+  private recoveryAction(record: ImageTaskRecord): AiImageRecoveryAction {
+    if (!SETTLED_STATES.has(record.state)) return 'none'
+    if (
+      record.resultUrlEncrypted &&
+      (record.state === 'failed' ||
+        record.state === 'blocked' ||
+        record.state === 'unknown' ||
+        record.state === 'cancelled')
+    ) {
+      return 'resume_download'
+    }
+    if (
+      record.providerTaskIdEncrypted &&
+      record.statusUrlEncrypted &&
+      (record.state === 'failed' ||
+        record.state === 'blocked' ||
+        record.state === 'unknown' ||
+        record.state === 'cancelled')
+    ) {
+      return 'resume_poll'
+    }
+    if (
+      record.submitStartedAt === undefined &&
+      record.billed === 'no' &&
+      (record.state === 'failed' || record.state === 'blocked')
+    ) {
+      return 'retry_pre_dispatch'
+    }
+    if (
+      record.state === 'failed' ||
+      record.state === 'blocked' ||
+      record.state === 'unknown' ||
+      record.state === 'safe_to_retry' ||
+      record.state === 'cancelled'
+    ) {
+      return 'confirm_regenerate'
+    }
+    return 'none'
   }
 
   private async waitFor(
@@ -1747,74 +1796,66 @@ export class ImageTaskService {
             owner.ownerPluginId
           )
     if (!record) throw new Error(`Image task not found: ${input.taskId}`)
-
-    if (
-      record.state === 'queued' ||
-      record.state === 'preparing' ||
-      record.state === 'submitting' ||
-      record.state === 'reconciling'
-    ) {
-      throw new Error(
-        'Cannot replace an active image task while submission is in progress'
-      )
+    const action = this.recoveryAction(record)
+    if (action === 'none') {
+      throw new Error('Image task has no available recovery action')
     }
-
-    if (
-      record.state === 'downloading' &&
-      (record.resultUrlEncrypted ||
-        this.deps.store.listArtifacts(record.taskId).length > 0)
-    ) {
-      this.deps.store.transition(record.taskId, ['downloading'], {
-        state: 'downloading',
-        nextPollAt: this.now(),
-        errorJson: null,
-        completedAt: null
-      })
+    if (action === 'retry_pre_dispatch') {
+      const retried = this.deps.store.transition(
+        record.taskId,
+        [record.state],
+        {
+          state: 'queued',
+          nextPollAt: null,
+          errorJson: null,
+          completedAt: null
+        }
+      )
+      if (!retried) throw new Error('Image task state changed while retrying')
+      await this.runSubmission(record.taskId)
       return {
         task: this.get(record.taskId, owner) as AiImageTask,
         createdNewTask: false
       }
     }
-
-    const cancellation = parseJson<AiImageTask['cancellation']>(
-      record.cancellationJson
-    )
-    const mayResumeKnownHandle =
-      record.state === 'failed' ||
-      record.state === 'unknown' ||
-      record.state === 'blocked' ||
-      (record.state === 'cancelled' &&
-        cancellation?.scope === 'local' &&
-        cancellation.remoteMayContinue)
-    if (
-      mayResumeKnownHandle &&
-      record.providerTaskIdEncrypted &&
-      record.statusUrlEncrypted
-    ) {
+    if (action === 'resume_poll') {
       const resumed = this.deps.store.transition(
         record.taskId,
         [record.state],
         {
           state: 'submitted',
           nextPollAt: this.now(),
+          cancellationJson: null,
           errorJson: null,
           completedAt: null
         }
       )
-      if (!resumed) {
-        throw new Error('Image task state changed while retrying')
-      }
+      if (!resumed) throw new Error('Image task state changed while retrying')
       return {
         task: this.get(record.taskId, owner) as AiImageTask,
         createdNewTask: false
       }
     }
-
-    if (
-      record.state !== 'safe_to_retry' &&
-      record.billed !== 'no' &&
-      !input.confirmBillableRisk
-    ) {
+    if (action === 'resume_download') {
+      const resumed = this.deps.store.transition(
+        record.taskId,
+        [record.state],
+        {
+          state: 'downloading',
+          nextPollAt: this.now(),
+          cancellationJson: null,
+          errorJson: null,
+          completedAt: null,
+          manualDownloadResume: true
+        }
+      )
+      if (!resumed) throw new Error('Image task state changed while retrying')
+      return {
+        task: this.get(record.taskId, owner) as AiImageTask,
+        createdNewTask: false
+      }
+    }
+    if (!input.confirmBillableRisk) {
       throw new Error(
         'confirmBillableRisk=true is required to replace this image task'
       )

@@ -249,7 +249,7 @@ describe('image task lifecycle', () => {
     assert.equal(harness.recoverCalls, 1)
   })
 
-  it('allows explicit replacement of authoritative absence without risk confirmation', async () => {
+  it('requires billable-risk confirmation before regenerating an authoritative absence', async () => {
     const harness = createImageTaskHarness({
       submissionSafety: 'lookup'
     })
@@ -259,18 +259,33 @@ describe('image task lifecycle', () => {
       ownerPluginId: 'plugin-a'
     })
     await harness.worker.runUntilIdle()
+    assert.equal(
+      harness.service.get(task.taskId, { ownerPluginId: 'plugin-a' })
+        ?.recoveryAction,
+      'confirm_regenerate'
+    )
+    await assert.rejects(
+      () =>
+        harness.service.retry(
+          { taskId: task.taskId },
+          { ownerPluginId: 'plugin-a' }
+        ),
+      /confirmBillableRisk/
+    )
+    assert.equal(harness.submitCalls, 1)
     harness.onSubmit = () => ({
       kind: 'completed',
       outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
     })
 
     const retried = await harness.service.retry(
-      { taskId: task.taskId },
+      { taskId: task.taskId, confirmBillableRisk: true },
       { ownerPluginId: 'plugin-a' }
     )
 
     assert.equal(retried.createdNewTask, true)
     assert.notEqual(retried.task.taskId, task.taskId)
+    assert.equal(retried.task.retryOf, task.taskId)
     assert.equal(retried.task.state, 'completed')
     assert.equal(harness.submitCalls, 2)
   })
@@ -481,7 +496,7 @@ describe('image task lifecycle', () => {
           { taskId: created.taskId },
           { ownerPluginId: 'plugin-a' }
         ),
-      /active/
+      /Image task has no available recovery action/
     )
 
     resolveSubmit?.({
@@ -1282,8 +1297,182 @@ describe('image task lifecycle', () => {
           { taskId: task.taskId },
           { ownerPluginId: 'plugin-a' }
         ),
-      /active/
+      /Image task has no available recovery action/
     )
     assert.equal(harness.submitCalls, 0)
+  })
+
+  it('derives recovery actions from settled task evidence in priority order', async () => {
+    const harness = createImageTaskHarness()
+    const owner = { ownerPluginId: 'plugin-a' }
+    const preDispatch = await harness.service.create(harness.request, owner)
+    const withHandle = await harness.service.create(harness.request, owner)
+    const withOutputEnvelope = await harness.service.create(harness.request, owner)
+    const unrecoverable = await harness.service.create(harness.request, owner)
+    const completed = await harness.service.create(harness.request, owner)
+    const active = await harness.service.create(harness.request, owner)
+    const outputEnvelope = harness.codec.encrypt(
+      JSON.stringify({
+        kind: 'image_outputs',
+        version: 1,
+        outputs: [{ url: 'https://cdn.example/retained.png' }]
+      })
+    )
+    const providerTaskIdEncrypted = harness.codec.encrypt('provider-task')
+    const statusUrlEncrypted = harness.codec.encrypt(
+      'https://gateway.example/tasks/provider-task'
+    )
+
+    assert.equal(
+      harness.store.transition(preDispatch.taskId, ['queued'], {
+        state: 'failed',
+        billed: 'no'
+      }),
+      true
+    )
+    assert.equal(
+      harness.store.transition(withHandle.taskId, ['queued'], {
+        state: 'failed',
+        billed: 'unknown',
+        providerTaskIdEncrypted,
+        statusUrlEncrypted
+      }),
+      true
+    )
+    assert.equal(
+      harness.store.transition(withOutputEnvelope.taskId, ['queued'], {
+        state: 'failed',
+        billed: 'yes',
+        resultUrlEncrypted: outputEnvelope,
+        providerTaskIdEncrypted,
+        statusUrlEncrypted
+      }),
+      true
+    )
+    assert.equal(
+      harness.store.transition(unrecoverable.taskId, ['queued'], {
+        state: 'failed',
+        billed: 'yes'
+      }),
+      true
+    )
+    assert.equal(
+      harness.store.transition(completed.taskId, ['queued'], {
+        state: 'completed',
+        billed: 'yes'
+      }),
+      true
+    )
+
+    assert.equal(
+      harness.service.get(preDispatch.taskId, owner)?.recoveryAction,
+      'retry_pre_dispatch'
+    )
+    assert.equal(
+      harness.service.get(withHandle.taskId, owner)?.recoveryAction,
+      'resume_poll'
+    )
+    assert.equal(
+      harness.service.get(withOutputEnvelope.taskId, owner)?.recoveryAction,
+      'resume_download'
+    )
+    assert.equal(
+      harness.service.get(unrecoverable.taskId, owner)?.recoveryAction,
+      'confirm_regenerate'
+    )
+    assert.equal(
+      harness.service.get(completed.taskId, owner)?.recoveryAction,
+      'none'
+    )
+    assert.equal(
+      harness.service.get(active.taskId, owner)?.recoveryAction,
+      'none'
+    )
+  })
+
+  it('retries a pre-dispatch failure through the original task once', async () => {
+    const harness = createImageTaskHarness()
+    const owner = { ownerPluginId: 'plugin-a' }
+    const task = await harness.service.create(harness.request, owner)
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'blocked',
+        billed: 'no',
+        errorJson: JSON.stringify({
+          code: 'provider_unavailable',
+          phase: 'submit',
+          message: 'submit did not start',
+          retryable: true,
+          billed: 'no'
+        }),
+        completedAt: Date.now()
+      }),
+      true
+    )
+    harness.db
+      .prepare(
+        `UPDATE ai_image_tasks SET download_attempt = 2 WHERE task_id = ?`
+      )
+      .run(task.taskId)
+
+    const retried = await harness.service.retry({ taskId: task.taskId }, owner)
+
+    assert.equal(retried.task.taskId, task.taskId)
+    assert.equal(retried.createdNewTask, false)
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(retried.task.state, 'completed')
+    assert.equal(retried.task.downloadAttempt, 2)
+  })
+
+  it('resumes retained output once without resetting or extending the automatic download group', async () => {
+    const harness = createImageTaskHarness()
+    const owner = { ownerPluginId: 'plugin-a' }
+    const task = await harness.service.create(harness.request, owner)
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'failed',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ url: 'https://cdn.example/manual-resume.png' }]
+          })
+        ),
+        completedAt: Date.now()
+      }),
+      true
+    )
+    harness.db
+      .prepare(
+        `UPDATE ai_image_tasks SET download_attempt = 3 WHERE task_id = ?`
+      )
+      .run(task.taskId)
+    harness.persistOutputErrors.push(
+      Object.assign(new Error('one manual download failure'), { statusCode: 503 })
+    )
+
+    const retried = await harness.service.retry({ taskId: task.taskId }, owner)
+    await harness.service.processPendingTask(task.taskId)
+
+    assert.equal(retried.task.taskId, task.taskId)
+    assert.equal(retried.createdNewTask, false)
+    assert.equal(harness.submitCalls, 0)
+    assert.equal(harness.persistOutputCalls, 1)
+    assert.equal(harness.store.get(task.taskId)?.downloadAttempt, 3)
+    assert.equal(harness.store.get(task.taskId)?.state, 'failed')
+  })
+
+  it('rejects retry when no recovery action is available', async () => {
+    const harness = createImageTaskHarness()
+    const owner = { ownerPluginId: 'plugin-a' }
+    const task = await harness.service.submit(harness.request, owner)
+
+    await assert.rejects(
+      () => harness.service.retry({ taskId: task.taskId }, owner),
+      /Image task has no available recovery action/
+    )
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.store.get(task.taskId)?.state, 'completed')
   })
 })
