@@ -908,7 +908,27 @@ const result = await ai.images.generate({
 
 **图片协议**：AI 设置中的 Provider 使用显式 Profile（OpenAI Images、Azure OpenAI Images、Gemini Images、OpenAI 兼容同步、异步任务制、Multipart 或自定义声明式协议），模型可覆盖 Profile/能力。解析优先级为模型覆盖 → Provider 覆盖 → 已验签目录/内置 Profile → 旧配置迁移。旧 `imageSizeFormat`、`imageEditTransport`、`imageUploadsURL` 仍会惰性迁移并双写。
 
+**宿主任务与结果网络边界**：图片生成/编辑请求由宿主图片任务系统管理。供应商控制面请求继续遵守既有的受保护网络策略；供应商返回的远程 HTTP(S) 图片结果则使用专用的系统网络栈下载，不要求结果域名白名单，任何有效且可访问的 HTTP(S) URL 都可作为结果，包括本机、局域网、Fake-IP 和签名 URL。
+
+结果下载固定使用 `GET`、手动处理重定向、`no-store`、省略 credentials 和空 headers。下载时不会转发供应商 `Authorization`、Cookie、Referer/Origin、自定义认证头或环境中的凭据。内联 Base64 结果不经过网络下载器。
+
+结果是否可接受按实际字节识别，而不是信任声明的 MIME；仅接受有效的 PNG、JPEG 或 WebP。响应头 `Content-Length` 和实际流式读取都执行 50 MiB 上限，超限、无效或不支持的图片仍会被拒绝。
+
 **不做计费探测**：Mulby 不会通过真实图片请求猜测协议，也不会在失败后静默尝试另一种生成协议。一次任务只固定一个 Profile、一个适配器和一次提交；请求可能已到达厂商但响应不明确时，任务进入 `unknown`，不会自动重发。设置里的真实连接/图片测试会明确标注“可能计费”。
+
+**提交与恢复的计费边界**：一次宿主任务最多提交一次可能计费的生成请求。`retry_pre_dispatch`、`resume_poll` 和 `resume_download` 复用原 `taskId`；只有 `confirm_regenerate` 在用户确认后创建带 `retryOf` 的新任务，并可能产生新的供应商费用。
+
+**旧接口错误契约**：`images.generate`、`images.generateStream` 和 `images.edit` 失败时都会 reject 一个 `Error`。该错误携带完整的 `AiImageOperationErrorPayload` 信息；`message` 保持标准 `Error.message` 供旧插件继续读取，其余六项为可枚举属性：
+
+| 字段 | 说明 |
+|---|---|
+| `message` | 可读错误信息，也是 `Error.message` |
+| `code` | 稳定的图片任务错误码 |
+| `phase` | 失败阶段：`validate`、`prepare`、`submit`、`poll`、`cancel` 或 `download` |
+| `taskId` | 对应的宿主图片任务 ID |
+| `retryable` | 当前错误是否具备可恢复条件 |
+| `billed` | 计费状态：`yes`、`no` 或 `unknown` |
+| `recoveryAction` | 当前允许的恢复动作，语义见下文 |
 
 **返回值**: `{ images: string[]; tokens: AiTokenBreakdown }`
 
@@ -1176,7 +1196,19 @@ off();
 - 提交已开始但尚无远端终态证明时，本地取消会标记 `billed=unknown`，并保留可协调的提交状态，使迟到的同步结果或异步句柄仍可落库；
 - 取消和完成竞态按远端最终状态收敛。
 
-`retry()` 不会修改原任务。需要安全重试时会创建带 `retryOf` 的新任务；若原请求可能已经计费，调用方必须传 `confirmBillableRisk: true`。错误结构包含稳定的 `code`、阶段 `phase`、`retryable`、`billed: 'yes' | 'no' | 'unknown'`、可选厂商错误码和 HTTP 状态。
+一个宿主任务最多发起一次可能计费的供应商提交。`AiImageTask.recoveryAction` 和操作错误中的同名字段取值如下：
+
+| `recoveryAction` | 恢复语义 |
+|---|---|
+| `retry_pre_dispatch` | 继续原任务；该任务从未开始向供应商提交 |
+| `resume_poll` | 使用原任务保存的供应商任务 ID/句柄继续查询 |
+| `resume_download` | 在原任务上下载已保留或已刷新的输出 |
+| `confirm_regenerate` | 必须由用户明确确认，之后创建一次新的请求和新任务 |
+| `none` | 当前没有可用的恢复动作 |
+
+`retry()` 对前三种安全恢复动作复用原 `taskId`，不会创建新的生成提交。`confirm_regenerate` 必须传入 `confirmBillableRisk: true`；确认后才创建带 `retryOf` 的新任务，并可能产生新的供应商费用。提交结果不明确时不会自动重新生成。
+
+远程结果下载最多自动执行三轮 URL 下载；下载 401/403/404 且原异步任务句柄仍存在时，宿主只会尝试一次过期 URL 刷新，并记录一个 `output_refreshed` 时间线事件，随后仍在原任务上继续。取消任务会中止正在进行的本地下载。任务中心和历史记录会展示任务、事件、恢复动作与制品状态，但具体供应商是否支持轮询、刷新或远端取消仍取决于其公开能力，宿主不承诺供应商特有行为。
 
 ### images.systemTasks（Mulby 系统界面专用）
 
