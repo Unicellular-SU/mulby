@@ -927,7 +927,6 @@ describe('AI image task center recovery button interactions', () => {
       retryCalls.push({ taskId, ...(confirmBillableRisk ? { confirmBillableRisk } : {}) })
       return { task, createdNewTask: true }
     })
-    let renderer!: { root: Root; container: HTMLDivElement }
 
     await withRecoveryWindow({
       showMessageBox: async (options) => {
@@ -935,32 +934,43 @@ describe('AI image task center recovery button interactions', () => {
         return { response }
       }
     }, async () => {
-      renderer = await renderRecoveryView(model.useViewModel)
-      await act(async () => {
-        clickRecoveryButton(findRecoveryButtons(renderer, '重新生成')[0])
-        await nextMicrotasks()
-      })
-      await unmountRecoveryView(renderer)
-      assert.deepEqual(retryCalls, [])
-      assert.deepEqual(dialogCalls, [{
-        type: 'warning',
-        title: '确认重新生成',
-        message: '重新生成会创建新的供应商图片任务，可能产生新的图片费用。',
-        detail: 'State: failed\nBilled: unknown\nError code: provider_unavailable',
-        buttons: ['取消', '确认重新生成'],
-        defaultId: 0,
-        cancelId: 0
-      }])
+      const cancelledRenderer = await renderRecoveryView(model.useViewModel)
+      try {
+        await act(async () => {
+          clickRecoveryButton(
+            findRecoveryButtons(cancelledRenderer, '重新生成')[0]
+          )
+          await nextMicrotasks()
+        })
+        assert.deepEqual(retryCalls, [])
+        assert.deepEqual(dialogCalls, [{
+          type: 'warning',
+          title: '确认重新生成',
+          message: '重新生成会创建新的供应商图片任务，可能产生新的图片费用。',
+          detail: 'State: failed\nBilled: unknown\nError code: provider_unavailable',
+          buttons: ['取消', '确认重新生成'],
+          defaultId: 0,
+          cancelId: 0
+        }])
+      } finally {
+        await unmountRecoveryView(cancelledRenderer)
+      }
 
-      await unmountRecoveryView(renderer)
       response = 1
-      renderer = await renderRecoveryView(model.useViewModel)
-      const confirmedButton = findRecoveryButtons(renderer, '重新生成')[0]
-      assert.ok(confirmedButton)
-      await act(async () => {
-        clickRecoveryButton(confirmedButton)
-        await nextMicrotasks()
-      })
+      const confirmedRenderer = await renderRecoveryView(model.useViewModel)
+      try {
+        const confirmedButton = findRecoveryButtons(
+          confirmedRenderer,
+          '重新生成'
+        )[0]
+        assert.ok(confirmedButton)
+        await act(async () => {
+          clickRecoveryButton(confirmedButton)
+          await nextMicrotasks()
+        })
+      } finally {
+        await unmountRecoveryView(confirmedRenderer)
+      }
     })
 
     assert.deepEqual(retryCalls, [{

@@ -61,6 +61,72 @@ async function cancelResponseBody(response: Response): Promise<void> {
   }
 }
 
+function responseWithAbortableBody(
+  response: Response,
+  signal: AbortSignal,
+  finishAttempt: () => void
+): Response {
+  const body = response.body
+  if (!body) {
+    finishAttempt()
+    return response
+  }
+
+  const reader = body.getReader()
+  let settled = false
+  let streamController: ReadableStreamDefaultController<Uint8Array>
+
+  const settle = () => {
+    if (settled) return false
+    settled = true
+    signal.removeEventListener('abort', abortBody)
+    finishAttempt()
+    return true
+  }
+  const abortBody = () => {
+    if (!settle()) return
+    const reason =
+      signal.reason ?? new DOMException('Image result download aborted', 'AbortError')
+    streamController.error(reason)
+    void reader.cancel(reason).catch(() => {
+      // The attempt abort reason, rather than a secondary cancel error, owns the result.
+    })
+  }
+
+  const wrappedBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller
+      if (signal.aborted) abortBody()
+      else signal.addEventListener('abort', abortBody, { once: true })
+    },
+    async pull(controller) {
+      try {
+        const chunk = await reader.read()
+        if (settled) return
+        if (chunk.done) {
+          settle()
+          controller.close()
+          return
+        }
+        controller.enqueue(chunk.value)
+      } catch (error) {
+        if (!settle()) return
+        controller.error(error)
+      }
+    },
+    async cancel(reason) {
+      if (!settle()) return
+      await reader.cancel(reason)
+    }
+  })
+
+  return new Response(wrappedBody, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers
+  })
+}
+
 export function createImageResultFetcher(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
   options: { timeoutMs?: number; maxRedirects?: number } = {}
@@ -77,6 +143,8 @@ export function createImageResultFetcher(
       )
     }, timeoutMs)
     const signal = combinedSignal(callerSignal, timeoutController.signal)
+    let deadlineOwnedByBody = false
+    const finishAttempt = () => clearTimeout(timeout)
 
     try {
       for (let redirectCount = 0; ; redirectCount += 1) {
@@ -89,7 +157,17 @@ export function createImageResultFetcher(
           signal
         })
         if (!REDIRECT_STATUS_CODES.has(response.status)) {
-          return response
+          if (!response.body) {
+            finishAttempt()
+            return response
+          }
+          const wrappedResponse = responseWithAbortableBody(
+            response,
+            signal,
+            finishAttempt
+          )
+          deadlineOwnedByBody = true
+          return wrappedResponse
         }
 
         const location = response.headers.get('location')
@@ -120,7 +198,7 @@ export function createImageResultFetcher(
         }
       }
     } finally {
-      clearTimeout(timeout)
+      if (!deadlineOwnedByBody) finishAttempt()
     }
   }
 }

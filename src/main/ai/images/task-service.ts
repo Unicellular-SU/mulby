@@ -791,20 +791,16 @@ export class ImageTaskService {
     return Math.max(1, summary?.output?.count || 1)
   }
 
-  private persistFinalOutputSources(
-    taskId: string,
+  private encryptedFinalOutputSources(
     outputs: AdapterImageOutput[]
-  ): void {
-    if (outputs.length === 0) return
+  ): Buffer | undefined {
+    if (outputs.length === 0) return undefined
     const sourceUrls = outputs
       .map((output) => output.url?.trim())
       .filter((url): url is string => Boolean(url))
-    const encrypted = this.deps.codec.encrypt(
+    return this.deps.codec.encrypt(
       JSON.stringify([...new Set(sourceUrls)])
     )
-    if (!this.deps.store.setOutputSources(taskId, encrypted)) {
-      throw new Error(`Image task not found: ${taskId}`)
-    }
   }
 
   private async completeOutputs(input: {
@@ -815,13 +811,70 @@ export class ImageTaskService {
     persistOutputSources?: boolean
   }): Promise<void> {
     const { record, execution, outputs } = input
-    if (input.persistOutputSources !== false) {
-      this.persistFinalOutputSources(record.taskId, outputs)
-    }
     const existingArtifacts = this.deps.store.listArtifacts(record.taskId)
-    if (existingArtifacts.length >= this.expectedArtifactCount(record)) {
-      if (record.state !== 'downloading') {
-        this.deps.store.transition(record.taskId, input.fromStates, {
+    const pendingOutputsEncrypted =
+      outputs.length > 0
+        ? this.encodePendingOutputs(outputs)
+        : record.resultUrlEncrypted
+    const manualResume = record.manualDownloadResume
+    const containsUrl = outputs.some((output) => Boolean(output.url))
+    const needsDownloadLease = containsUrl || manualResume
+    const outputSourcesEncrypted =
+      input.persistOutputSources !== false
+        ? this.encryptedFinalOutputSources(outputs)
+        : undefined
+    let leaseId: string | undefined
+    let downloadAttempt = record.downloadAttempt
+    if (needsDownloadLease) {
+      leaseId = randomUUID()
+      const claim = this.deps.store.claimPreparedDownloadPass({
+        taskId: record.taskId,
+        leaseId,
+        fromStates: input.fromStates,
+        resultUrlEncrypted: pendingOutputsEncrypted,
+        outputSourcesEncrypted
+      })
+      if (claim.kind !== 'claimed') {
+        if (claim.kind !== 'exhausted') return
+        this.deps.store.transitionExhaustedDownload(
+          record.taskId,
+          input.fromStates,
+          {
+            state: 'failed',
+            billed: 'yes',
+            nextPollAt: null,
+            errorJson: JSON.stringify({
+              code: 'download_failed',
+              phase: 'download',
+              message: 'Generated image download retry limit reached',
+              retryable: false,
+              billed: 'yes'
+            } satisfies AiImageTaskError),
+            completedAt: this.now()
+          }
+        )
+        return
+      }
+      downloadAttempt = claim.downloadAttempt
+    } else {
+      if (outputSourcesEncrypted) {
+        if (!this.deps.store.setOutputSources(record.taskId, outputSourcesEncrypted)) {
+          throw new Error(`Image task not found: ${record.taskId}`)
+        }
+      }
+      if (existingArtifacts.length >= this.expectedArtifactCount(record)) {
+        if (record.state !== 'downloading') {
+          this.deps.store.transition(record.taskId, input.fromStates, {
+            state: 'completed',
+            progress: 1,
+            billed: 'yes',
+            completedAt: this.now(),
+            errorJson: null,
+            manualDownloadResume: false
+          })
+          return
+        }
+        this.deps.store.completeExistingArtifacts(record.taskId, {
           state: 'completed',
           progress: 1,
           billed: 'yes',
@@ -831,61 +884,30 @@ export class ImageTaskService {
         })
         return
       }
-      this.deps.store.completeExistingArtifacts(record.taskId, {
+      if (
+        !this.deps.store.transition(record.taskId, input.fromStates, {
+          state: 'downloading',
+          billed: 'yes',
+          resultUrlEncrypted: pendingOutputsEncrypted || null,
+          nextPollAt: null,
+          errorJson: null,
+          completedAt: null
+        })
+      ) {
+        return
+      }
+    }
+    if (existingArtifacts.length >= this.expectedArtifactCount(record)) {
+      this.deps.store.transitionDownloadLease(record.taskId, leaseId!, {
         state: 'completed',
         progress: 1,
         billed: 'yes',
+        resultUrlEncrypted: null,
         completedAt: this.now(),
         errorJson: null,
         manualDownloadResume: false
       })
       return
-    }
-    const pendingOutputsEncrypted =
-      outputs.length > 0
-        ? this.encodePendingOutputs(outputs)
-        : record.resultUrlEncrypted
-    if (
-      !this.deps.store.transition(record.taskId, input.fromStates, {
-        state: 'downloading',
-        billed: 'yes',
-        resultUrlEncrypted: pendingOutputsEncrypted || null,
-        nextPollAt: null,
-        errorJson: null,
-        completedAt: null
-      })
-    ) {
-      return
-    }
-    const manualResume = record.manualDownloadResume
-    const containsUrl = outputs.some((output) => Boolean(output.url))
-    const needsDownloadLease = containsUrl || manualResume
-    let leaseId: string | undefined
-    let downloadAttempt = record.downloadAttempt
-    if (needsDownloadLease) {
-      leaseId = randomUUID()
-      const claim = this.deps.store.claimDownloadPass(
-        record.taskId,
-        leaseId
-      )
-      if (claim.kind !== 'claimed') {
-        if (claim.kind !== 'exhausted') return
-        this.deps.store.cancelDownloadLease(record.taskId, {
-          state: 'failed',
-          billed: 'yes',
-          nextPollAt: null,
-          errorJson: JSON.stringify({
-            code: 'download_failed',
-            phase: 'download',
-            message: 'Generated image download retry limit reached',
-            retryable: false,
-            billed: 'yes'
-          } satisfies AiImageTaskError),
-          completedAt: this.now()
-        })
-        return
-      }
-      downloadAttempt = claim.downloadAttempt
     }
     const controller = needsDownloadLease ? new AbortController() : undefined
     const heartbeat = leaseId
@@ -1128,14 +1150,14 @@ export class ImageTaskService {
         const pendingOutputs = record.resultUrlEncrypted
           ? this.decodePendingOutputEnvelope(record.resultUrlEncrypted)
           : undefined
-        if (pendingOutputs) {
-          this.persistFinalOutputSources(taskId, pendingOutputs)
-        }
         this.deps.store.completeExistingArtifacts(taskId, {
           state: 'completed',
           progress: 1,
           billed: 'yes',
           resultUrlEncrypted: null,
+          outputSourcesEncrypted: pendingOutputs
+            ? this.encryptedFinalOutputSources(pendingOutputs)
+            : undefined,
           completedAt: this.now(),
           errorJson: null,
           manualDownloadResume: false
@@ -1382,6 +1404,15 @@ export class ImageTaskService {
       })
     } catch (error) {
       const classified = classifyImageError(error, { phase: 'submit' })
+      if (
+        this.deps.store.transitionProvenPreDispatchSubmitFailure(
+          taskId,
+          classified,
+          this.now()
+        )
+      ) {
+        return
+      }
       if (
         classified.code === 'submit_ambiguous' &&
         safety.mode === 'lookup'

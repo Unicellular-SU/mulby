@@ -32,6 +32,15 @@ describe('image task submission safety', () => {
     })
     const terminal = await harness.service.waitForSettled(task.taskId)
     assert.equal(terminal.state, 'unknown')
+    assert.equal(terminal.recoveryAction, 'confirm_regenerate')
+    await assert.rejects(
+      () =>
+        harness.service.retry(
+          { taskId: task.taskId },
+          { ownerPluginId: 'plugin-a' }
+        ),
+      /confirmBillableRisk/
+    )
     await harness.service.restore()
     assert.equal(harness.submitCalls, 1)
   })
@@ -47,6 +56,15 @@ describe('image task submission safety', () => {
     const result = await harness.service.waitForSettled(task.taskId)
     assert.equal(result.state, 'failed')
     assert.equal(result.error?.code, 'provider_rejected')
+    assert.equal(result.recoveryAction, 'confirm_regenerate')
+    await assert.rejects(
+      () =>
+        harness.service.retry(
+          { taskId: task.taskId },
+          { ownerPluginId: 'plugin-a' }
+        ),
+      /confirmBillableRisk/
+    )
     assert.equal(harness.submitCalls, 1)
   })
 
@@ -141,23 +159,48 @@ describe('image task submission safety', () => {
     assert.equal(harness.submitCalls, 0)
   })
 
-  it('preserves a nested proven pre-dispatch code as failed and unbilled', async () => {
+  it('retries a nested proven pre-dispatch failure on the original task', async () => {
     const harness = createImageTaskHarness()
+    let failBeforeDispatch = true
+    let actualProviderDispatches = 0
     harness.onSubmit = () => {
-      throw Object.assign(new TypeError('fetch failed'), {
-        cause: { code: 'ECONNREFUSED' }
-      })
+      if (failBeforeDispatch) {
+        failBeforeDispatch = false
+        throw Object.assign(new TypeError('fetch failed'), {
+          cause: { code: 'ECONNREFUSED' }
+        })
+      }
+      actualProviderDispatches += 1
+      return {
+        kind: 'completed',
+        outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+      }
     }
-    const task = await harness.service.submit(harness.request, {
-      ownerPluginId: 'plugin-a'
-    })
-    assert.equal(task.state, 'failed')
-    assert.equal(task.billed, 'no')
-    assert.equal(task.error?.code, 'provider_unavailable')
-    assert.equal(task.error?.providerCode, 'ECONNREFUSED')
+    const owner = { ownerPluginId: 'plugin-a' }
+    const first = await harness.service.submit(harness.request, owner)
+    const originalRecord = harness.store.get(first.taskId)
+
+    assert.equal(first.state, 'failed')
+    assert.equal(first.billed, 'no')
+    assert.equal(first.error?.code, 'provider_unavailable')
+    assert.equal(first.error?.providerCode, 'ECONNREFUSED')
+    assert.equal(first.recoveryAction, 'retry_pre_dispatch')
+    assert.equal(originalRecord?.submitStartedAt, undefined)
+    assert.equal(actualProviderDispatches, 0)
+
+    const retried = await harness.service.retry({ taskId: first.taskId }, owner)
+    const finalRecord = harness.store.get(first.taskId)
+
+    assert.equal(retried.createdNewTask, false)
+    assert.equal(retried.task.taskId, first.taskId)
+    assert.equal(finalRecord?.correlationId, originalRecord?.correlationId)
+    assert.equal(finalRecord?.retryOf, undefined)
+    assert.equal(retried.task.state, 'completed')
+    assert.equal(harness.submitCalls, 2)
+    assert.equal(actualProviderDispatches, 1)
   })
 
-  it('reports a pre-dispatch URL policy rejection as unbilled network policy', async () => {
+  it('does not expose pre-dispatch retry for a URL policy failure', async () => {
     const harness = createImageTaskHarness()
     harness.onSubmit = () => {
       throw Object.assign(new Error('blocked URL'), {
@@ -172,9 +215,18 @@ describe('image task submission safety', () => {
     })
 
     assert.equal(task.state, 'failed')
+    assert.equal(task.billed, 'no')
     assert.equal(task.error?.code, 'network_policy')
     assert.equal(task.error?.phase, 'submit')
     assert.equal(task.error?.retryable, false)
-    assert.equal(task.billed, 'no')
+    assert.equal(task.recoveryAction, 'confirm_regenerate')
+    await assert.rejects(
+      () =>
+        harness.service.retry(
+          { taskId: task.taskId },
+          { ownerPluginId: 'plugin-a' }
+        ),
+      /confirmBillableRisk/
+    )
   })
 })

@@ -917,6 +917,87 @@ describe('image task lifecycle', () => {
     assert.equal(clock.clearedIntervals, 1)
   })
 
+  it('leaves persisted task data unchanged when a cross-store contender loses the download lease', async () => {
+    let now = 100
+    const harness = createImageTaskHarness({ now: () => now })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ url: 'https://cdn.example/owned.png' }]
+          })
+        ),
+        nextPollAt: 123,
+        errorJson: JSON.stringify({
+          code: 'download_failed',
+          phase: 'download',
+          message: 'previous attempt failed',
+          retryable: true,
+          billed: 'yes'
+        })
+      }),
+      true
+    )
+    let started!: () => void
+    const persistenceStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    let release!: () => void
+    const persistenceReleased = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    harness.onPersistOutput = async () => {
+      started()
+      await persistenceReleased
+      return {
+        artifactId: 'artifact-owned',
+        attachmentId: 'attachment-owned',
+        mimeType: 'image/png',
+        size: 1,
+        sha256: 'owned-hash',
+        createdAt: new Date().toISOString()
+      }
+    }
+
+    const owner = harness.service.processPendingTask(task.taskId)
+    await persistenceStarted
+    const before = harness.store.get(task.taskId)
+    const eventsBefore = harness.store.listEvents(task.taskId)
+    now = 200
+    const contender = harness.restart()
+    try {
+      await contender.service.processPendingTask(task.taskId)
+
+      const after = harness.store.get(task.taskId)
+      assert.equal(contender.persistOutputCalls, 0)
+      assert.equal(after?.revision, before?.revision)
+      assert.equal(after?.updatedAt, before?.updatedAt)
+      assert.equal(after?.state, before?.state)
+      assert.equal(after?.nextPollAt, before?.nextPollAt)
+      assert.equal(after?.errorJson, before?.errorJson)
+      assert.deepEqual(after?.resultUrlEncrypted, before?.resultUrlEncrypted)
+      assert.deepEqual(
+        after?.outputSourcesEncrypted,
+        before?.outputSourcesEncrypted
+      )
+      assert.equal(after?.downloadAttempt, before?.downloadAttempt)
+      assert.deepEqual(harness.store.listEvents(task.taskId), eventsBefore)
+    } finally {
+      release()
+      await owner
+    }
+
+    assert.equal(harness.store.get(task.taskId)?.state, 'completed')
+    assert.equal(harness.persistOutputCalls, 1)
+  })
+
   it('aborts and fences a URL worker after lease renewal loses ownership', async () => {
     const clock = new ManualHeartbeatClock()
     const harness = createImageTaskHarness({

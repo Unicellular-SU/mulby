@@ -39,6 +39,26 @@ async function rejectedBy(operation: () => Promise<unknown>): Promise<Error> {
   throw new Error('Expected operation to reject')
 }
 
+async function rejectedWithin(
+  operation: () => Promise<unknown>,
+  timeoutMs: number
+): Promise<Error> {
+  let watchdog: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      rejectedBy(operation),
+      new Promise<Error>((resolve) => {
+        watchdog = setTimeout(
+          () => resolve(new Error('Operation did not reject before watchdog')),
+          timeoutMs
+        )
+      })
+    ])
+  } finally {
+    if (watchdog) clearTimeout(watchdog)
+  }
+}
+
 function assertPermanentDownloadFailure(error: Error): void {
   assert.equal(
     (error as Error & { imageErrorCode?: string }).imageErrorCode,
@@ -225,6 +245,92 @@ describe('image result fetcher', () => {
 
     assert.equal(signal?.aborted, true)
     assert.equal(error.name, 'TimeoutError')
+  })
+
+  it('keeps the attempt deadline active while the response body stalls', async () => {
+    const createImageResultFetcher = await loadCreateImageResultFetcher()
+    let bodyCancelled = false
+    const stalledBody = new ReadableStream<Uint8Array>({
+      cancel: () => {
+        bodyCancelled = true
+      }
+    })
+    const fetcher = createImageResultFetcher(
+      async () =>
+        new Response(stalledBody, {
+          status: 200,
+          headers: { 'content-type': 'image/png' }
+        }),
+      { timeoutMs: 10 }
+    )
+
+    const response = await fetcher({
+      url: 'https://images.example/stalled.png'
+    })
+    const error = await rejectedWithin(() => response.arrayBuffer(), 100)
+
+    assert.equal(error.name, 'TimeoutError')
+    assert.equal(bodyCancelled, true)
+  })
+
+  it('clears the attempt deadline after body EOF without changing response metadata', async () => {
+    const createImageResultFetcher = await loadCreateImageResultFetcher()
+    let requestSignal: AbortSignal | undefined
+    const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47])
+    const fetcher = createImageResultFetcher(
+      async (_url, init) => {
+        requestSignal = init.signal ?? undefined
+        return new Response(bytes, {
+          status: 206,
+          statusText: 'Partial Content',
+          headers: {
+            'content-type': 'image/png',
+            'x-result-id': 'result-1'
+          }
+        })
+      },
+      { timeoutMs: 25 }
+    )
+
+    const response = await fetcher({
+      url: 'https://images.example/complete.png'
+    })
+
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes)
+    assert.equal(response.status, 206)
+    assert.equal(response.statusText, 'Partial Content')
+    assert.equal(response.headers.get('content-type'), 'image/png')
+    assert.equal(response.headers.get('x-result-id'), 'result-1')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(requestSignal?.aborted, false)
+  })
+
+  it('interrupts response body consumption when the caller aborts', async () => {
+    const createImageResultFetcher = await loadCreateImageResultFetcher()
+    const controller = new AbortController()
+    let bodyCancelled = false
+    const stalledBody = new ReadableStream<Uint8Array>({
+      cancel: () => {
+        bodyCancelled = true
+      }
+    })
+    const fetcher = createImageResultFetcher(async () =>
+      new Response(stalledBody, {
+        status: 200,
+        headers: { 'content-type': 'image/png' }
+      })
+    )
+    const response = await fetcher({
+      url: 'https://images.example/cancelled-body.png',
+      signal: controller.signal
+    })
+
+    const bodyRead = response.arrayBuffer()
+    controller.abort(new DOMException('cancelled by caller', 'AbortError'))
+    const error = await rejectedWithin(() => bodyRead, 100)
+
+    assert.equal(error.name, 'AbortError')
+    assert.equal(bodyCancelled, true)
   })
 
   it('propagates a caller abort to the result request', async () => {

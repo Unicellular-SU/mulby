@@ -153,6 +153,20 @@ const PROVEN_PRE_DISPATCH_CODES = new Set([
   'ERR_SSL_WRONG_VERSION_NUMBER'
 ])
 
+export function isProvenPreDispatchSubmitError(
+  error: AiImageTaskError
+): boolean {
+  return (
+    error.phase === 'submit' &&
+    error.code === 'provider_unavailable' &&
+    error.retryable === true &&
+    error.billed === 'no' &&
+    error.httpStatus === undefined &&
+    typeof error.providerCode === 'string' &&
+    PROVEN_PRE_DISPATCH_CODES.has(error.providerCode)
+  )
+}
+
 export function isAmbiguousDispatchError(error: unknown): boolean {
   const value = errorRecord(error)
   return value.dispatched === true

@@ -1182,10 +1182,10 @@ off();
 ```typescript
 'queued' | 'preparing' | 'submitting' | 'submitted' | 'running' |
 'cancelling' | 'downloading' | 'completed' | 'failed' | 'cancelled' |
-'blocked' | 'unknown'
+'blocked' | 'unknown' | 'reconciling' | 'safe_to_retry'
 ```
 
-事件包含 `state_changed`、`progress`、`preview`、`artifact_ready`、`warning`、`terminal`，每个任务的 `revision` 单调递增。状态变化和终态不会被合并；高频进度可能合并。只有厂商原生提供预览时才发 `preview`，Mulby 不会用额外生成请求模拟预览。
+事件包含 `state_changed`、`progress`、`preview`、`artifact_ready`、`output_refreshed`、`warning`、`terminal`，每个任务的 `revision` 单调递增。状态变化和终态不会被合并；高频进度可能合并。只有厂商原生提供预览时才发 `preview`，Mulby 不会用额外生成请求模拟预览。
 
 任务、恢复句柄、事件和制品元数据保存在 SQLite；prompt、厂商任务句柄和签名 URL 等恢复敏感字段由 Electron `safeStorage` 加密。重启后：
 

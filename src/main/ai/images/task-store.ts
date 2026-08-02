@@ -8,6 +8,7 @@ import type {
   AiImageSystemTaskGroup,
   AiImageUsage
 } from '../../../shared/types/ai'
+import { isProvenPreDispatchSubmitError } from './errors'
 
 export interface ImageSqliteRunResult {
   changes?: number | bigint
@@ -85,6 +86,7 @@ export interface ImageTaskTransitionPatch {
   providerTaskIdEncrypted?: Buffer | null
   statusUrlEncrypted?: Buffer | null
   resultUrlEncrypted?: Buffer | null
+  outputSourcesEncrypted?: Buffer | null
   cancelUrlEncrypted?: Buffer | null
   nextPollAt?: number | null
   pollAttempt?: number
@@ -346,6 +348,7 @@ const TRANSITION_COLUMNS: Record<
   providerTaskIdEncrypted: 'provider_task_id_encrypted',
   statusUrlEncrypted: 'status_url_encrypted',
   resultUrlEncrypted: 'result_url_encrypted',
+  outputSourcesEncrypted: 'output_sources_encrypted',
   cancelUrlEncrypted: 'cancel_url_encrypted',
   nextPollAt: 'next_poll_at',
   pollAttempt: 'poll_attempt',
@@ -1003,6 +1006,28 @@ export class ImageTaskStore {
     return Number(result.changes || 0) === 1
   }
 
+  transitionProvenPreDispatchSubmitFailure(
+    taskId: string,
+    error: AiImageTaskError,
+    completedAt: number
+  ): boolean {
+    if (!isProvenPreDispatchSubmitError(error)) return false
+    return this.transitionWithConditions(
+      taskId,
+      ['submitting'],
+      {
+        state: 'failed',
+        billed: 'no',
+        errorJson: JSON.stringify(error),
+        completedAt
+      },
+      {
+        clearSubmitStarted: true,
+        requireSubmitStarted: true
+      }
+    )
+  }
+
   incrementSubmitAttempt(
     taskId: string,
     expectedAttempt: number
@@ -1068,14 +1093,6 @@ export class ImageTaskStore {
         return { kind: 'busy' as const }
       }
       if (!current.manualDownloadResume && current.downloadAttempt >= 3) {
-        if (current.downloadLeaseId) {
-          this.db.prepare(
-            `UPDATE ai_image_tasks
-             SET download_lease_id = NULL, download_lease_expires_at = NULL,
-                 updated_at = ?
-             WHERE task_id = ? AND download_lease_id = ?`
-          ).run(now, taskId, current.downloadLeaseId)
-        }
         return { kind: 'exhausted' as const }
       }
       const claimed = this.db
@@ -1110,6 +1127,146 @@ export class ImageTaskStore {
     })
   }
 
+  claimPreparedDownloadPass(input: {
+    taskId: string
+    leaseId: string
+    fromStates: AiImageTaskState[]
+    resultUrlEncrypted?: Buffer
+    outputSourcesEncrypted?: Buffer
+    leaseDurationMs?: number
+  }):
+    | { kind: 'claimed'; downloadAttempt: number }
+    | { kind: 'busy' | 'exhausted' | 'unavailable' } {
+    if (input.fromStates.length === 0) return { kind: 'unavailable' }
+    let published:
+      | {
+          ownerPluginId: string
+          clientTag?: string
+          event: AiImageTaskEvent
+        }
+      | undefined
+    const outcome = this.atomic(() => {
+      const now = this.now()
+      const isActiveLease = (record: ImageTaskRecord) =>
+        Boolean(
+          record.downloadLeaseId &&
+            record.downloadLeaseExpiresAt !== undefined &&
+            record.downloadLeaseExpiresAt > now
+        )
+      const classifyCurrent = (
+        current: ImageTaskRecord | null
+      ):
+        | { kind: 'busy' | 'exhausted' | 'unavailable' }
+        | undefined => {
+        if (!current) return { kind: 'unavailable' }
+        if (isActiveLease(current)) return { kind: 'busy' }
+        if (!input.fromStates.includes(current.state)) {
+          return { kind: 'unavailable' }
+        }
+        if (!current.manualDownloadResume && current.downloadAttempt >= 3) {
+          return { kind: 'exhausted' }
+        }
+        return undefined
+      }
+
+      const current = this.get(input.taskId)
+      const unavailable = classifyCurrent(current)
+      if (unavailable) return unavailable
+
+      const assignments = [
+        "state = 'downloading'",
+        'revision = revision + 1',
+        'updated_at = ?',
+        "billed = 'yes'",
+        'result_url_encrypted = ?',
+        'next_poll_at = NULL',
+        'error_json = NULL',
+        'completed_at = NULL',
+        `download_attempt = CASE
+           WHEN manual_download_resume = 1 THEN download_attempt
+           ELSE download_attempt + 1
+         END`,
+        'download_lease_id = ?',
+        'download_lease_expires_at = ?'
+      ]
+      const leaseDurationMs = Math.max(1, input.leaseDurationMs ?? 60_000)
+      const params: unknown[] = [
+        now,
+        input.resultUrlEncrypted ?? null,
+        input.leaseId,
+        now + leaseDurationMs
+      ]
+      if (input.outputSourcesEncrypted !== undefined) {
+        assignments.push('output_sources_encrypted = ?')
+        params.push(input.outputSourcesEncrypted)
+      }
+      const placeholders = input.fromStates.map(() => '?').join(', ')
+      params.push(input.taskId, ...input.fromStates, now)
+      const claimed = this.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET ${assignments.join(', ')}
+           WHERE task_id = ?
+             AND state IN (${placeholders})
+             AND (
+               download_lease_id IS NULL OR
+               download_lease_expires_at IS NULL OR
+               download_lease_expires_at <= ?
+             )
+             AND (
+               manual_download_resume = 1 OR
+               download_attempt < 3
+             )`
+        )
+        .run(...params)
+      if (Number(claimed.changes || 0) !== 1) {
+        return classifyCurrent(this.get(input.taskId)) || { kind: 'busy' as const }
+      }
+
+      const record = this.get(input.taskId)
+      if (!record) throw new Error(`Image task disappeared: ${input.taskId}`)
+      const eventId = randomUUID()
+      this.db
+        .prepare(
+          `INSERT INTO ai_image_task_events (
+            event_id, task_id, revision, type, payload_json, created_at
+          ) VALUES (?, ?, ?, 'state_changed', ?, ?)`
+        )
+        .run(
+          eventId,
+          input.taskId,
+          record.revision,
+          JSON.stringify({ state: 'downloading' }),
+          now
+        )
+      published = {
+        ownerPluginId: record.ownerPluginId,
+        clientTag: record.clientTag,
+        event: {
+          eventId,
+          taskId: input.taskId,
+          revision: record.revision,
+          type: 'state_changed',
+          state: 'downloading',
+          progress: record.progress,
+          timestamp: now
+        }
+      }
+      return {
+        kind: 'claimed' as const,
+        downloadAttempt: record.downloadAttempt
+      }
+    })
+    if (outcome.kind === 'claimed' && published && this.eventListener) {
+      this.eventListener(
+        published.ownerPluginId,
+        published.event,
+        published.clientTag
+      )
+    }
+    return outcome
+  }
+
   transitionDownloadLease(
     taskId: string,
     leaseId: string,
@@ -1141,6 +1298,17 @@ export class ImageTaskStore {
   ): boolean {
     return this.transitionWithConditions(taskId, ['downloading'], patch, {
       clearDownloadLease: true
+    })
+  }
+
+  transitionExhaustedDownload(
+    taskId: string,
+    fromStates: AiImageTaskState[],
+    patch: ImageTaskTransitionPatch
+  ): boolean {
+    return this.transitionWithConditions(taskId, fromStates, patch, {
+      clearDownloadLease: true,
+      requireNoActiveDownloadLease: true
     })
   }
 
@@ -1193,6 +1361,8 @@ export class ImageTaskStore {
     conditions: {
       expectedDownloadLeaseId?: string
       clearDownloadLease?: boolean
+      clearSubmitStarted?: boolean
+      requireSubmitStarted?: boolean
       requireProviderHandle?: boolean
       requireNoEventType?: AiImageTaskEvent['type']
       maxDownloadAttempt?: number
@@ -1215,6 +1385,9 @@ export class ImageTaskStore {
           'download_lease_id = NULL',
           'download_lease_expires_at = NULL'
         )
+      }
+      if (conditions.clearSubmitStarted) {
+        assignments.push('submit_started_at = NULL')
       }
       for (const [key, column] of Object.entries(TRANSITION_COLUMNS) as Array<
         [
@@ -1239,6 +1412,9 @@ export class ImageTaskStore {
       if (conditions.expectedDownloadLeaseId) {
         predicates.push('download_lease_id = ?')
         params.push(conditions.expectedDownloadLeaseId)
+      }
+      if (conditions.requireSubmitStarted) {
+        predicates.push('submit_started_at IS NOT NULL')
       }
       if (conditions.requireProviderHandle) {
         predicates.push(
