@@ -50,6 +50,7 @@ import {
 } from './request-normalizer'
 import { redactImageDiagnostic } from './redaction'
 import type { ImageSecretCodec } from './secret-codec'
+import type { ImageResultFetcher } from './result-fetcher'
 import type {
   ImageTaskRecord,
   ImageTaskStore
@@ -144,6 +145,7 @@ export interface ImageTaskServiceDependencies {
     output: AdapterImageOutput
     execution: ResolvedImageExecution
   }) => AiImageArtifact | Promise<AiImageArtifact>
+  resultFetcher?: ImageResultFetcher
   artifactTempDir?: string
   randomId?: () => string
   now?: () => number

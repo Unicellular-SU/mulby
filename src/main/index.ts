@@ -1,6 +1,6 @@
 // 必须最先 import：在任何依赖 userData 的模块（如 ./db）加载前，完成验证模式的 userData 隔离
 import { IS_VERIFY_MCP, IS_VERIFY_MODE, VERIFY_PLUGIN_DIR } from './verify/verify-bootstrap'
-import { app, BrowserWindow, globalShortcut, crashReporter, dialog, safeStorage } from 'electron'
+import { app, BrowserWindow, globalShortcut, crashReporter, dialog, safeStorage, net } from 'electron'
 import { registerAllHandlers } from './ipc'
 import {
   configureImagePlatform,
@@ -103,6 +103,7 @@ const imagePlatform = createImagePlatform({
   resolveProviderRuntime: resolveExecutionProviderContext,
   secretCodec: imageSecretCodec,
   artifactRoot: () => `${app.getPath('userData')}/ai/images`,
+  resultFetchImpl: (url, init) => net.fetch(url, init),
   catalogService: createSystemImageProfileCatalogService({
     userDataPath: app.getPath('userData'),
     appVersion: app.getVersion()

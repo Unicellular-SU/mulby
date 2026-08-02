@@ -47,6 +47,10 @@ import {
   type ResolvedImageExecution
 } from './task-service'
 import {
+  createImageResultFetcher,
+  type ImageResultFetcher
+} from './result-fetcher'
+import {
   ImageTaskStore,
   type ImageSqliteLike
 } from './task-store'
@@ -141,6 +145,7 @@ export interface CreateImagePlatformOptions {
   secretCodec: ImageSecretCodec
   artifactRoot: () => string
   fetchImpl?: FetchLike
+  resultFetchImpl?: FetchLike
   catalogService?: {
     load(): Promise<ImageProfileCatalog | undefined>
     installSignedUpdate?(
@@ -467,6 +472,10 @@ export function createImagePlatform(
     createDeclarativeHttpImagesAdapter()
   ])
   const fetchImpl = options.fetchImpl
+  const resultFetcher: ImageResultFetcher | undefined =
+    options.resultFetchImpl
+      ? createImageResultFetcher(options.resultFetchImpl)
+      : undefined
 
   const resolveExecution = async (
     request: AiImageRequest,
@@ -720,6 +729,7 @@ export function createImagePlatform(
     codec: options.secretCodec,
     attachmentStore: options.attachmentStore,
     eventHub,
+    resultFetcher,
     artifactTempDir: join(options.artifactRoot(), 'downloads'),
     resolveExecution: (request, pinned) =>
       resolveExecution(request, pinned),
