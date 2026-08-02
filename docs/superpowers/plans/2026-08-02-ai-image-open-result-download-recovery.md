@@ -1151,11 +1151,13 @@ git commit -m "feat(ai): show precise image recovery actions"
 **Repository:** `/Users/zhuanz/workspace/other/mulby-all/mulby-plugins`
 
 **Files:**
+- Modify: `package.json`
+- Modify: `pnpm-lock.yaml`
 - Modify: `packages/manga-core/src/components/CharacterGenerator.tsx`
 - Modify: `packages/manga-core/src/hooks/useImageQueue.ts`
 - Modify: `packages/manga-core/src/services/asyncPool.ts`
 - Modify: `packages/manga-core/src/services/mulbyAiService.ts`
-- Create: `scripts/test-manga-image-submit-once.mjs`
+- Create: `packages/manga-core/src/__tests__/image-submit-once.test.tsx`
 
 **Interfaces:**
 - Preserves: `startOrAdoptFlight()` singleflight adoption
@@ -1163,38 +1165,36 @@ git commit -m "feat(ai): show precise image recovery actions"
 - Removes from image callers: `withRetryOnce()`
 - Leaves available in manga-kit: generic `withRetryOnce` export for unrelated consumers
 
-- [ ] **Step 1: 写入失败的源码契约测试**
+- [ ] **Step 1: 写入失败的真实调用行为测试**
 
-`scripts/test-manga-image-submit-once.mjs` 读取真实源码并断言：
+给 workspace 根增加 `tsx`、`react-test-renderer` 和对应类型依赖，并增加 `test:manga-image-once` 脚本：
 
-```js
-import assert from 'node:assert/strict'
-import fs from 'node:fs'
-
-const character = fs.readFileSync(
-  new URL('../packages/manga-core/src/components/CharacterGenerator.tsx', import.meta.url),
-  'utf8'
-)
-const queue = fs.readFileSync(
-  new URL('../packages/manga-core/src/hooks/useImageQueue.ts', import.meta.url),
-  'utf8'
-)
-
-assert.doesNotMatch(character, /withRetryOnce/)
-assert.doesNotMatch(queue, /withRetryOnce/)
-assert.match(character, /startOrAdoptFlight/)
-assert.match(queue, /asyncPool/)
+```json
+{
+  "test:manga-image-once": "node --import tsx --test packages/manga-core/src/__tests__/image-submit-once.test.tsx"
+}
 ```
+
+测试使用 `react-test-renderer` 挂载真实 `CharacterGenerator` 和一个调用真实 `useImageQueue` 的最小 Harness；在 `window.mulby.ai` 这个真实宿主边界提供完整 fake（包括模型列表、附件和图片 API）。每个 fake 调用都抛出带 `billed=yes/recoveryAction=resume_download` 的错误，等待组件/hook settle 后断言：
+
+```ts
+assert.equal(characterCalls, 1)
+assert.equal(propCalls, 1)
+assert.equal(sceneCalls, 1)
+assert.equal(panelCalls, 1)
+```
+
+漫画页传入参考图，覆盖真实 `images.edit` 路径。再挂载两个使用同一资产 key 的 `CharacterGenerator`，让 fake 返回同一个可控 Promise，断言 singleflight 领养仍只调用一次；resolve 后两个组件均完成各自更新回调。测试断言用户可观察的 API 调用次数和状态更新，不读取或匹配源码文本。
 
 - [ ] **Step 2: 运行测试并确认 RED**
 
 Run:
 
 ```bash
-node scripts/test-manga-image-submit-once.mjs
+pnpm test:manga-image-once
 ```
 
-Expected: 两个图片调用文件仍包含 `withRetryOnce`，测试失败。
+Expected: fake 图片 API 在首次失败后被调用两次，四条单次调用断言失败；singleflight 基线测试保持通过。
 
 - [ ] **Step 3: 人物、道具和场景只调用宿主一次**
 
@@ -1257,7 +1257,7 @@ const imageData = await startOrAdoptFlight(
 
 - [ ] **Step 4: 漫画页面生成只调用宿主一次**
 
-`useImageQueue.ts` 改为：
+`useImageQueue.ts` 调用改为：
 
 ```ts
 const base64Image = await generatePanelImage(
@@ -1276,7 +1276,7 @@ const base64Image = await generatePanelImage(
 Run:
 
 ```bash
-node scripts/test-manga-image-submit-once.mjs
+pnpm test:manga-image-once
 pnpm --filter tech-manga build
 pnpm --filter horror-manga build
 ```
@@ -1286,7 +1286,7 @@ Expected: 源码契约通过，两个共享 manga-core 的插件构建成功。
 - [ ] **Step 6: 提交插件单次调用改造**
 
 ```bash
-git add packages/manga-core/src/components/CharacterGenerator.tsx packages/manga-core/src/hooks/useImageQueue.ts packages/manga-core/src/services/asyncPool.ts packages/manga-core/src/services/mulbyAiService.ts scripts/test-manga-image-submit-once.mjs
+git add package.json pnpm-lock.yaml packages/manga-core/src/components/CharacterGenerator.tsx packages/manga-core/src/hooks/useImageQueue.ts packages/manga-core/src/services/asyncPool.ts packages/manga-core/src/services/mulbyAiService.ts packages/manga-core/src/__tests__/image-submit-once.test.tsx
 git commit -m "fix(manga): let host recover image tasks"
 ```
 
@@ -1451,7 +1451,7 @@ Expected: 全部 exit 0；lint 只允许仓库基线已有 warning，不允许�
 Run from `/Users/zhuanz/workspace/other/mulby-all/mulby-plugins`:
 
 ```bash
-node scripts/test-manga-image-submit-once.mjs
+pnpm test:manga-image-once
 MULBY_REPO=/Users/zhuanz/workspace/other/mulby-all/mulby/.worktrees/ai-images-platform node scripts/sync-mulby-types.mjs --check
 pnpm --filter tech-manga build
 pnpm --filter horror-manga build
