@@ -15,7 +15,7 @@ export function AiImageTaskFilters({
   onQueryChange
 }: AiImageTaskFiltersProps) {
   return (
-    <div className="space-y-3 border-b border-slate-200 p-4 dark:border-slate-800">
+    <div className="space-y-2 border-b border-slate-200 p-3 dark:border-slate-800">
       <label className="block">
         <span className="sr-only">搜索图片任务</span>
         <input

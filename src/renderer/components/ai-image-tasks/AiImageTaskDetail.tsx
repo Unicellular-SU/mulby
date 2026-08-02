@@ -70,7 +70,7 @@ export function AiImageTaskDetail({
 
   return (
     <aside className="flex h-full min-h-0 flex-col" aria-label="任务详情">
-      <div className="flex items-start gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+      <div className="flex items-start gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100" title={task.taskId}>{task.taskId}</h2>
@@ -110,7 +110,7 @@ export function AiImageTaskDetail({
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-4">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
         <section>
           <SectionTitle>任务来源</SectionTitle>
           <dl className="mt-2">

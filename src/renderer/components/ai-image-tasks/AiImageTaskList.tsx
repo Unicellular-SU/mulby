@@ -82,7 +82,7 @@ export function AiImageTaskList({
               const progress = Math.max(0, Math.min(100, Math.round((task.progress ?? 0) * 100)))
               return (
                 <li key={task.taskId} className={selectedTaskId === task.taskId ? 'bg-blue-50/70 dark:bg-blue-950/20' : ''}>
-                  <div className="flex gap-3 px-4 py-3">
+                  <div className="flex gap-2 px-3 py-2">
                     <input
                       type="checkbox"
                       aria-label={`选择任务 ${task.taskId}`}

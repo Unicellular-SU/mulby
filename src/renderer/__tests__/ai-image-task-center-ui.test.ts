@@ -306,6 +306,7 @@ describe('AI image task center presentational UI', () => {
       assert.match(html, new RegExp(label))
     }
     assert.match(html, /aria-label="搜索图片任务"/)
+    assert.match(html, /^<div class="space-y-2 border-b[^"]*p-3/)
   })
 
   it('renders dense task metadata, selection, progress, and degraded/error states', () => {
@@ -341,6 +342,7 @@ describe('AI image task center presentational UI', () => {
       assert.match(html, new RegExp(text))
     }
     assert.match(html, /aria-label="选择任务 task-visible-001"/)
+    assert.match(html, /<div class="flex gap-2 px-3 py-2">/)
   })
 
   it('distinguishes the two list empty states', () => {
@@ -421,6 +423,8 @@ describe('AI image task center presentational UI', () => {
     assert.match(html, /src="data:image\/webp;base64,preview-only"/)
     assert.doesNotMatch(html, /file:\/\//)
     assert.doesNotMatch(html, />取消任务</)
+    assert.match(html, /class="flex items-start gap-3 border-b[^"]*px-4 py-3/)
+    assert.match(html, /class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3"/)
   })
 
   it('keeps the public summary visible when the full request cannot be decrypted', () => {
