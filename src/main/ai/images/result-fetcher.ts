@@ -33,24 +33,56 @@ function parseHttpUrl(value: string): string {
 function combinedSignal(
   callerSignal: AbortSignal | undefined,
   timeoutSignal: AbortSignal
-): AbortSignal {
-  if (!callerSignal) return timeoutSignal
+): { signal: AbortSignal; cleanup: () => void } {
+  if (!callerSignal) {
+    return { signal: timeoutSignal, cleanup: () => {} }
+  }
   if (typeof AbortSignal.any === 'function') {
-    return AbortSignal.any([callerSignal, timeoutSignal])
+    return {
+      signal: AbortSignal.any([callerSignal, timeoutSignal]),
+      cleanup: () => {}
+    }
   }
+
   const controller = new AbortController()
-  const abort = (signal: AbortSignal) => {
-    controller.abort(signal.reason)
+  let callerListening = false
+  let timeoutListening = false
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    if (callerListening) {
+      callerSignal.removeEventListener('abort', abortFromCaller)
+      callerListening = false
+    }
+    if (timeoutListening) {
+      timeoutSignal.removeEventListener('abort', abortFromTimeout)
+      timeoutListening = false
+    }
   }
-  if (callerSignal.aborted) abort(callerSignal)
-  else callerSignal.addEventListener('abort', () => abort(callerSignal), {
-    once: true
-  })
-  if (timeoutSignal.aborted) abort(timeoutSignal)
-  else timeoutSignal.addEventListener('abort', () => abort(timeoutSignal), {
-    once: true
-  })
-  return controller.signal
+  const abort = (signal: AbortSignal) => {
+    if (!controller.signal.aborted) controller.abort(signal.reason)
+    cleanup()
+  }
+  const abortFromCaller = () => abort(callerSignal)
+  const abortFromTimeout = () => abort(timeoutSignal)
+
+  if (callerSignal.aborted) {
+    abort(callerSignal)
+  } else if (timeoutSignal.aborted) {
+    abort(timeoutSignal)
+  } else {
+    callerSignal.addEventListener('abort', abortFromCaller, {
+      once: true
+    })
+    callerListening = true
+    timeoutSignal.addEventListener('abort', abortFromTimeout, {
+      once: true
+    })
+    timeoutListening = true
+  }
+
+  return { signal: controller.signal, cleanup }
 }
 
 async function cancelResponseBody(response: Response): Promise<void> {
@@ -74,7 +106,33 @@ function responseWithAbortableBody(
 
   const reader = body.getReader()
   let settled = false
+  let readerReleased = false
   let streamController: ReadableStreamDefaultController<Uint8Array>
+
+  const releaseReader = () => {
+    if (readerReleased) return
+    readerReleased = true
+    reader.releaseLock()
+  }
+  const releaseReaderWithoutThrowing = () => {
+    try {
+      releaseReader()
+    } catch {
+      // A secondary release failure must not replace the body result.
+    }
+  }
+  const cancelReaderAndRelease = async (
+    reason: unknown,
+    suppressCancelError: boolean
+  ) => {
+    try {
+      await reader.cancel(reason)
+    } catch (error) {
+      if (!suppressCancelError) throw error
+    } finally {
+      releaseReaderWithoutThrowing()
+    }
+  }
 
   const settle = () => {
     if (settled) return false
@@ -88,9 +146,7 @@ function responseWithAbortableBody(
     const reason =
       signal.reason ?? new DOMException('Image result download aborted', 'AbortError')
     streamController.error(reason)
-    void reader.cancel(reason).catch(() => {
-      // The attempt abort reason, rather than a secondary cancel error, owns the result.
-    })
+    void cancelReaderAndRelease(reason, true)
   }
 
   const wrappedBody = new ReadableStream<Uint8Array>({
@@ -105,18 +161,20 @@ function responseWithAbortableBody(
         if (settled) return
         if (chunk.done) {
           settle()
+          releaseReader()
           controller.close()
           return
         }
         controller.enqueue(chunk.value)
       } catch (error) {
         if (!settle()) return
+        releaseReaderWithoutThrowing()
         controller.error(error)
       }
     },
     async cancel(reason) {
       if (!settle()) return
-      await reader.cancel(reason)
+      await cancelReaderAndRelease(reason, false)
     }
   })
 
@@ -142,9 +200,16 @@ export function createImageResultFetcher(
         new DOMException('Image result download timed out', 'TimeoutError')
       )
     }, timeoutMs)
-    const signal = combinedSignal(callerSignal, timeoutController.signal)
+    const combined = combinedSignal(callerSignal, timeoutController.signal)
+    const { signal } = combined
     let deadlineOwnedByBody = false
-    const finishAttempt = () => clearTimeout(timeout)
+    let finished = false
+    const finishAttempt = () => {
+      if (finished) return
+      finished = true
+      clearTimeout(timeout)
+      combined.cleanup()
+    }
 
     try {
       for (let redirectCount = 0; ; redirectCount += 1) {
