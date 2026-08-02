@@ -228,7 +228,7 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
         )}
       />
 
-      <main className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:flex-row" aria-label="AI 图片任务中心">
+      <main className="no-drag flex min-h-0 flex-1 flex-col gap-3 p-3 md:flex-row" aria-label="AI 图片任务中心">
         <section className="flex min-h-[18rem] min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" aria-label="任务列表">
           <AiImageTaskFilters
             group={list.group}
@@ -254,7 +254,7 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
           />
         </section>
 
-        <section className="min-h-[18rem] min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:w-[min(42%,520px)] lg:shrink-0" aria-label="任务详情面板">
+        <section className="min-h-[18rem] min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:min-h-0 md:w-[38%] md:min-w-[320px] md:max-w-[420px] md:shrink-0" aria-label="任务详情面板">
           <AiImageTaskDetail
             task={detail.task}
             events={detail.events}

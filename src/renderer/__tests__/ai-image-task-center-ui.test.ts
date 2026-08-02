@@ -20,7 +20,7 @@ import {
   exportImageTasks,
   retryImageTask
 } from '../components/ai-image-tasks/useAiImageTasksViewModel'
-import {
+import AiImageTasksView, {
   imageTaskCancelConfirmation,
   imageTaskCancelSuccessMessage,
   handleImageTaskRetryFailure,
@@ -117,6 +117,51 @@ const events: AiImageSystemTaskEvent[] = [
     timestamp: Date.parse('2026-08-01T09:06:00.000Z')
   }
 ]
+
+function renderImageTasksView(): string {
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      mulby: {
+        ai: {
+          images: {
+            tasks: {},
+            systemTasks: {}
+          }
+        }
+      },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval
+    }
+  })
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    writable: true,
+    value: {}
+  })
+
+  try {
+    return renderToStaticMarkup(createElement(AiImageTasksView, {
+      onBack: () => {}
+    }))
+  } finally {
+    if (windowDescriptor) {
+      Object.defineProperty(globalThis, 'window', windowDescriptor)
+    } else {
+      delete (globalThis as { window?: unknown }).window
+    }
+    if (documentDescriptor) {
+      Object.defineProperty(globalThis, 'document', documentDescriptor)
+    } else {
+      delete (globalThis as { document?: unknown }).document
+    }
+  }
+}
 
 class FakeModalDocument {
   activeElement: FakeModalElement | null = null
@@ -239,6 +284,16 @@ describe('AI image task export modal focus controller', () => {
 })
 
 describe('AI image task center presentational UI', () => {
+  it('keeps the task workspace clickable and uses the supported-window master-detail layout', () => {
+    const html = renderImageTasksView()
+
+    assert.match(html, /<main class="[^"]*\bno-drag\b[^"]*\bmd:flex-row\b[^"]*"/)
+    assert.match(
+      html,
+      /class="[^"]*md:w-\[38%\][^"]*md:min-w-\[320px\][^"]*md:max-w-\[420px\][^"]*" aria-label="任务详情面板"/
+    )
+  })
+
   it('renders all filter groups and an accessible search control', () => {
     const html = renderToStaticMarkup(createElement(AiImageTaskFilters, {
       group: 'failed_or_blocked',
