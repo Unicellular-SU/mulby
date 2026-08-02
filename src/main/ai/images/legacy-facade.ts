@@ -73,9 +73,11 @@ function legacyResultTooLarge(task: AiImageTask): Error {
     ),
     {
       code: 'legacy_result_too_large',
+      phase: 'download',
       taskId: task.taskId,
       retryable: false,
-      billed: task.billed
+      billed: task.billed,
+      recoveryAction: task.recoveryAction
     }
   )
 }
@@ -108,10 +110,12 @@ function imageTaskError(task: AiImageTask): Error {
   return Object.assign(
     new Error(task.error?.message || `Image task ${task.state}`),
     {
-      code: task.error?.code,
+      code: task.error?.code || 'internal_error',
+      phase: task.error?.phase || 'download',
       taskId: task.taskId,
-      retryable: task.error?.retryable,
-      billed: task.error?.billed ?? task.billed
+      retryable: task.error?.retryable || false,
+      billed: task.error?.billed ?? task.billed,
+      recoveryAction: task.recoveryAction
     }
   )
 }
@@ -225,9 +229,11 @@ export class LegacyImageFacade {
         new Error('Completed image task has no artifacts'),
         {
           code: 'download_failed',
+          phase: 'download',
           taskId: task.taskId,
           retryable: false,
-          billed: task.billed
+          billed: task.billed,
+          recoveryAction: task.recoveryAction
         }
       )
     }

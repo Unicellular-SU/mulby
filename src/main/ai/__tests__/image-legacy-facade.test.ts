@@ -8,6 +8,40 @@ import {
 } from '../images/legacy-facade'
 
 describe('legacy image facade', () => {
+  it('preserves every structured error field for failed tasks', async () => {
+    const harness = createLegacyImageFacadeHarness()
+    harness.fail({
+      message: 'Generated image download failed',
+      code: 'download_failed',
+      phase: 'download',
+      retryable: true,
+      billed: 'yes'
+    }, 'resume_download')
+
+    await assert.rejects(
+      () => harness.facade.generate({ prompt: 'page', model: 'm', count: 1 }),
+      (error: unknown) => {
+        const value = error as Error & Record<string, unknown>
+        assert.equal(value.message, 'Generated image download failed')
+        assert.equal(value.code, 'download_failed')
+        assert.equal(value.phase, 'download')
+        assert.equal(value.taskId, 'task-1')
+        assert.equal(value.retryable, true)
+        assert.equal(value.billed, 'yes')
+        assert.equal(value.recoveryAction, 'resume_download')
+        assert.deepEqual(Object.keys(value).sort(), [
+          'billed',
+          'code',
+          'phase',
+          'recoveryAction',
+          'retryable',
+          'taskId'
+        ])
+        return true
+      }
+    )
+  })
+
   it('returns Base64 images and legacy tokens from completed artifacts', async () => {
     const harness = createLegacyImageFacadeHarness()
     harness.completeWith(Buffer.from('img'), 'image/png')
@@ -108,6 +142,42 @@ describe('legacy image facade', () => {
         'legacy_result_too_large'
     )
     assert.equal(harness.attachmentReads, 0)
+  })
+
+  it('preserves recovery details when a legacy result is too large', async () => {
+    const harness = createLegacyImageFacadeHarness()
+    harness.completeWithDeclaredSize(
+      Buffer.from('not-read'),
+      'image/png',
+      LEGACY_IMAGE_BASE64_MAX_BYTES_PER_IMAGE + 1
+    )
+
+    await assert.rejects(
+      () => harness.facade.generate({ prompt: 'page', model: 'm' }),
+      (error: unknown) => {
+        const value = error as Error & Record<string, unknown>
+        assert.equal(value.code, 'legacy_result_too_large')
+        assert.equal(value.phase, 'download')
+        assert.equal(value.recoveryAction, 'none')
+        return true
+      }
+    )
+  })
+
+  it('preserves recovery details when completed task has no artifacts', async () => {
+    const harness = createLegacyImageFacadeHarness()
+    harness.completeWithoutArtifacts()
+
+    await assert.rejects(
+      () => harness.facade.generate({ prompt: 'page', model: 'm' }),
+      (error: unknown) => {
+        const value = error as Error & Record<string, unknown>
+        assert.equal(value.code, 'download_failed')
+        assert.equal(value.phase, 'download')
+        assert.equal(value.recoveryAction, 'none')
+        return true
+      }
+    )
   })
 
   it('enforces the documented aggregate legacy Base64 limit', () => {

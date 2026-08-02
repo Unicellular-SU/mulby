@@ -47,7 +47,18 @@ export function createLegacyImageFacadeHarness() {
   >()
   const queuedEvents = new Map<string, AiImageTaskEvent[]>()
   let nextCompletion:
-    | { content: Buffer; mimeType: string; declaredSize?: number }
+    | {
+        content: Buffer
+        mimeType: string
+        declaredSize?: number
+        withoutArtifacts?: boolean
+      }
+    | undefined
+  let nextFailure:
+    | {
+        error: NonNullable<AiImageTask['error']>
+        recoveryAction: AiImageTask['recoveryAction']
+      }
     | undefined
   let counter = 0
   let attachmentReads = 0
@@ -70,27 +81,30 @@ export function createLegacyImageFacadeHarness() {
     taskId: string,
     content: Buffer,
     mimeType: string,
-    declaredSize = content.length
+    declaredSize = content.length,
+    withoutArtifacts = false
   ) => {
     const current = tasks.get(taskId)
     if (!current) {
       nextCompletion = { content, mimeType, declaredSize }
       return
     }
-    const attachmentId = `attachment-${taskId}`
-    contents.set(attachmentId, content)
     current.state = 'completed'
     current.revision += 1
-    current.artifacts = [
-      {
-        artifactId: `artifact-${taskId}`,
-        attachmentId,
-        mimeType,
-        size: declaredSize,
-        sha256: 'hash',
-        createdAt: new Date().toISOString()
-      }
-    ]
+    if (!withoutArtifacts) {
+      const attachmentId = `attachment-${taskId}`
+      contents.set(attachmentId, content)
+      current.artifacts = [
+        {
+          artifactId: `artifact-${taskId}`,
+          attachmentId,
+          mimeType,
+          size: declaredSize,
+          sha256: 'hash',
+          createdAt: new Date().toISOString()
+        }
+      ]
+    }
     publish(taskId, {
       eventId: `terminal-${taskId}`,
       taskId,
@@ -121,6 +135,25 @@ export function createLegacyImageFacadeHarness() {
       if (!current || current.state !== 'queued') return
       current.state = 'running'
       current.revision += 1
+      if (nextFailure) {
+        const value = nextFailure
+        nextFailure = undefined
+        current.state = 'failed'
+        current.error = value.error
+        current.billed = value.error.billed
+        current.recoveryAction = value.recoveryAction
+        current.revision += 1
+        publish(taskId, {
+          eventId: `terminal-${taskId}`,
+          taskId,
+          revision: current.revision,
+          type: 'terminal',
+          state: 'failed',
+          error: value.error,
+          timestamp: Date.now()
+        })
+        return
+      }
       if (nextCompletion) {
         const value = nextCompletion
         nextCompletion = undefined
@@ -128,7 +161,8 @@ export function createLegacyImageFacadeHarness() {
           taskId,
           value.content,
           value.mimeType,
-          value.declaredSize
+          value.declaredSize,
+          value.withoutArtifacts
         )
       }
     },
@@ -215,6 +249,19 @@ export function createLegacyImageFacadeHarness() {
       declaredSize: number
     ) {
       nextCompletion = { content, mimeType, declaredSize }
+    },
+    completeWithoutArtifacts() {
+      nextCompletion = {
+        content: Buffer.alloc(0),
+        mimeType: 'image/png',
+        withoutArtifacts: true
+      }
+    },
+    fail(
+      error: NonNullable<AiImageTask['error']>,
+      recoveryAction: AiImageTask['recoveryAction']
+    ) {
+      nextFailure = { error, recoveryAction }
     },
     get attachmentReads() {
       return attachmentReads

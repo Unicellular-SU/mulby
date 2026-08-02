@@ -8,7 +8,8 @@ import { resetProviderRegistry } from '../ai/providers'
 import { appSettingsManager } from '../services/app-settings'
 import { resolveIpcCallerSource, type IpcCallerInfo } from '../services/ipc-caller-resolver'
 import { pluginNetworkChannel } from '../plugin/plugin-network-channel'
-import type { AiOption, AiMessage, AiImageGenerateProgressChunk, AiMcpServer } from '../../shared/types/ai'
+import type { AiOption, AiMessage, AiImageGenerateProgressChunk, AiImageOperationErrorPayload, AiMcpServer } from '../../shared/types/ai'
+import { serializeImageOperationError } from '../ai/images/operation-error'
 import type { AiToolWebSearchSettings } from '../../shared/types/settings'
 import type { PluginPermissions } from '../../shared/types/plugin'
 import {
@@ -24,6 +25,10 @@ export interface AiHandlersHooks {
   /** 当 disabledPluginTools 变更时触发（用于 MCP Server 工具列表刷新） */
   onDisabledPluginToolsChanged?: () => void
 }
+
+type ImageInvokeResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: AiImageOperationErrorPayload }
 
 interface AiPluginLookupResult {
   manifest: {
@@ -464,10 +469,10 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
       const owner = resolveImageOwnerContext(event)
       const result = await aiService.generateImages(input, owner)
       reportAiOp(event, 'images.generate', input, result, undefined, startedAt)
-      return result
+      return { ok: true, value: result } satisfies ImageInvokeResult<typeof result>
     } catch (error) {
       reportAiOp(event, 'images.generate', input, undefined, error, startedAt)
-      throw error
+      return { ok: false, error: serializeImageOperationError(error) } satisfies ImageInvokeResult<never>
     }
   })
 
@@ -497,8 +502,12 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
           event.sender.send('ai:images:end', requestId, result)
           reportAiOp(event, 'images.generateStream', input, result, undefined, startedAt)
         })
-        .catch((err: Error) => {
-          event.sender.send('ai:images:error', requestId, err.message)
+        .catch((err: unknown) => {
+          event.sender.send(
+            'ai:images:error',
+            requestId,
+            serializeImageOperationError(err)
+          )
           reportAiOp(event, 'images.generateStream', input, undefined, err, startedAt)
         })
     }, 0)
@@ -511,10 +520,10 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
       const owner = resolveImageOwnerContext(event)
       const result = await aiService.editImage(input, owner)
       reportAiOp(event, 'images.edit', input, result, undefined, startedAt)
-      return result
+      return { ok: true, value: result } satisfies ImageInvokeResult<typeof result>
     } catch (error) {
       reportAiOp(event, 'images.edit', input, undefined, error, startedAt)
-      throw error
+      return { ok: false, error: serializeImageOperationError(error) } satisfies ImageInvokeResult<never>
     }
   })
 

@@ -2,6 +2,7 @@ import type { IpcRenderer } from 'electron'
 import type {
   AiApi,
   AiImageGenerateProgressChunk,
+  AiImageOperationErrorPayload,
   AiImageTaskEvent,
   AiMessage,
   AiPromiseLike
@@ -13,6 +14,38 @@ type StreamEvent =
   | { type: 'error'; id: string; payload: string }
 
 type AbortableWithRequestId<T> = AiPromiseLike<T> & { requestId?: string }
+
+type ImageInvokeResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: AiImageOperationErrorPayload }
+
+function imageOperationError(
+  payload: AiImageOperationErrorPayload | string
+): Error {
+  if (typeof payload === 'string') return new Error(payload)
+  const { message, ...details } = payload
+  return Object.assign(new Error(message), details)
+}
+
+function isImageInvokeResult<T>(value: unknown): value is ImageInvokeResult<T> {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  return (
+    (candidate.ok === true && Object.hasOwn(candidate, 'value')) ||
+    (candidate.ok === false && Object.hasOwn(candidate, 'error'))
+  )
+}
+
+async function invokeImage<T>(
+  ipcRenderer: IpcRenderer,
+  channel: string,
+  input: unknown
+): Promise<T> {
+  const result: unknown = await ipcRenderer.invoke(channel, input)
+  if (!isImageInvokeResult<T>(result)) return result as T
+  if (result.ok) return result.value
+  throw imageOperationError(result.error)
+}
 
 function toAbortablePromise<T>(promise: Promise<T>, abort: () => void): AiPromiseLike<T> {
   const abortable = promise as AiPromiseLike<T>
@@ -236,10 +269,14 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
               cleanup()
               resolve(result)
             }
-            const onError = (_event: unknown, id: string, error: string) => {
+            const onError = (
+              _event: unknown,
+              id: string,
+              error: string | AiImageOperationErrorPayload
+            ) => {
               if (id !== requestId) return
               cleanup()
-              reject(new Error(error))
+              reject(imageOperationError(error))
             }
 
             const cleanup = () => {
@@ -306,9 +343,9 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
         estimate: (input) => ipcRenderer.invoke('ai:tokens:estimate', input)
       },
       images: {
-        generate: (input) => ipcRenderer.invoke('ai:images:generate', input),
+        generate: (input) => invokeImage(ipcRenderer, 'ai:images:generate', input),
         generateStream: generateImageStream,
-        edit: (input) => ipcRenderer.invoke('ai:images:edit', input),
+        edit: (input) => invokeImage(ipcRenderer, 'ai:images:edit', input),
         profiles: {
           listAvailable: () =>
             ipcRenderer.invoke('ai:images:profiles:list')
