@@ -3,6 +3,7 @@ import type {
   AiImageSystemTaskGroup,
   AiImageSystemTaskSummary,
   AiImageTaskEvent,
+  AiImageRecoveryAction,
   AiImageTaskState
 } from '../../../shared/types/ai'
 
@@ -23,13 +24,6 @@ export const IMAGE_TASK_ACTIVE_STATES = new Set<AiImageTaskState>([
   'cancelling',
   'downloading',
   'reconciling'
-])
-
-export const IMAGE_TASK_RETRY_STATES = new Set<AiImageTaskState>([
-  'failed',
-  'blocked',
-  'unknown',
-  'safe_to_retry'
 ])
 
 const IMAGE_TASK_FAILED_OR_BLOCKED_STATES = new Set<AiImageTaskState>([
@@ -98,17 +92,15 @@ export function eventMayChangeImageTaskGroup(
   }
 }
 
-export type ImageTaskRetryRisk = 'normal' | 'high'
-
-export function imageTaskRetryRisk(
-  task: AiImageSystemTaskSummary
-): ImageTaskRetryRisk {
-  if (
-    task.state === 'unknown' ||
-    task.error?.code === 'submit_ambiguous' ||
-    task.billed === 'unknown'
-  ) {
-    return 'high'
+export function imageTaskRecoveryLabel(
+  action: AiImageRecoveryAction
+): string | null {
+  const labels: Record<AiImageRecoveryAction, string | null> = {
+    retry_pre_dispatch: '继续提交',
+    resume_poll: '继续查询',
+    resume_download: '重新下载',
+    confirm_regenerate: '重新生成',
+    none: null
   }
-  return 'normal'
+  return labels[action]
 }

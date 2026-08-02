@@ -3,7 +3,7 @@ import type {
   AiImageSystemTaskEvent
 } from '../../../shared/types/ai'
 import type { AiImageTaskArtifactPreviewState } from './useAiImageTasksViewModel'
-import { IMAGE_TASK_ACTIVE_STATES, IMAGE_TASK_RETRY_STATES } from './state'
+import { imageTaskRecoveryLabel, IMAGE_TASK_ACTIVE_STATES } from './state'
 import {
   DetailRow,
   formatBytes,
@@ -66,7 +66,7 @@ export function AiImageTaskDetail({
   }
 
   const canCancel = IMAGE_TASK_ACTIVE_STATES.has(task.state) && task.state !== 'cancelling'
-  const canRetry = IMAGE_TASK_RETRY_STATES.has(task.state)
+  const recoveryLabel = imageTaskRecoveryLabel(task.recoveryAction)
 
   return (
     <aside className="flex h-full min-h-0 flex-col" aria-label="任务详情">
@@ -81,14 +81,14 @@ export function AiImageTaskDetail({
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
-          {canRetry ? (
+          {recoveryLabel ? (
             <button
               type="button"
               className={taskButtonClass}
               disabled={pendingAction !== null}
               onClick={() => onRetry(task)}
             >
-              {pendingAction === 'retry' ? '重试中…' : '重试任务'}
+              {pendingAction === 'retry' ? '处理中…' : recoveryLabel}
             </button>
           ) : null}
           {canCancel ? (
@@ -146,6 +146,10 @@ export function AiImageTaskDetail({
             <DetailRow label="State"><TaskStateBadge state={task.state} /></DetailRow>
             <DetailRow label="Progress">{Math.round((task.progress ?? 0) * 100)}%</DetailRow>
             <DetailRow label="Billed">{taskBilledLabel(task.billed)}</DetailRow>
+            <DetailRow label="下载尝试">{task.downloadAttempt}</DetailRow>
+            <DetailRow label="恢复动作">
+              {imageTaskRecoveryLabel(task.recoveryAction) || '无'}
+            </DetailRow>
             <DetailRow label="创建时间">{formatTaskTime(task.createdAt)}</DetailRow>
             <DetailRow label="更新时间">{formatTaskTime(task.updatedAt)}</DetailRow>
             <DetailRow label="完成时间">{formatTaskTime(task.completedAt)}</DetailRow>

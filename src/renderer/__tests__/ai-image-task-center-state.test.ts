@@ -11,9 +11,9 @@ import type {
 } from '../../shared/types/ai'
 import {
   eventMayChangeImageTaskGroup,
-  imageTaskRetryRisk,
   mergeImageTaskEvent
 } from '../components/ai-image-tasks/state'
+import * as imageTaskState from '../components/ai-image-tasks/state'
 import {
   createAiImageTasksCoordinator,
   startAiImageTaskLiveSync
@@ -163,7 +163,7 @@ describe('AI image task event state', () => {
   })
 })
 
-describe('AI image task filters and retry risk', () => {
+describe('AI image task filters and recovery actions', () => {
   it('classifies events that can move a task out of the current group', () => {
     assert.equal(eventMayChangeImageTaskGroup('active', 'completed'), true)
     assert.equal(eventMayChangeImageTaskGroup('active', 'running'), false)
@@ -173,33 +173,16 @@ describe('AI image task filters and retry risk', () => {
     assert.equal(eventMayChangeImageTaskGroup('all', 'completed'), false)
   })
 
-  it('requires confirmation for ambiguous retry billing states', () => {
-    assert.equal(
-      imageTaskRetryRisk(systemTaskSummary({ state: 'unknown', billed: 'no' })),
-      'high'
-    )
-    assert.equal(
-      imageTaskRetryRisk(systemTaskSummary({ state: 'failed', billed: 'unknown' })),
-      'high'
-    )
-    assert.equal(
-      imageTaskRetryRisk(systemTaskSummary({
-        state: 'failed',
-        billed: 'no',
-        error: {
-          code: 'submit_ambiguous',
-          phase: 'submit',
-          message: 'submission outcome is unknown',
-          retryable: true,
-          billed: 'no'
-        }
-      })),
-      'high'
-    )
-    assert.equal(
-      imageTaskRetryRisk(systemTaskSummary({ state: 'failed', billed: 'no' })),
-      'normal'
-    )
+  it('labels each persisted recovery action precisely', () => {
+    const imageTaskRecoveryLabel = (imageTaskState as typeof imageTaskState & {
+      imageTaskRecoveryLabel?: (action: string) => string | null
+    }).imageTaskRecoveryLabel
+
+    assert.equal(imageTaskRecoveryLabel?.('retry_pre_dispatch'), '继续提交')
+    assert.equal(imageTaskRecoveryLabel?.('resume_poll'), '继续查询')
+    assert.equal(imageTaskRecoveryLabel?.('resume_download'), '重新下载')
+    assert.equal(imageTaskRecoveryLabel?.('confirm_regenerate'), '重新生成')
+    assert.equal(imageTaskRecoveryLabel?.('none'), null)
   })
 })
 

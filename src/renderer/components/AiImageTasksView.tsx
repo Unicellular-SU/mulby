@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type {
+  AiImageRecoveryAction,
   AiImageSystemTaskDetail,
   AiImageTask,
   AiImageTaskExportSelection
@@ -17,7 +18,7 @@ import {
 } from './ai-image-tasks/AiImageTaskExportDialog'
 import { AiImageTaskFilters } from './ai-image-tasks/AiImageTaskFilters'
 import { AiImageTaskList } from './ai-image-tasks/AiImageTaskList'
-import { imageTaskRetryRisk, IMAGE_TASK_ACTIVE_STATES, IMAGE_TASK_RETRY_STATES } from './ai-image-tasks/state'
+import { imageTaskRecoveryLabel, IMAGE_TASK_ACTIVE_STATES } from './ai-image-tasks/state'
 import {
   useAiImageTasksViewModel,
   type AiImageTasksViewModel
@@ -40,32 +41,68 @@ export function imageTaskCancelConfirmation(
   return { message, ...(submitRisk ? { detail: submitRisk } : {}) }
 }
 
-export function imageTaskRetryConfirmation(task: AiImageSystemTaskDetail): {
-  highRisk: boolean
-  title: string
-  message: string
-  detail?: string
-} {
-  const highRisk = imageTaskRetryRisk(task) === 'high'
-  return {
-    highRisk,
-    title: '确认重试',
-    message: highRisk
-      ? '当前任务存在计费不确定性，重试可能产生新的图片费用。'
-      : '重试可能产生新的图片费用。',
-    ...(highRisk
-      ? {
-          detail: `State: ${task.state}\nBilled: ${task.billed}\nError code: ${task.error?.code || '—'}`
-        }
-      : {})
-  }
-}
-
-export function imageTaskRetrySuccessMessage(result: {
+export function imageTaskRecoverySuccessMessage(
+  action: AiImageRecoveryAction,
+  result: {
   task: AiImageTask
   createdNewTask: boolean
 }): string {
-  return result.createdNewTask ? '已创建重试任务' : '已恢复任务'
+  if (action === 'confirm_regenerate' && result.createdNewTask) {
+    return '已创建重新生成任务'
+  }
+  switch (action) {
+    case 'retry_pre_dispatch':
+      return '已继续提交原任务'
+    case 'resume_poll':
+      return '已继续查询原任务'
+    case 'resume_download':
+      return '已重新下载原任务'
+    case 'confirm_regenerate':
+      return '已重新生成原任务'
+    case 'none':
+      return '已恢复任务'
+  }
+}
+
+export async function executeImageTaskRecovery({
+  task,
+  actions,
+  dialog,
+  notify
+}: {
+  task: AiImageSystemTaskDetail
+  actions: Pick<AiImageTasksViewModel['actions'], 'retryTask'>
+  dialog: {
+    showMessageBox: (options: {
+      type: 'warning'
+      title: string
+      message: string
+      detail: string
+      buttons: string[]
+      defaultId: number
+      cancelId: number
+    }) => Promise<{ response: number }>
+  }
+  notify: (message: string, type?: string) => void | Promise<void>
+}): Promise<void> {
+  if (task.recoveryAction === 'none') return
+
+  const confirmBillableRisk = task.recoveryAction === 'confirm_regenerate'
+  if (confirmBillableRisk) {
+    const { response } = await dialog.showMessageBox({
+      type: 'warning',
+      title: '确认重新生成',
+      message: '重新生成会创建新的供应商图片任务，可能产生新的图片费用。',
+      detail: `State: ${task.state}\nBilled: ${task.billed}\nError code: ${task.error?.code || '—'}`,
+      buttons: ['取消', '确认重新生成'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    if (response !== 1) return
+  }
+
+  const result = await actions.retryTask(task.taskId, confirmBillableRisk)
+  await notify(imageTaskRecoverySuccessMessage(task.recoveryAction, result), 'success')
 }
 
 export function imageTaskCancelSuccessMessage(task: AiImageTask): string {
@@ -135,26 +172,16 @@ export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
   }, [actions])
 
   const handleRetry = useCallback(async (task: AiImageSystemTaskDetail) => {
-    if (!IMAGE_TASK_RETRY_STATES.has(task.state)) return
-    const copy = imageTaskRetryConfirmation(task)
-    const { response } = await window.mulby.dialog.showMessageBox({
-      type: 'warning',
-      title: copy.title,
-      message: copy.message,
-      ...(copy.detail ? { detail: copy.detail } : {}),
-      buttons: ['取消', '确认重试'],
-      defaultId: 0,
-      cancelId: 0
-    })
-    if (response !== 1) return
+    if (!imageTaskRecoveryLabel(task.recoveryAction)) return
 
     setPendingAction('retry')
     try {
-      const result = await actions.retryTask(task.taskId, copy.highRisk)
-      window.mulby.notification.show(
-        imageTaskRetrySuccessMessage(result),
-        'success'
-      )
+      await executeImageTaskRecovery({
+        task,
+        actions,
+        dialog: window.mulby.dialog,
+        notify: (message, type) => window.mulby.notification.show(message, type)
+      })
     } catch {
       await handleImageTaskRetryFailure(
         actions,

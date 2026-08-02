@@ -21,11 +21,11 @@ import {
   retryImageTask
 } from '../components/ai-image-tasks/useAiImageTasksViewModel'
 import AiImageTasksView, {
+  executeImageTaskRecovery,
   imageTaskCancelConfirmation,
   imageTaskCancelSuccessMessage,
   handleImageTaskRetryFailure,
-  imageTaskRetryConfirmation,
-  imageTaskRetrySuccessMessage
+  imageTaskRecoverySuccessMessage
 } from '../components/AiImageTasksView'
 
 const summary: AiImageSystemTaskSummary = {
@@ -417,16 +417,60 @@ describe('AI image task center presentational UI', () => {
       '504',
       'revision 7',
       '来源 URL 不可用',
-      '解密失败',
-      '重试任务'
+      '解密失败'
     ]) {
       assert.match(html, new RegExp(label))
     }
     assert.match(html, /src="data:image\/webp;base64,preview-only"/)
     assert.doesNotMatch(html, /file:\/\//)
+    assert.doesNotMatch(html, />重试任务</)
     assert.doesNotMatch(html, />取消任务</)
     assert.match(html, /class="flex items-start gap-3 border-b[^"]*px-4 py-3/)
     assert.match(html, /class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3"/)
+  })
+
+  it('renders only the persisted download recovery action and recovery diagnostics', () => {
+    const html = renderToStaticMarkup(createElement(AiImageTaskDetail, {
+      task: {
+        ...detail,
+        state: 'failed',
+        recoveryAction: 'resume_download',
+        downloadAttempt: 3
+      },
+      events: [],
+      previews: {},
+      loading: false,
+      error: null,
+      pendingAction: null,
+      onCancel: () => {},
+      onRetry: () => {},
+      onLoadMoreEvents: () => {}
+    }))
+
+    assert.match(html, />重新下载</)
+    assert.doesNotMatch(html, />重试任务</)
+    assert.match(html, /下载尝试[\s\S]*>3</)
+    assert.match(html, /恢复动作[\s\S]*重新下载/)
+  })
+
+  it('renders no recovery button when the persisted action is none', () => {
+    const html = renderToStaticMarkup(createElement(AiImageTaskDetail, {
+      task: { ...detail, recoveryAction: 'none' },
+      events: [],
+      previews: {},
+      loading: false,
+      error: null,
+      pendingAction: null,
+      onCancel: () => {},
+      onRetry: () => {},
+      onLoadMoreEvents: () => {}
+    }))
+
+    assert.doesNotMatch(html, />重试任务</)
+    assert.doesNotMatch(html, />继续提交</)
+    assert.doesNotMatch(html, />继续查询</)
+    assert.doesNotMatch(html, />重新下载</)
+    assert.doesNotMatch(html, />重新生成</)
   })
 
   it('keeps the public summary visible when the full request cannot be decrypted', () => {
@@ -628,7 +672,7 @@ describe('AI image task center presentational UI', () => {
 })
 
 describe('AI image task center production action helpers', () => {
-  it('builds lifecycle-aware cancel and billable retry confirmation copy', () => {
+  it('builds lifecycle-aware cancellation confirmation copy', () => {
     assert.deepEqual(
       imageTaskCancelConfirmation({
         ...detail,
@@ -659,22 +703,98 @@ describe('AI image task center production action helpers', () => {
         detail: '请求可能已经到达供应商。'
       }
     )
-    assert.deepEqual(imageTaskRetryConfirmation(detail), {
-      highRisk: true,
-      title: '确认重试',
-      message: '当前任务存在计费不确定性，重试可能产生新的图片费用。',
-      detail: 'State: unknown\nBilled: unknown\nError code: submit_ambiguous'
+  })
+
+  it('uses original-task semantics without a dialog for safe recovery actions', async () => {
+    const retryCalls: Array<{ taskId: string; confirmBillableRisk?: boolean }> = []
+    const dialogCalls: unknown[] = []
+    const messages: string[] = []
+    for (const recoveryAction of [
+      'retry_pre_dispatch',
+      'resume_poll',
+      'resume_download'
+    ] as const) {
+      await executeImageTaskRecovery({
+        task: { ...detail, recoveryAction },
+        actions: {
+          retryTask: async (taskId, confirmBillableRisk) => {
+            retryCalls.push({ taskId, ...(confirmBillableRisk ? { confirmBillableRisk } : {}) })
+            return { task: summary, createdNewTask: false }
+          }
+        },
+        dialog: {
+          showMessageBox: async (options) => {
+            dialogCalls.push(options)
+            return { response: 1 }
+          }
+        },
+        notify: (nextMessage) => {
+          messages.push(nextMessage)
+        }
+      })
+    }
+
+    assert.deepEqual(dialogCalls, [])
+    assert.deepEqual(retryCalls, [
+      { taskId: summary.taskId },
+      { taskId: summary.taskId },
+      { taskId: summary.taskId }
+    ])
+    assert.deepEqual(messages, [
+      '已继续提交原任务',
+      '已继续查询原任务',
+      '已重新下载原任务'
+    ])
+  })
+
+  it('requires the exact warning before confirmed regeneration and does nothing when cancelled', async () => {
+    const retryCalls: Array<{ taskId: string; confirmBillableRisk?: boolean }> = []
+    const warningOptions: unknown[] = []
+    const messages: string[] = []
+    const task = { ...detail, recoveryAction: 'confirm_regenerate' as const }
+    const actions = {
+      retryTask: async (taskId: string, confirmBillableRisk?: boolean) => {
+        retryCalls.push({ taskId, ...(confirmBillableRisk ? { confirmBillableRisk } : {}) })
+        return { task: summary, createdNewTask: true }
+      }
+    }
+    const notify = (message: string): void => {
+      messages.push(message)
+    }
+
+    await executeImageTaskRecovery({
+      task,
+      actions,
+      dialog: {
+        showMessageBox: async (options) => {
+          warningOptions.push(options)
+          return { response: 0 }
+        }
+      },
+      notify
     })
-    assert.deepEqual(imageTaskRetryConfirmation({
-      ...detail,
-      state: 'failed',
-      billed: 'no',
-      error: { ...detail.error!, code: 'provider_unavailable', billed: 'no' }
-    }), {
-      highRisk: false,
-      title: '确认重试',
-      message: '重试可能产生新的图片费用。'
+    assert.deepEqual(retryCalls, [])
+    assert.deepEqual(warningOptions, [{
+      type: 'warning',
+      title: '确认重新生成',
+      message: '重新生成会创建新的供应商图片任务，可能产生新的图片费用。',
+      detail: 'State: unknown\nBilled: unknown\nError code: submit_ambiguous',
+      buttons: ['取消', '确认重新生成'],
+      defaultId: 0,
+      cancelId: 0
+    }])
+
+    await executeImageTaskRecovery({
+      task,
+      actions,
+      dialog: { showMessageBox: async () => ({ response: 1 }) },
+      notify
     })
+    assert.deepEqual(retryCalls, [{
+      taskId: summary.taskId,
+      confirmBillableRisk: true
+    }])
+    assert.deepEqual(messages, ['已创建重新生成任务'])
   })
 
   it('refreshes list and detail before reporting a retry failure without asserting stale state', async () => {
@@ -704,15 +824,23 @@ describe('AI image task center production action helpers', () => {
     assert.doesNotMatch(notifications[0]?.message || '', /原任务保持不变/)
   })
 
-  it('reports whether retry created a task or resumed the original task', () => {
-    assert.equal(imageTaskRetrySuccessMessage({
+  it('reports recovery success by action and whether regeneration created a new task', () => {
+    assert.equal(imageTaskRecoverySuccessMessage('retry_pre_dispatch', {
+      task: summary,
+      createdNewTask: false
+    }), '已继续提交原任务')
+    assert.equal(imageTaskRecoverySuccessMessage('resume_poll', {
+      task: summary,
+      createdNewTask: false
+    }), '已继续查询原任务')
+    assert.equal(imageTaskRecoverySuccessMessage('resume_download', {
+      task: summary,
+      createdNewTask: false
+    }), '已重新下载原任务')
+    assert.equal(imageTaskRecoverySuccessMessage('confirm_regenerate', {
       task: summary,
       createdNewTask: true
-    }), '已创建重试任务')
-    assert.equal(imageTaskRetrySuccessMessage({
-      task: { ...summary, state: 'running' },
-      createdNewTask: false
-    }), '已恢复任务')
+    }), '已创建重新生成任务')
   })
 
   it('reports provider and local cancellation scopes separately', () => {
