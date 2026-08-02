@@ -67,6 +67,8 @@ const summary: AiImageSystemTaskSummary = {
     httpStatus: 504
   },
   billed: 'unknown',
+  downloadAttempt: 0,
+  recoveryAction: 'none',
   createdAt: '2026-08-01T09:00:00.000Z',
   updatedAt: '2026-08-01T09:06:00.000Z',
   ownerPluginId: 'plugin.tech-manga',

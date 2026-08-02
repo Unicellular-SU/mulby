@@ -43,6 +43,8 @@ function systemTaskSummary(
     progress: 0.2,
     artifacts: [baseArtifact],
     billed: 'no',
+    downloadAttempt: 0,
+    recoveryAction: 'none',
     createdAt: '2026-08-01T00:00:00.000Z',
     updatedAt: '2026-08-01T00:00:01.000Z',
     ownerPluginId: 'plugin.example',

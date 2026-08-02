@@ -124,6 +124,8 @@ describe('legacy image facade', () => {
           state: 'completed',
           revision: 1,
           billed: 'yes',
+          downloadAttempt: 0,
+          recoveryAction: 'none',
           artifacts: Array.from({ length: 5 }, (_, index) => ({
             artifactId: `artifact-${index}`,
             attachmentId: `attachment-${index}`,

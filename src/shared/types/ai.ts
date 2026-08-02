@@ -626,6 +626,23 @@ export interface AiImageTaskError {
   details?: Record<string, unknown>
 }
 
+export type AiImageRecoveryAction =
+  | 'retry_pre_dispatch'
+  | 'resume_poll'
+  | 'resume_download'
+  | 'confirm_regenerate'
+  | 'none'
+
+export interface AiImageOperationErrorPayload {
+  message: string
+  code: AiImageTaskErrorCode
+  phase: AiImageTaskError['phase']
+  taskId: string
+  retryable: boolean
+  billed: 'yes' | 'no' | 'unknown'
+  recoveryAction: AiImageRecoveryAction
+}
+
 export interface AiImageTask {
   taskId: string
   clientTag?: string
@@ -637,6 +654,8 @@ export interface AiImageTask {
   error?: AiImageTaskError
   usage?: AiImageUsage
   billed: 'yes' | 'no' | 'unknown'
+  downloadAttempt: number
+  recoveryAction: AiImageRecoveryAction
   retryOf?: string
   cancellation?: {
     scope: 'provider' | 'local'
@@ -658,7 +677,14 @@ export interface AiImageTaskEvent {
   eventId: string
   taskId: string
   revision: number
-  type: 'state_changed' | 'progress' | 'preview' | 'artifact_ready' | 'warning' | 'terminal'
+  type:
+    | 'state_changed'
+    | 'progress'
+    | 'preview'
+    | 'artifact_ready'
+    | 'warning'
+    | 'output_refreshed'
+    | 'terminal'
   state: AiImageTaskState
   progress?: number
   preview?: AiImagePreview

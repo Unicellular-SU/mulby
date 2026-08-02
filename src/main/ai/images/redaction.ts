@@ -5,7 +5,7 @@ import type {
 
 const REDACTED = '[redacted]'
 const SENSITIVE_KEY =
-  /authorization|cookie|multipart|api[-_]?key|token|secret|password|credential|prompt|request|profile.*snapshot|provider.*task.*id|provider.*handle|remote.*handle/i
+  /authorization|cookie|multipart|api[-_]?key|token|secret|password|credential|prompt|request|profile.*snapshot|provider.*task.*id|provider.*handle|remote.*handle|result.*url|output.*url/i
 const IMAGE_KEY = /image|base64|b64|bytes|buffer/i
 
 function redactUrl(value: string): string {
@@ -71,6 +71,7 @@ export interface ImageTaskDiagnosticInput {
     revision: number
     progress?: number
     pollAttempt?: number
+    downloadAttempt?: number
     billed?: 'yes' | 'no' | 'unknown'
     createdAt: number
     updatedAt: number
@@ -160,6 +161,7 @@ export function buildImageTaskDiagnostic(
     revision: task.revision,
     progress: task.progress,
     pollAttempt: task.pollAttempt,
+    downloadAttempt: task.downloadAttempt,
     billed: task.billed,
     capabilitySources: input.capabilitySources,
     timing: {

@@ -28,6 +28,8 @@ function task(
     revision: 0,
     artifacts: [],
     billed: 'no',
+    downloadAttempt: 0,
+    recoveryAction: 'none',
     createdAt: now,
     updatedAt: now
   }

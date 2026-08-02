@@ -64,6 +64,7 @@ export interface ImageTaskRecord extends ImageTaskInsert {
   nextPollAt?: number
   pollAttempt: number
   submitAttempt: number
+  downloadAttempt: number
   reconcileStartedAt?: number
   billed: 'yes' | 'no' | 'unknown'
   cancellationJson?: string
@@ -217,6 +218,7 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     binding_id TEXT,
     correlation_id TEXT NOT NULL,
     submit_attempt INTEGER NOT NULL DEFAULT 0,
+    download_attempt INTEGER NOT NULL DEFAULT 0,
     reconcile_started_at INTEGER,
     resolution_diagnostic_json TEXT,
     input_links_migrated INTEGER NOT NULL DEFAULT 0,
@@ -410,6 +412,7 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
     nextPollAt: optionalNumber(row.next_poll_at),
     pollAttempt: Number(row.poll_attempt),
     submitAttempt: Number(row.submit_attempt || 0),
+    downloadAttempt: Number(row.download_attempt || 0),
     reconcileStartedAt: optionalNumber(row.reconcile_started_at),
     billed: String(row.billed) as ImageTaskRecord['billed'],
     retryOf:
@@ -576,6 +579,11 @@ export class ImageTaskStore {
     if (!columns.includes('submit_attempt')) {
       this.db.exec(
         'ALTER TABLE ai_image_tasks ADD COLUMN submit_attempt INTEGER NOT NULL DEFAULT 0'
+      )
+    }
+    if (!columns.includes('download_attempt')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN download_attempt INTEGER NOT NULL DEFAULT 0'
       )
     }
     if (!columns.includes('reconcile_started_at')) {
@@ -980,6 +988,33 @@ export class ImageTaskStore {
     return Number(result.changes || 0) === 1
   }
 
+  incrementDownloadAttempt(
+    taskId: string,
+    expectedAttempt: number
+  ): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE ai_image_tasks
+         SET download_attempt = download_attempt + 1, updated_at = ?
+         WHERE task_id = ?
+           AND state = 'downloading'
+           AND download_attempt = ?`
+      )
+      .run(this.now(), taskId, expectedAttempt)
+    return Number(result.changes || 0) === 1
+  }
+
+  hasEventType(taskId: string, type: AiImageTaskEvent['type']): boolean {
+    return Boolean(
+      this.db
+        .prepare(
+          `SELECT event_id FROM ai_image_task_events
+           WHERE task_id = ? AND type = ? LIMIT 1`
+        )
+        .get(taskId, type)
+    )
+  }
+
   transition(
     taskId: string,
     fromStates: AiImageTaskState[],
@@ -1147,7 +1182,7 @@ export class ImageTaskStore {
   publishEvent(
     taskId: string,
     input: {
-      type: 'progress' | 'preview' | 'warning'
+      type: 'progress' | 'preview' | 'warning' | 'output_refreshed'
       progress?: number
       preview?: AiImageTaskEvent['preview']
       error?: AiImageTaskError

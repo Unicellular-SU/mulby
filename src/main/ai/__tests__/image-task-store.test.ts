@@ -349,7 +349,8 @@ describe('ImageTaskStore', () => {
       'submit_attempt',
       'reconcile_started_at',
       'resolution_diagnostic_json',
-      'output_sources_encrypted'
+      'output_sources_encrypted',
+      'download_attempt'
     ]) {
       assert.equal(columns.includes(column), true, column)
     }
@@ -357,8 +358,20 @@ describe('ImageTaskStore', () => {
     assert.equal(record?.state, 'unknown')
     assert.equal(record?.correlationId, 'legacy-task')
     assert.equal(record?.submitAttempt, 0)
+    assert.equal(record?.downloadAttempt, 0)
     assert.equal(record?.reconcileStartedAt, undefined)
     assert.equal(record?.outputSourcesEncrypted, undefined)
+
+    assert.equal(
+      store.transition('legacy-task', ['unknown'], { state: 'downloading' }),
+      true
+    )
+    assert.equal(store.incrementDownloadAttempt('legacy-task', 0), true)
+    assert.equal(store.incrementDownloadAttempt('legacy-task', 0), false)
+    assert.equal(store.get('legacy-task')?.downloadAttempt, 1)
+
+    store.publishEvent('legacy-task', { type: 'output_refreshed' })
+    assert.equal(store.hasEventType('legacy-task', 'output_refreshed'), true)
 
     store.setOutputSources('legacy-task', Buffer.from('encrypted-urls'))
     assert.equal(

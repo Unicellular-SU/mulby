@@ -1481,6 +1481,8 @@ export class ImageTaskService {
       })),
       error: parseJson<AiImageTaskError>(record.errorJson),
       billed: record.billed,
+      downloadAttempt: record.downloadAttempt,
+      recoveryAction: 'none',
       retryOf: record.retryOf,
       cancellation: parseJson(record.cancellationJson),
       usage: parseJson(record.usageJson),
