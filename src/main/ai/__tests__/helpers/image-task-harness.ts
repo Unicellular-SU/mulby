@@ -52,6 +52,14 @@ interface HarnessOptions {
   attachmentBytes?: Buffer
   maxBytesPerImage?: number
   submissionSafety?: 'lookup' | 'idempotency' | 'none'
+  now?: () => number
+  heartbeatTimer?: {
+    setInterval(
+      callback: () => void,
+      intervalMs: number
+    ): { unref?(): void }
+    clearInterval(handle: { unref?(): void }): void
+  }
 }
 
 class HarnessAttachmentStore implements AttachmentStoreLike {
@@ -172,7 +180,7 @@ function buildHarness(
       failedPersistAttempts: new Set()
     }
   const { db, codec, attachmentStore } = shared
-  const store = new ImageTaskStore(db)
+  const store = new ImageTaskStore(db, { now: options.now })
   db.prepare(
     `INSERT OR IGNORE INTO ai_attachments (
       attachment_id, owner_plugin_id, relative_path, mime_type, size,
@@ -326,6 +334,10 @@ function buildHarness(
       shared.taskCounter.value += 1
       return `task-${shared.taskCounter.value}`
     },
+    now: options.now,
+    ...(options.heartbeatTimer
+      ? { heartbeatTimer: options.heartbeatTimer }
+      : {}),
     resolveExecution: () => execution,
     executeSubmit: async (_plan, context) => {
       controls.submitCalls += 1

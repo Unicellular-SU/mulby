@@ -84,6 +84,18 @@ export type ImageTaskLifecycleResult =
   | { state: 'cancelled' }
   | { state: 'failed'; error?: AiImageTaskError }
 
+export interface ImageTaskHeartbeatHandle {
+  unref?(): void
+}
+
+export interface ImageTaskHeartbeatTimer {
+  setInterval(
+    callback: () => void,
+    intervalMs: number
+  ): ImageTaskHeartbeatHandle
+  clearInterval(handle: ImageTaskHeartbeatHandle): void
+}
+
 export interface ImageTaskServiceDependencies {
   store: ImageTaskStore
   codec: ImageSecretCodec
@@ -151,7 +163,15 @@ export interface ImageTaskServiceDependencies {
   artifactTempDir?: string
   randomId?: () => string
   now?: () => number
+  heartbeatTimer?: ImageTaskHeartbeatTimer
   eventHub?: ImageEventHub
+}
+
+const SYSTEM_HEARTBEAT_TIMER: ImageTaskHeartbeatTimer = {
+  setInterval: (callback, intervalMs) => setInterval(callback, intervalMs),
+  clearInterval: (handle) => {
+    clearInterval(handle as ReturnType<typeof setInterval>)
+  }
 }
 
 const TERMINAL_STATES = new Set<AiImageTaskState>([
@@ -231,6 +251,7 @@ function toIso(value?: number): string | undefined {
 export class ImageTaskService {
   private readonly randomId: () => string
   private readonly now: () => number
+  private readonly heartbeatTimer: ImageTaskHeartbeatTimer
   private readonly submissionLocks = new Map<string, Promise<void>>()
   private readonly pendingHandles = new Map<
     string,
@@ -245,6 +266,7 @@ export class ImageTaskService {
   constructor(private readonly deps: ImageTaskServiceDependencies) {
     this.randomId = deps.randomId || randomUUID
     this.now = deps.now || Date.now
+    this.heartbeatTimer = deps.heartbeatTimer || SYSTEM_HEARTBEAT_TIMER
     if (deps.eventHub) {
       deps.store.setEventListener((owner, event, clientTag) => {
         deps.eventHub?.emit(owner, event, clientTag)
@@ -861,7 +883,7 @@ export class ImageTaskService {
     }
     const controller = containsUrl ? new AbortController() : undefined
     const heartbeat = leaseId
-      ? setInterval(() => {
+      ? this.heartbeatTimer.setInterval(() => {
           if (!this.deps.store.renewDownloadLease(record.taskId, leaseId!)) {
             controller?.abort()
           }
@@ -941,7 +963,7 @@ export class ImageTaskService {
         }
       }
     } finally {
-      if (heartbeat) clearInterval(heartbeat)
+      if (heartbeat) this.heartbeatTimer.clearInterval(heartbeat)
       if (controller && this.activeDownloads.get(record.taskId) === controller) {
         this.activeDownloads.delete(record.taskId)
       }

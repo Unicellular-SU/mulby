@@ -2,6 +2,56 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createImageTaskHarness } from './helpers/image-task-harness'
 
+class ManualHeartbeatClock {
+  private current = 0
+  private readonly intervals = new Map<
+    { unref(): void },
+    { callback: () => void; intervalMs: number; nextAt: number }
+  >()
+  readonly scheduledIntervals: number[] = []
+  heartbeatRuns = 0
+  clearedIntervals = 0
+
+  readonly now = (): number => this.current
+
+  readonly heartbeatTimer = {
+    setInterval: (callback: () => void, intervalMs: number) => {
+      const handle = { unref() {} }
+      this.scheduledIntervals.push(intervalMs)
+      this.intervals.set(handle, {
+        callback,
+        intervalMs,
+        nextAt: this.current + intervalMs
+      })
+      return handle
+    },
+    clearInterval: (handle: { unref?(): void }) => {
+      if (this.intervals.delete(handle as { unref(): void })) {
+        this.clearedIntervals += 1
+      }
+    }
+  }
+
+  advanceBy(milliseconds: number): void {
+    const target = this.current + milliseconds
+    while (true) {
+      let nextAt = Number.POSITIVE_INFINITY
+      for (const interval of this.intervals.values()) {
+        nextAt = Math.min(nextAt, interval.nextAt)
+      }
+      if (nextAt > target) break
+      this.current = nextAt
+      for (const interval of [...this.intervals.values()]) {
+        if (interval.nextAt !== nextAt) continue
+        interval.nextAt += interval.intervalMs
+        this.heartbeatRuns += 1
+        interval.callback()
+      }
+    }
+    this.current = target
+  }
+}
+
 describe('image task lifecycle', () => {
   it('retains encrypted final output URLs after artifacts complete', async () => {
     const harness = createImageTaskHarness()
@@ -773,6 +823,198 @@ describe('image task lifecycle', () => {
     await Promise.all([first, second])
     assert.equal(harness.store.listArtifacts(task.taskId).length, 0)
     assert.equal(harness.store.get(task.taskId)?.state, 'cancelled')
+  })
+
+  it('renews an active URL lease beyond 60 seconds and keeps a contender busy', async () => {
+    const clock = new ManualHeartbeatClock()
+    const harness = createImageTaskHarness({
+      now: clock.now,
+      heartbeatTimer: clock.heartbeatTimer
+    })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ url: 'https://cdn.example/slow.png' }]
+          })
+        )
+      }),
+      true
+    )
+    let started!: () => void
+    const persistenceStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    let release!: () => void
+    const persistenceReleased = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    harness.onPersistOutput = async () => {
+      started()
+      await persistenceReleased
+      return {
+        artifactId: 'artifact-slow',
+        attachmentId: 'attachment-slow',
+        mimeType: 'image/png',
+        size: 1,
+        sha256: 'slow-hash',
+        createdAt: new Date(clock.now()).toISOString()
+      }
+    }
+
+    const owner = harness.service.processPendingTask(task.taskId)
+    await persistenceStarted
+    try {
+      assert.deepEqual(clock.scheduledIntervals, [20_000])
+      const claimed = harness.store.get(task.taskId)
+      assert.ok(claimed?.downloadLeaseId)
+      assert.equal(claimed.downloadLeaseExpiresAt, 60_000)
+
+      clock.advanceBy(61_000)
+      const renewed = harness.store.get(task.taskId)
+      assert.equal(clock.heartbeatRuns, 3)
+      assert.equal(renewed?.downloadLeaseExpiresAt, 120_000)
+
+      const contender = harness.restart()
+      await contender.service.processPendingTask(task.taskId)
+      const stillOwned = harness.store.get(task.taskId)
+      assert.equal(contender.persistOutputCalls, 0)
+      assert.equal(stillOwned?.state, 'downloading')
+      assert.equal(stillOwned?.downloadLeaseId, claimed.downloadLeaseId)
+      assert.equal(stillOwned?.downloadLeaseExpiresAt, 120_000)
+      assert.equal(stillOwned?.downloadAttempt, 1)
+    } finally {
+      release()
+      await owner
+    }
+
+    const completed = harness.store.get(task.taskId)
+    assert.equal(completed?.state, 'completed')
+    assert.equal(completed?.downloadLeaseId, undefined)
+    assert.equal(completed?.downloadLeaseExpiresAt, undefined)
+    assert.equal(clock.clearedIntervals, 1)
+  })
+
+  it('aborts and fences a URL worker after lease renewal loses ownership', async () => {
+    const clock = new ManualHeartbeatClock()
+    const harness = createImageTaskHarness({
+      now: clock.now,
+      heartbeatTimer: clock.heartbeatTimer
+    })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ url: 'https://cdn.example/fenced.png' }]
+          })
+        )
+      }),
+      true
+    )
+    let started!: () => void
+    const persistenceStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    let activeSignal: AbortSignal | undefined
+    harness.onPersistOutput = async ({ signal }) => {
+      activeSignal = signal
+      started()
+      await new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'))
+        })
+      })
+      throw new Error('unreachable')
+    }
+
+    const owner = harness.service.processPendingTask(task.taskId)
+    await persistenceStarted
+    const originalLeaseId = harness.store.get(task.taskId)?.downloadLeaseId
+    assert.ok(originalLeaseId)
+    harness.db
+      .prepare(
+        `UPDATE ai_image_tasks
+         SET download_lease_id = ?, download_lease_expires_at = ?
+         WHERE task_id = ? AND download_lease_id = ?`
+      )
+      .run('replacement-owner', 60_000, task.taskId, originalLeaseId)
+
+    clock.advanceBy(20_000)
+    await owner
+
+    const fenced = harness.store.get(task.taskId)
+    assert.equal(activeSignal?.aborted, true)
+    assert.equal(fenced?.state, 'downloading')
+    assert.equal(fenced?.downloadLeaseId, 'replacement-owner')
+    assert.equal(fenced?.downloadLeaseExpiresAt, 60_000)
+    assert.equal(fenced?.completedAt, undefined)
+    assert.equal(harness.store.listArtifacts(task.taskId).length, 0)
+    assert.equal(clock.clearedIntervals, 1)
+  })
+
+  it('completes existing artifacts through the service only after a lease is stale', async () => {
+    const clock = new ManualHeartbeatClock()
+    const harness = createImageTaskHarness({ now: clock.now })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ url: 'https://cdn.example/existing.png' }]
+          })
+        )
+      }),
+      true
+    )
+    harness.store.addArtifact({
+      taskId: task.taskId,
+      artifactId: 'artifact-existing',
+      attachmentId: 'attachment-existing',
+      relativePath: 'attachment-existing',
+      mimeType: 'image/png',
+      size: 1,
+      sha256: 'existing-hash',
+      createdAt: new Date(clock.now()).toISOString()
+    })
+    assert.deepEqual(
+      harness.store.claimDownloadPass(task.taskId, 'active-owner'),
+      { kind: 'claimed', downloadAttempt: 1 }
+    )
+
+    const restarted = harness.restart()
+    await restarted.service.processPendingTask(task.taskId)
+    const active = harness.store.get(task.taskId)
+    assert.equal(active?.state, 'downloading')
+    assert.equal(active?.downloadLeaseId, 'active-owner')
+    assert.equal(active?.downloadLeaseExpiresAt, 60_000)
+
+    clock.advanceBy(60_001)
+    await restarted.service.processPendingTask(task.taskId)
+    const completed = harness.store.get(task.taskId)
+    assert.equal(completed?.state, 'completed')
+    assert.equal(completed?.resultUrlEncrypted, undefined)
+    assert.equal(completed?.downloadLeaseId, undefined)
+    assert.equal(completed?.downloadLeaseExpiresAt, undefined)
   })
 
   it('does not start a fourth automatic URL download pass after restart', async () => {
