@@ -24,8 +24,9 @@ import {
   type AiImageTasksViewModel
 } from './ai-image-tasks/useAiImageTasksViewModel'
 
-interface AiImageTasksViewProps {
+export interface AiImageTasksViewProps {
   onBack: () => void
+  useViewModel?: () => AiImageTasksViewModel
 }
 
 export function imageTaskCancelConfirmation(
@@ -135,8 +136,11 @@ export async function handleImageTaskRetryFailure(
   await notify('重试图片任务失败，已尝试刷新任务状态', 'error')
 }
 
-export default function AiImageTasksView({ onBack }: AiImageTasksViewProps) {
-  const viewModel = useAiImageTasksViewModel()
+export default function AiImageTasksView({
+  onBack,
+  useViewModel = useAiImageTasksViewModel
+}: AiImageTasksViewProps) {
+  const viewModel = useViewModel()
   const { list, selection, detail, exportState, actions } = viewModel
   const [pendingAction, setPendingAction] = useState<'cancel' | 'retry' | null>(null)
   const exportTriggerRef = useRef<HTMLButtonElement>(null)

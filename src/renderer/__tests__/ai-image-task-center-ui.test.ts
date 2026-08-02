@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { createElement } from 'react'
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { Window } from 'happy-dom'
 import type {
   AiImageSystemTaskDetail,
   AiImageSystemTaskEvent,
   AiImageSystemTaskSummary,
+  AiImageTask,
   AiImageTaskExportRequest
 } from '../../shared/types/ai'
 import { AiImageTaskDetail } from '../components/ai-image-tasks/AiImageTaskDetail'
@@ -18,7 +21,8 @@ import { AiImageTaskList } from '../components/ai-image-tasks/AiImageTaskList'
 import {
   cancelImageTask,
   exportImageTasks,
-  retryImageTask
+  retryImageTask,
+  type AiImageTasksViewModel
 } from '../components/ai-image-tasks/useAiImageTasksViewModel'
 import AiImageTasksView, {
   executeImageTaskRecovery,
@@ -27,6 +31,8 @@ import AiImageTasksView, {
   handleImageTaskRetryFailure,
   imageTaskRecoverySuccessMessage
 } from '../components/AiImageTasksView'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const summary: AiImageSystemTaskSummary = {
   taskId: 'task-visible-001',
@@ -163,6 +169,208 @@ function renderImageTasksView(): string {
       delete (globalThis as { document?: unknown }).document
     }
   }
+}
+
+type RecoveryRetry = (
+  taskId: string,
+  confirmBillableRisk?: boolean
+) => Promise<{ task: AiImageTask; createdNewTask: boolean }>
+
+function recoveryDetail(
+  taskId: string,
+  recoveryAction: AiImageSystemTaskDetail['recoveryAction']
+): AiImageSystemTaskDetail {
+  return {
+    ...detail,
+    taskId,
+    clientTag: taskId,
+    state: 'failed',
+    recoveryAction,
+    error: {
+      code: 'provider_unavailable',
+      phase: 'poll',
+      message: 'recoverable failure',
+      retryable: true,
+      billed: 'no'
+    }
+  }
+}
+
+function createRecoveryViewModel(
+  tasks: AiImageSystemTaskDetail[],
+  initialTaskId: string,
+  retryTask: RecoveryRetry
+): { useViewModel: () => AiImageTasksViewModel; selectTask: (taskId: string) => void } {
+  let selectedTaskId = initialTaskId
+  const selectTask = (taskId: string): void => {
+    selectedTaskId = taskId
+  }
+  const actions: AiImageTasksViewModel['actions'] = {
+    setGroup: () => {},
+    setQuery: () => {},
+    refresh: async () => {},
+    loadMore: async () => {},
+    selectTask: (taskId) => {
+      selectedTaskId = taskId || ''
+    },
+    loadMoreEvents: async () => {},
+    cancelTask: async () => tasks[0],
+    retryTask,
+    openExport: () => {},
+    closeExport: () => {},
+    previewExport: async () => {
+      throw new Error('previewExport should not be called by recovery controls')
+    },
+    exportArchive: async () => {
+      throw new Error('exportArchive should not be called by recovery controls')
+    }
+  }
+  return {
+    useViewModel: () => ({
+      list: {
+        tasks,
+        loading: false,
+        error: null,
+        group: 'all',
+        query: '',
+        degraded: false
+      },
+      selection: {
+        taskIds: new Set<string>(),
+        toggle: () => {},
+        togglePage: () => {},
+        clear: () => {}
+      },
+      detail: {
+        task: tasks.find((task) => task.taskId === selectedTaskId) || null,
+        events: [],
+        previews: {},
+        loading: false,
+        error: null
+      },
+      exportState: {
+        open: false,
+        initialScope: 'all',
+        preview: null,
+        loading: false,
+        error: null
+      },
+      actions
+    }),
+    selectTask
+  }
+}
+
+async function renderRecoveryView(
+  useViewModel: () => AiImageTasksViewModel
+): Promise<{ root: Root; container: HTMLDivElement }> {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  await act(async () => {
+    root.render(createElement(AiImageTasksView, {
+      onBack: () => {},
+      useViewModel
+    }))
+  })
+  return { root, container }
+}
+
+async function rerenderRecoveryView(
+  renderer: { root: Root },
+  useViewModel: () => AiImageTasksViewModel
+): Promise<void> {
+  await act(async () => {
+    renderer.root.render(createElement(AiImageTasksView, {
+      onBack: () => {},
+      useViewModel
+    }))
+  })
+}
+
+async function unmountRecoveryView(
+  renderer: { root: Root; container: HTMLDivElement }
+): Promise<void> {
+  await act(async () => {
+    renderer.root.unmount()
+  })
+  renderer.container.remove()
+}
+
+function findRecoveryButtons(
+  renderer: { container: HTMLDivElement },
+  label: string
+): HTMLButtonElement[] {
+  return [...renderer.container.querySelectorAll('button')]
+    .filter((button) => button.textContent === label)
+}
+
+function findRecoveryButtonContaining(
+  renderer: { container: HTMLDivElement },
+  text: string
+): HTMLButtonElement | undefined {
+  return [...renderer.container.querySelectorAll('button')]
+    .find((button) => button.textContent?.includes(text))
+}
+
+function clickRecoveryButton(button: HTMLButtonElement): void {
+  button.click()
+}
+
+function nextMicrotasks(): Promise<void> {
+  return Promise.resolve().then(() => Promise.resolve())
+}
+
+function withRecoveryWindow(
+  dialog: { showMessageBox: (options: unknown) => Promise<{ response: number }> },
+  run: () => Promise<void>
+): Promise<void> {
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const htmlElementDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement')
+  const nodeDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Node')
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const eventDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Event')
+  const mouseEventDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'MouseEvent')
+  const browserWindow = new Window()
+  Object.assign(browserWindow, {
+    mulby: {
+      dialog,
+      notification: { show: () => {} },
+      ai: { images: { tasks: {}, systemTasks: {} } }
+    }
+  })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: browserWindow
+  })
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    writable: true,
+    value: browserWindow.document
+  })
+  Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: browserWindow.HTMLElement })
+  Object.defineProperty(globalThis, 'Node', { configurable: true, value: browserWindow.Node })
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: browserWindow.navigator })
+  Object.defineProperty(globalThis, 'Event', { configurable: true, value: browserWindow.Event })
+  Object.defineProperty(globalThis, 'MouseEvent', { configurable: true, value: browserWindow.MouseEvent })
+  return run().finally(() => {
+    if (windowDescriptor) Object.defineProperty(globalThis, 'window', windowDescriptor)
+    else delete (globalThis as { window?: unknown }).window
+    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
+    else delete (globalThis as { document?: unknown }).document
+    if (htmlElementDescriptor) Object.defineProperty(globalThis, 'HTMLElement', htmlElementDescriptor)
+    else delete (globalThis as { HTMLElement?: unknown }).HTMLElement
+    if (nodeDescriptor) Object.defineProperty(globalThis, 'Node', nodeDescriptor)
+    else delete (globalThis as { Node?: unknown }).Node
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+    else delete (globalThis as { navigator?: unknown }).navigator
+    if (eventDescriptor) Object.defineProperty(globalThis, 'Event', eventDescriptor)
+    else delete (globalThis as { Event?: unknown }).Event
+    if (mouseEventDescriptor) Object.defineProperty(globalThis, 'MouseEvent', mouseEventDescriptor)
+    else delete (globalThis as { MouseEvent?: unknown }).MouseEvent
+  })
 }
 
 class FakeModalDocument {
@@ -668,6 +876,185 @@ describe('AI image task center presentational UI', () => {
     ].join('\n')
 
     assert.doesNotMatch(html, /删除历史|批量删除|清理记录|视频|音频/)
+  })
+})
+
+describe('AI image task center recovery button interactions', () => {
+  it('clicks each safe action through the rendered view without opening a dialog', async () => {
+    const retryCalls: Array<[taskId: string, confirmBillableRisk: boolean | undefined]> = []
+    const dialogCalls: unknown[] = []
+    await withRecoveryWindow({
+      showMessageBox: async (options) => {
+        dialogCalls.push(options)
+        return { response: 1 }
+      }
+    }, async () => {
+      for (const [recoveryAction, label] of [
+        ['retry_pre_dispatch', '继续提交'],
+        ['resume_poll', '继续查询'],
+        ['resume_download', '重新下载']
+      ] as const) {
+        const task = recoveryDetail(`safe-${recoveryAction}`, recoveryAction)
+        const model = createRecoveryViewModel([task], task.taskId, async (taskId, confirmBillableRisk) => {
+          retryCalls.push([taskId, confirmBillableRisk])
+          return { task, createdNewTask: false }
+        })
+        const renderer = await renderRecoveryView(model.useViewModel)
+        const buttons = findRecoveryButtons(renderer, label)
+        assert.equal(buttons.length, 1)
+        await act(async () => {
+          clickRecoveryButton(buttons[0])
+          await nextMicrotasks()
+        })
+        await unmountRecoveryView(renderer)
+      }
+    })
+
+    assert.deepEqual(dialogCalls, [])
+    assert.deepEqual(retryCalls, [
+      ['safe-retry_pre_dispatch', false],
+      ['safe-resume_poll', false],
+      ['safe-resume_download', false]
+    ])
+  })
+
+  it('wires the rendered regeneration button through the exact confirmation dialog', async () => {
+    const retryCalls: Array<{ taskId: string; confirmBillableRisk?: boolean }> = []
+    const dialogCalls: unknown[] = []
+    let response = 0
+    const task = recoveryDetail('confirm-selected-task', 'confirm_regenerate')
+    const model = createRecoveryViewModel([task], task.taskId, async (taskId, confirmBillableRisk) => {
+      retryCalls.push({ taskId, ...(confirmBillableRisk ? { confirmBillableRisk } : {}) })
+      return { task, createdNewTask: true }
+    })
+    let renderer!: { root: Root; container: HTMLDivElement }
+
+    await withRecoveryWindow({
+      showMessageBox: async (options) => {
+        dialogCalls.push(options)
+        return { response }
+      }
+    }, async () => {
+      renderer = await renderRecoveryView(model.useViewModel)
+      await act(async () => {
+        clickRecoveryButton(findRecoveryButtons(renderer, '重新生成')[0])
+        await nextMicrotasks()
+      })
+      await unmountRecoveryView(renderer)
+      assert.deepEqual(retryCalls, [])
+      assert.deepEqual(dialogCalls, [{
+        type: 'warning',
+        title: '确认重新生成',
+        message: '重新生成会创建新的供应商图片任务，可能产生新的图片费用。',
+        detail: 'State: failed\nBilled: unknown\nError code: provider_unavailable',
+        buttons: ['取消', '确认重新生成'],
+        defaultId: 0,
+        cancelId: 0
+      }])
+
+      await unmountRecoveryView(renderer)
+      response = 1
+      renderer = await renderRecoveryView(model.useViewModel)
+      const confirmedButton = findRecoveryButtons(renderer, '重新生成')[0]
+      assert.ok(confirmedButton)
+      await act(async () => {
+        clickRecoveryButton(confirmedButton)
+        await nextMicrotasks()
+      })
+    })
+
+    assert.deepEqual(retryCalls, [{
+      taskId: 'confirm-selected-task',
+      confirmBillableRisk: true
+    }])
+  })
+
+  it('disables the rendered recovery control and prevents duplicate actions while pending', async () => {
+    let resolveRetry!: (value: { task: AiImageTask; createdNewTask: boolean }) => void
+    const retryPromise = new Promise<{ task: AiImageTask; createdNewTask: boolean }>((resolve) => {
+      resolveRetry = resolve
+    })
+    const retryCalls: string[] = []
+    const task = recoveryDetail('pending-selected-task', 'resume_poll')
+    const model = createRecoveryViewModel([task], task.taskId, async (taskId) => {
+      retryCalls.push(taskId)
+      return retryPromise
+    })
+    let renderer!: { root: Root; container: HTMLDivElement }
+
+    await withRecoveryWindow({ showMessageBox: async () => ({ response: 1 }) }, async () => {
+      renderer = await renderRecoveryView(model.useViewModel)
+      await act(async () => {
+        clickRecoveryButton(findRecoveryButtons(renderer, '继续查询')[0])
+      })
+      const pendingButton = findRecoveryButtons(renderer, '处理中…')[0]
+      assert.equal(pendingButton.disabled, true)
+      clickRecoveryButton(pendingButton)
+      assert.deepEqual(retryCalls, ['pending-selected-task'])
+
+      await act(async () => {
+        resolveRetry({ task, createdNewTask: false })
+        await nextMicrotasks()
+      })
+      await unmountRecoveryView(renderer)
+    })
+  })
+
+  it('keeps a pending selected task recovery bound to its original task after a task switch', async () => {
+    let resolveDialog!: (value: { response: number }) => void
+    const dialogPromise = new Promise<{ response: number }>((resolve) => {
+      resolveDialog = resolve
+    })
+    const retryCalls: Array<{ taskId: string; confirmBillableRisk?: boolean }> = []
+    const taskA = recoveryDetail('task-selected-a', 'confirm_regenerate')
+    const taskB = recoveryDetail('task-selected-b', 'resume_download')
+    const model = createRecoveryViewModel([taskA, taskB], taskA.taskId, async (taskId, confirmBillableRisk) => {
+      retryCalls.push({ taskId, ...(confirmBillableRisk ? { confirmBillableRisk } : {}) })
+      return { task: taskA, createdNewTask: true }
+    })
+    let renderer!: { root: Root; container: HTMLDivElement }
+
+    await withRecoveryWindow({ showMessageBox: async () => dialogPromise }, async () => {
+      renderer = await renderRecoveryView(model.useViewModel)
+      await act(async () => {
+        clickRecoveryButton(findRecoveryButtons(renderer, '重新生成')[0])
+      })
+      const taskBButton = findRecoveryButtonContaining(renderer, 'task-selected-b')
+      assert.ok(taskBButton)
+      await act(async () => {
+        clickRecoveryButton(taskBButton)
+      })
+      await rerenderRecoveryView(renderer, model.useViewModel)
+      assert.equal(findRecoveryButtons(renderer, '处理中…').length, 1)
+
+      await act(async () => {
+        resolveDialog({ response: 1 })
+        await nextMicrotasks()
+      })
+      await unmountRecoveryView(renderer)
+    })
+
+    assert.deepEqual(retryCalls, [{
+      taskId: 'task-selected-a',
+      confirmBillableRisk: true
+    }])
+  })
+
+  it('renders no clickable recovery action in the actual view for none', async () => {
+    const task = recoveryDetail('none-selected-task', 'none')
+    const model = createRecoveryViewModel([task], task.taskId, async () => ({
+      task,
+      createdNewTask: false
+    }))
+    let renderer!: { root: Root; container: HTMLDivElement }
+
+    await withRecoveryWindow({ showMessageBox: async () => ({ response: 1 }) }, async () => {
+      renderer = await renderRecoveryView(model.useViewModel)
+      for (const label of ['继续提交', '继续查询', '重新下载', '重新生成']) {
+        assert.deepEqual(findRecoveryButtons(renderer, label), [])
+      }
+      await unmountRecoveryView(renderer)
+    })
   })
 })
 
