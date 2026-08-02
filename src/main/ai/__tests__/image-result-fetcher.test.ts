@@ -139,7 +139,10 @@ function trackedStream(
 }
 
 async function withManualAttemptTimer<T>(
-  run: (timer: { fire(): void; cleared: () => number }) => Promise<T>
+  run: (timer: {
+    advancePastDeadline(): void
+    cleared: () => number
+  }) => Promise<T>
 ): Promise<T> {
   const setDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'setTimeout')
   const clearDescriptor = Object.getOwnPropertyDescriptor(
@@ -184,12 +187,11 @@ async function withManualAttemptTimer<T>(
   })
   try {
     return await run({
-      fire() {
-        const timer = timers.find((candidate) => !candidate.cleared)
+      advancePastDeadline() {
+        const timer = timers.find((candidate) => !candidate.fired)
         assert.ok(timer)
-        assert.equal(timer.fired, false)
         timer.fired = true
-        timer.callback()
+        if (!timer.cleared) timer.callback()
       },
       cleared: () => cleared
     })
@@ -207,6 +209,21 @@ function assertCallerSignalClean(input: {
   assert.equal(input.added(), 1)
   assert.equal(input.removed(), 1)
   assert.equal(input.active(), 0)
+}
+
+function assertTerminalAttemptClean(input: {
+  caller: ReturnType<typeof trackedAbortController>
+  requestSignal: AbortSignal | undefined
+  timer: {
+    advancePastDeadline(): void
+    cleared: () => number
+  }
+}): void {
+  assertCallerSignalClean(input.caller)
+  assert.equal(input.timer.cleared(), 1)
+  assert.ok(input.requestSignal)
+  input.timer.advancePastDeadline()
+  assert.equal(input.requestSignal.aborted, false)
 }
 
 function pendingTrackedStream(): {
@@ -397,23 +414,131 @@ describe('image result fetcher', () => {
     assert.equal(calls.at(-1), 'https://images.example/redirect-5')
   })
 
-  it('fails permanently before a sixth redirect is fetched', async () => {
-    const createImageResultFetcher = await loadCreateImageResultFetcher()
-    let calls = 0
-    const fetcher = createImageResultFetcher(async () => {
-      calls += 1
-      return new Response(null, {
-        status: 302,
-        headers: { location: '/again' }
+  it('cleans fallback resources when the redirect limit fails permanently', async () => {
+    await withForcedAbortSignalFallback(async () => {
+      await withManualAttemptTimer(async (timer) => {
+        const createImageResultFetcher = await loadCreateImageResultFetcher()
+        const caller = trackedAbortController()
+        let requestSignal: AbortSignal | undefined
+        let calls = 0
+        try {
+          const fetcher = createImageResultFetcher(async (_url, init) => {
+            calls += 1
+            requestSignal = init.signal ?? undefined
+            return new Response(null, {
+              status: 302,
+              headers: { location: '/again' }
+            })
+          })
+
+          const error = await rejectedBy(() =>
+            fetcher({
+              url: 'https://images.example/start',
+              signal: caller.controller.signal
+            })
+          )
+
+          assertPermanentDownloadFailure(error)
+          assert.equal(calls, 6)
+          assertTerminalAttemptClean({ caller, requestSignal, timer })
+        } finally {
+          caller.restore()
+        }
       })
     })
+  })
 
-    const error = await rejectedBy(() =>
-      fetcher({ url: 'https://images.example/start' })
-    )
+  it('cleans fallback resources when a redirect has no location', async () => {
+    await withForcedAbortSignalFallback(async () => {
+      await withManualAttemptTimer(async (timer) => {
+        const createImageResultFetcher = await loadCreateImageResultFetcher()
+        const caller = trackedAbortController()
+        let requestSignal: AbortSignal | undefined
+        try {
+          const fetcher = createImageResultFetcher(async (_url, init) => {
+            requestSignal = init.signal ?? undefined
+            return new Response(null, { status: 302 })
+          })
 
-    assertPermanentDownloadFailure(error)
-    assert.equal(calls, 6)
+          const error = await rejectedBy(() =>
+            fetcher({
+              url: 'https://images.example/missing-location',
+              signal: caller.controller.signal
+            })
+          )
+
+          assertPermanentDownloadFailure(error)
+          assertTerminalAttemptClean({ caller, requestSignal, timer })
+        } finally {
+          caller.restore()
+        }
+      })
+    })
+  })
+
+  it('cleans fallback resources when fetch rejects independently of abort', async () => {
+    await withForcedAbortSignalFallback(async () => {
+      await withManualAttemptTimer(async (timer) => {
+        const createImageResultFetcher = await loadCreateImageResultFetcher()
+        const caller = trackedAbortController()
+        const fetchError = new Error('synthetic fetch rejection')
+        let requestSignal: AbortSignal | undefined
+        try {
+          const fetcher = createImageResultFetcher(async (_url, init) => {
+            requestSignal = init.signal ?? undefined
+            throw fetchError
+          })
+
+          const error = await rejectedBy(() =>
+            fetcher({
+              url: 'https://images.example/fetch-error.png',
+              signal: caller.controller.signal
+            })
+          )
+
+          assert.equal(error, fetchError)
+          assertTerminalAttemptClean({ caller, requestSignal, timer })
+        } finally {
+          caller.restore()
+        }
+      })
+    })
+  })
+
+  it('cleans fallback resources when redirect header lookup throws', async () => {
+    await withForcedAbortSignalFallback(async () => {
+      await withManualAttemptTimer(async (timer) => {
+        const createImageResultFetcher = await loadCreateImageResultFetcher()
+        const caller = trackedAbortController()
+        const headerError = new Error('synthetic header lookup failure')
+        let requestSignal: AbortSignal | undefined
+        try {
+          const fetcher = createImageResultFetcher(async (_url, init) => {
+            requestSignal = init.signal ?? undefined
+            return {
+              status: 302,
+              headers: {
+                get() {
+                  throw headerError
+                }
+              }
+            } as unknown as Response
+          })
+
+          const error = await rejectedBy(() =>
+            fetcher({
+              url: 'https://images.example/header-error.png',
+              signal: caller.controller.signal
+            })
+          )
+
+          assert.equal(error, headerError)
+          assertTerminalAttemptClean({ caller, requestSignal, timer })
+        } finally {
+          caller.restore()
+        }
+      })
+    })
   })
 
   it('rejects non-HTTP(S) result URLs permanently', async () => {
@@ -487,7 +612,7 @@ describe('image result fetcher', () => {
           })
           const bodyRead = response.arrayBuffer()
 
-          timer.fire()
+          timer.advancePastDeadline()
           const error = await rejectedBy(() => bodyRead)
           await pending.cancelStarted
 
