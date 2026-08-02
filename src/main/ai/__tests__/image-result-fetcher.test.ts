@@ -116,6 +116,24 @@ describe('image result fetcher', () => {
     assert.equal(cancelled, true)
   })
 
+  it('returns a non-redirect 304 response unchanged', async () => {
+    const createImageResultFetcher = await loadCreateImageResultFetcher()
+    const response = new Response(null, { status: 304 })
+    let calls = 0
+    const fetcher = createImageResultFetcher(async () => {
+      calls += 1
+      return response
+    })
+
+    const result = await fetcher({
+      url: 'https://images.example/not-modified.png'
+    })
+
+    assert.equal(result, response)
+    assert.equal(result.status, 304)
+    assert.equal(calls, 1)
+  })
+
   it('allows five redirects before returning the final response', async () => {
     const createImageResultFetcher = await loadCreateImageResultFetcher()
     const calls: string[] = []
@@ -167,6 +185,22 @@ describe('image result fetcher', () => {
     )
 
     assertPermanentDownloadFailure(error)
+  })
+
+  it('rejects malformed result URLs permanently before fetching', async () => {
+    const createImageResultFetcher = await loadCreateImageResultFetcher()
+    let calls = 0
+    const fetcher = createImageResultFetcher(async () => {
+      calls += 1
+      return new Response('image')
+    })
+
+    const error = await rejectedBy(() =>
+      fetcher({ url: 'this is not a URL' })
+    )
+
+    assertPermanentDownloadFailure(error)
+    assert.equal(calls, 0)
   })
 
   it('aborts a request when its timeout expires', async () => {

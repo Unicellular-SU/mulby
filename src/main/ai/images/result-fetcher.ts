@@ -2,6 +2,7 @@ import { permanentImageDownloadError } from './errors'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 const DEFAULT_MAX_REDIRECTS = 5
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 
 export interface ImageResultFetchInput {
   url: string
@@ -87,7 +88,7 @@ export function createImageResultFetcher(
           headers: {},
           signal
         })
-        if (response.status < 300 || response.status >= 400) {
+        if (!REDIRECT_STATUS_CODES.has(response.status)) {
           return response
         }
 
