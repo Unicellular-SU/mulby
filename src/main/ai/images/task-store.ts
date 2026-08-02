@@ -1105,6 +1105,20 @@ export class ImageTaskStore {
     })
   }
 
+  renewDownloadLease(
+    taskId: string,
+    leaseId: string,
+    leaseDurationMs = 60_000
+  ): boolean {
+    const now = this.now()
+    const result = this.db.prepare(
+      `UPDATE ai_image_tasks
+       SET download_lease_expires_at = ?, updated_at = ?
+       WHERE task_id = ? AND state = 'downloading' AND download_lease_id = ?`
+    ).run(now + Math.max(1, leaseDurationMs), now, taskId, leaseId)
+    return Number(result.changes || 0) === 1
+  }
+
   cancelDownloadLease(
     taskId: string,
     patch: ImageTaskTransitionPatch

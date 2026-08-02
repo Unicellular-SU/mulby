@@ -860,6 +860,14 @@ export class ImageTaskService {
       downloadAttempt = claim.downloadAttempt
     }
     const controller = containsUrl ? new AbortController() : undefined
+    const heartbeat = leaseId
+      ? setInterval(() => {
+          if (!this.deps.store.renewDownloadLease(record.taskId, leaseId!)) {
+            controller?.abort()
+          }
+        }, 20_000)
+      : undefined
+    heartbeat?.unref?.()
     if (controller) {
       this.activeDownloads.set(record.taskId, controller)
     }
@@ -933,6 +941,7 @@ export class ImageTaskService {
         }
       }
     } finally {
+      if (heartbeat) clearInterval(heartbeat)
       if (controller && this.activeDownloads.get(record.taskId) === controller) {
         this.activeDownloads.delete(record.taskId)
       }
@@ -1089,7 +1098,7 @@ export class ImageTaskService {
         if (pendingOutputs) {
           this.persistFinalOutputSources(taskId, pendingOutputs)
         }
-        this.deps.store.transition(taskId, ['downloading'], {
+        this.deps.store.completeExistingArtifacts(taskId, {
           state: 'completed',
           progress: 1,
           billed: 'yes',
