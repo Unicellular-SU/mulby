@@ -65,6 +65,8 @@ export interface ImageTaskRecord extends ImageTaskInsert {
   pollAttempt: number
   submitAttempt: number
   downloadAttempt: number
+  downloadLeaseId?: string
+  downloadLeaseExpiresAt?: number
   reconcileStartedAt?: number
   billed: 'yes' | 'no' | 'unknown'
   cancellationJson?: string
@@ -221,6 +223,7 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     submit_attempt INTEGER NOT NULL DEFAULT 0,
     download_attempt INTEGER NOT NULL DEFAULT 0,
     download_lease_id TEXT,
+    download_lease_expires_at INTEGER,
     reconcile_started_at INTEGER,
     resolution_diagnostic_json TEXT,
     input_links_migrated INTEGER NOT NULL DEFAULT 0,
@@ -415,6 +418,11 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
     pollAttempt: Number(row.poll_attempt),
     submitAttempt: Number(row.submit_attempt || 0),
     downloadAttempt: Number(row.download_attempt || 0),
+    downloadLeaseId:
+      row.download_lease_id === null || row.download_lease_id === undefined
+        ? undefined
+        : String(row.download_lease_id),
+    downloadLeaseExpiresAt: optionalNumber(row.download_lease_expires_at),
     reconcileStartedAt: optionalNumber(row.reconcile_started_at),
     billed: String(row.billed) as ImageTaskRecord['billed'],
     retryOf:
@@ -592,6 +600,11 @@ export class ImageTaskStore {
     if (!columns.includes('download_lease_id')) {
       this.db.exec(
         'ALTER TABLE ai_image_tasks ADD COLUMN download_lease_id TEXT'
+      )
+    }
+    if (!columns.includes('download_lease_expires_at')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN download_lease_expires_at INTEGER'
       )
     }
     if (!columns.includes('reconcile_started_at')) {
@@ -1026,35 +1039,57 @@ export class ImageTaskStore {
 
   claimDownloadPass(
     taskId: string,
-    leaseId: string
+    leaseId: string,
+    leaseDurationMs = 60_000
   ):
     | { kind: 'claimed'; downloadAttempt: number }
     | { kind: 'busy' | 'exhausted' | 'unavailable' } {
-    // The persisted token keeps separate workers from downloading one task's
-    // output concurrently; every completed pass clears it atomically.
     return this.atomic(() => {
+      const now = this.now()
+      const current = this.get(taskId)
+      if (!current || current.state !== 'downloading') {
+        return { kind: 'unavailable' as const }
+      }
+      if (
+        current.downloadLeaseId &&
+        current.downloadLeaseExpiresAt !== undefined &&
+        current.downloadLeaseExpiresAt > now
+      ) {
+        return { kind: 'busy' as const }
+      }
+      if (current.downloadAttempt >= 3) {
+        if (current.downloadLeaseId) {
+          this.db.prepare(
+            `UPDATE ai_image_tasks
+             SET download_lease_id = NULL, download_lease_expires_at = NULL,
+                 updated_at = ?
+             WHERE task_id = ? AND download_lease_id = ?`
+          ).run(now, taskId, current.downloadLeaseId)
+        }
+        return { kind: 'exhausted' as const }
+      }
       const claimed = this.db
         .prepare(
           `UPDATE ai_image_tasks
            SET download_attempt = download_attempt + 1,
                download_lease_id = ?,
+               download_lease_expires_at = ?,
                updated_at = ?
            WHERE task_id = ?
              AND state = 'downloading'
-             AND download_lease_id IS NULL
+             AND (
+               download_lease_id IS NULL OR
+               download_lease_expires_at IS NULL OR
+               download_lease_expires_at <= ?
+             )
              AND download_attempt < 3`
         )
-        .run(leaseId, this.now(), taskId)
+        .run(leaseId, now + Math.max(1, leaseDurationMs), now, taskId, now)
       if (Number(claimed.changes || 0) === 1) {
         const record = this.get(taskId)
         if (!record) throw new Error(`Image task disappeared: ${taskId}`)
         return { kind: 'claimed' as const, downloadAttempt: record.downloadAttempt }
       }
-      const record = this.get(taskId)
-      if (!record || record.state !== 'downloading') {
-        return { kind: 'unavailable' as const }
-      }
-      if (record.downloadAttempt >= 3) return { kind: 'exhausted' as const }
       return { kind: 'busy' as const }
     })
   }
@@ -1076,6 +1111,16 @@ export class ImageTaskStore {
   ): boolean {
     return this.transitionWithConditions(taskId, ['downloading'], patch, {
       clearDownloadLease: true
+    })
+  }
+
+  completeExistingArtifacts(
+    taskId: string,
+    patch: ImageTaskTransitionPatch
+  ): boolean {
+    return this.transitionWithConditions(taskId, ['downloading'], patch, {
+      clearDownloadLease: true,
+      requireNoActiveDownloadLease: true
     })
   }
 
@@ -1121,6 +1166,7 @@ export class ImageTaskStore {
       requireProviderHandle?: boolean
       requireNoEventType?: AiImageTaskEvent['type']
       maxDownloadAttempt?: number
+      requireNoActiveDownloadLease?: boolean
     } = {}
   ): boolean {
     if (fromStates.length === 0) return false
@@ -1135,7 +1181,10 @@ export class ImageTaskStore {
       const assignments = ['state = ?', 'revision = revision + 1', 'updated_at = ?']
       const params: unknown[] = [patch.state, this.now()]
       if (conditions.clearDownloadLease) {
-        assignments.push('download_lease_id = NULL')
+        assignments.push(
+          'download_lease_id = NULL',
+          'download_lease_expires_at = NULL'
+        )
       }
       for (const [key, column] of Object.entries(TRANSITION_COLUMNS) as Array<
         [
@@ -1163,6 +1212,12 @@ export class ImageTaskStore {
       if (conditions.maxDownloadAttempt !== undefined) {
         predicates.push('download_attempt <= ?')
         params.push(conditions.maxDownloadAttempt)
+      }
+      if (conditions.requireNoActiveDownloadLease) {
+        predicates.push(
+          '(download_lease_id IS NULL OR download_lease_expires_at IS NULL OR download_lease_expires_at <= ?)'
+        )
+        params.push(this.now())
       }
       if (conditions.requireNoEventType) {
         predicates.push(
@@ -1400,7 +1455,10 @@ export class ImageTaskStore {
     return changed
   }
 
-  addArtifact(record: ImageArtifactRecord): void {
+  addArtifact(
+    record: ImageArtifactRecord,
+    expectedDownloadLeaseId?: string
+  ): boolean {
     let published:
       | {
           ownerPluginId: string
@@ -1408,7 +1466,20 @@ export class ImageTaskStore {
           event: AiImageTaskEvent
         }
       | undefined
-    this.atomic(() => {
+    const added = this.atomic(() => {
+      const updatedAt = this.now()
+      if (expectedDownloadLeaseId) {
+        const claimed = this.db
+          .prepare(
+            `UPDATE ai_image_tasks
+             SET revision = revision + 1, updated_at = ?
+             WHERE task_id = ?
+               AND state = 'downloading'
+               AND download_lease_id = ?`
+          )
+          .run(updatedAt, record.taskId, expectedDownloadLeaseId)
+        if (Number(claimed.changes || 0) !== 1) return false
+      }
       this.db
         .prepare(
           `INSERT INTO ai_image_artifacts (
@@ -1428,16 +1499,17 @@ export class ImageTaskStore {
           record.sha256,
           Date.parse(record.createdAt)
         )
-      const updatedAt = this.now()
-      const updated = this.db
-        .prepare(
-          `UPDATE ai_image_tasks
-           SET revision = revision + 1, updated_at = ?
-           WHERE task_id = ?`
-        )
-        .run(updatedAt, record.taskId)
-      if (Number(updated.changes || 0) !== 1) {
-        throw new Error(`Image task not found: ${record.taskId}`)
+      if (!expectedDownloadLeaseId) {
+        const updated = this.db
+          .prepare(
+            `UPDATE ai_image_tasks
+             SET revision = revision + 1, updated_at = ?
+             WHERE task_id = ?`
+          )
+          .run(updatedAt, record.taskId)
+        if (Number(updated.changes || 0) !== 1) {
+          throw new Error(`Image task not found: ${record.taskId}`)
+        }
       }
       const task = this.get(record.taskId)
       if (!task) throw new Error(`Image task not found: ${record.taskId}`)
@@ -1479,6 +1551,7 @@ export class ImageTaskStore {
           timestamp: updatedAt
         }
       }
+      return true
     })
     if (published && this.eventListener) {
       this.eventListener(
@@ -1487,6 +1560,7 @@ export class ImageTaskStore {
         published.clientTag
       )
     }
+    return added
   }
 
   listArtifacts(taskId: string): ImageArtifactRecord[] {

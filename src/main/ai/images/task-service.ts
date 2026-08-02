@@ -145,6 +145,7 @@ export interface ImageTaskServiceDependencies {
     output: AdapterImageOutput
     execution: ResolvedImageExecution
     signal?: AbortSignal
+    expectedDownloadLeaseId?: string
   }) => AiImageArtifact | Promise<AiImageArtifact>
   resultFetcher?: ImageResultFetcher
   artifactTempDir?: string
@@ -604,6 +605,7 @@ export class ImageTaskService {
     output: AdapterImageOutput
     execution: ResolvedImageExecution
     signal?: AbortSignal
+    expectedDownloadLeaseId?: string
   }): Promise<AiImageArtifact> {
     if (this.deps.persistOutput) return await this.deps.persistOutput(input)
     if (!this.deps.artifactTempDir) {
@@ -630,6 +632,7 @@ export class ImageTaskService {
         tempDir: this.deps.artifactTempDir,
         attachmentStore: this.deps.attachmentStore,
         taskStore: this.deps.store,
+        expectedDownloadLeaseId: input.expectedDownloadLeaseId,
         signal: input.signal,
         resultFetcher: this.deps.resultFetcher
       })
@@ -793,7 +796,17 @@ export class ImageTaskService {
     }
     const existingArtifacts = this.deps.store.listArtifacts(record.taskId)
     if (existingArtifacts.length >= this.expectedArtifactCount(record)) {
-      this.deps.store.transition(record.taskId, input.fromStates, {
+      if (record.state !== 'downloading') {
+        this.deps.store.transition(record.taskId, input.fromStates, {
+          state: 'completed',
+          progress: 1,
+          billed: 'yes',
+          completedAt: this.now(),
+          errorJson: null
+        })
+        return
+      }
+      this.deps.store.completeExistingArtifacts(record.taskId, {
         state: 'completed',
         progress: 1,
         billed: 'yes',
@@ -827,8 +840,8 @@ export class ImageTaskService {
         record.taskId,
         leaseId
       )
-      if (claim.kind === 'unavailable' || claim.kind === 'busy') return
-      if (claim.kind === 'exhausted') {
+      if (claim.kind !== 'claimed') {
+        if (claim.kind !== 'exhausted') return
         this.deps.store.cancelDownloadLease(record.taskId, {
           state: 'failed',
           billed: 'yes',
@@ -857,7 +870,8 @@ export class ImageTaskService {
           ownerPluginId: record.ownerPluginId,
           output,
           execution,
-          signal: controller?.signal
+          signal: controller?.signal,
+          expectedDownloadLeaseId: leaseId
         })
       }
       const patch = {

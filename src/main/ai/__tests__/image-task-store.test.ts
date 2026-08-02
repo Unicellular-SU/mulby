@@ -351,7 +351,8 @@ describe('ImageTaskStore', () => {
       'resolution_diagnostic_json',
       'output_sources_encrypted',
       'download_attempt',
-      'download_lease_id'
+      'download_lease_id',
+      'download_lease_expires_at'
     ]) {
       assert.equal(columns.includes(column), true, column)
     }
@@ -417,6 +418,70 @@ describe('ImageTaskStore', () => {
         .filter((event) => event.type === 'output_refreshed').length,
       1
     )
+  })
+
+  it('keeps an active third download pass busy instead of stealing its lease', () => {
+    const db = new DatabaseSync(':memory:')
+    const store = new ImageTaskStore(db, { now: () => 100 })
+    insertTask(store, {
+      taskId: 'third-pass', ownerPluginId: 'plugin-a', state: 'downloading',
+      providerId: 'provider-a', billed: 'yes'
+    })
+    db.prepare('UPDATE ai_image_tasks SET download_attempt = 2 WHERE task_id = ?')
+      .run('third-pass')
+    assert.deepEqual(
+      store.claimDownloadPass('third-pass', 'owner-lease', 1_000),
+      { kind: 'claimed', downloadAttempt: 3 }
+    )
+    assert.deepEqual(
+      store.claimDownloadPass('third-pass', 'contender-lease', 1_000),
+      { kind: 'busy' }
+    )
+  })
+
+  it('reclaims a stale lease without resetting its bounded attempt count', () => {
+    const db = new DatabaseSync(':memory:')
+    let now = 100
+    const store = new ImageTaskStore(db, { now: () => now })
+    insertTask(store, {
+      taskId: 'stale-lease', ownerPluginId: 'plugin-a', state: 'downloading',
+      providerId: 'provider-a', billed: 'yes'
+    })
+    assert.deepEqual(
+      store.claimDownloadPass('stale-lease', 'crashed-owner', 10),
+      { kind: 'claimed', downloadAttempt: 1 }
+    )
+    now = 111
+    assert.deepEqual(
+      store.claimDownloadPass('stale-lease', 'restarted-owner', 10),
+      { kind: 'claimed', downloadAttempt: 2 }
+    )
+  })
+
+  it('completes existing artifacts only after an active lease is stale', () => {
+    const db = new DatabaseSync(':memory:')
+    let now = 100
+    const store = new ImageTaskStore(db, { now: () => now })
+    insertTask(store, {
+      taskId: 'existing-artifact', ownerPluginId: 'plugin-a', state: 'downloading',
+      providerId: 'provider-a', billed: 'yes'
+    })
+    store.addArtifact({
+      taskId: 'existing-artifact', artifactId: 'artifact-existing',
+      attachmentId: 'attachment-existing', relativePath: 'attachment-existing',
+      mimeType: 'image/png', size: 1, sha256: 'hash', createdAt: new Date(now).toISOString()
+    })
+    assert.deepEqual(store.claimDownloadPass('existing-artifact', 'owner', 10), {
+      kind: 'claimed', downloadAttempt: 1
+    })
+    assert.equal(store.completeExistingArtifacts('existing-artifact', {
+      state: 'completed', billed: 'yes', completedAt: now
+    }), false)
+    now = 111
+    assert.equal(store.completeExistingArtifacts('existing-artifact', {
+      state: 'completed', billed: 'yes', completedAt: now
+    }), true)
+    assert.equal(store.get('existing-artifact')?.downloadLeaseId, undefined)
   })
 
   it('round-trips pinned image protocol reconciliation metadata', () => {

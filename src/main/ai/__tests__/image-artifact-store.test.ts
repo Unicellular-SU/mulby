@@ -44,6 +44,7 @@ function insertTask(store: ImageTaskStore): void {
 
 async function artifactDependencies(label: string): Promise<{
   root: string
+  db: DatabaseSync
   tasks: ImageTaskStore
   attachments: AttachmentStore
 }> {
@@ -53,6 +54,7 @@ async function artifactDependencies(label: string): Promise<{
   insertTask(tasks)
   return {
     root,
+    db,
     tasks,
     attachments: new AttachmentStore({
       db,
@@ -191,6 +193,46 @@ describe('image artifact storage', () => {
       /abort/i
     )
     assert.deepEqual(await readdir(join(root, 'temp')), [])
+  })
+
+  it('deletes a late uploaded artifact when its download lease was cancelled', async () => {
+    const { root, db, tasks, attachments } = await artifactDependencies('lease-fence')
+    assert.equal(tasks.transition('task-1', ['queued'], { state: 'downloading' }), true)
+    assert.deepEqual(
+      tasks.claimDownloadPass('task-1', 'download-lease', 60_000),
+      { kind: 'claimed', downloadAttempt: 1 }
+    )
+    const originalGetPath = attachments.getPath.bind(attachments)
+    let cancelled = false
+    const lateCancellingStore = new Proxy(attachments, {
+      get(target, property, receiver) {
+        if (property !== 'getPath') return Reflect.get(target, property, receiver)
+        return (attachmentId: string, owner?: { ownerPluginId: string }) => {
+          if (!cancelled) {
+            cancelled = true
+            new ImageTaskStore(db).cancelDownloadLease('task-1', {
+              state: 'cancelled', billed: 'yes', completedAt: Date.now()
+            })
+          }
+          return originalGetPath(attachmentId, owner)
+        }
+      }
+    })
+    await assert.rejects(
+      () => downloadImageArtifact({
+        taskId: 'task-1', ownerPluginId: 'plugin-a',
+        url: 'https://images.example/result', attachmentStore: lateCancellingStore,
+        taskStore: tasks, tempDir: join(root, 'temp'), expectedDownloadLeaseId: 'download-lease',
+        resultFetcher: async () => new Response(PNG_1X1)
+      }),
+      /lease/i
+    )
+    assert.equal(tasks.listArtifacts('task-1').length, 0)
+    assert.equal(attachments.get('attachment-lease-fence', { ownerPluginId: 'plugin-a' }), null)
+    assert.equal(
+      tasks.listEvents('task-1').filter((event) => event.type === 'artifact_ready').length,
+      0
+    )
   })
 
   it('derives inline Base64 MIME type from image bytes instead of the caller declaration', async () => {

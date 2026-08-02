@@ -830,7 +830,7 @@ describe('image task lifecycle', () => {
     )
     harness.db
       .prepare(
-        `UPDATE ai_image_tasks SET download_attempt = 3 WHERE task_id = ?`
+        `UPDATE ai_image_tasks SET download_attempt = 2 WHERE task_id = ?`
       )
       .run(task.taskId)
     harness.persistOutputErrors.push(
@@ -842,7 +842,7 @@ describe('image task lifecycle', () => {
     const failed = harness.store.get(task.taskId)
     assert.equal(failed?.state, 'failed')
     assert.equal(failed?.downloadAttempt, 3)
-    assert.equal(harness.persistOutputCalls, 0)
+    assert.equal(harness.persistOutputCalls, 1)
     assert.equal(harness.pollCalls, 0)
     assert.equal(
       harness

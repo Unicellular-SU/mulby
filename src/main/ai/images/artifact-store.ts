@@ -25,6 +25,7 @@ export interface ImageArtifactDependencies {
   ownerPluginId: string
   attachmentStore: AttachmentStoreLike
   taskStore: ImageTaskStore
+  expectedDownloadLeaseId?: string
   randomId?: () => string
   now?: () => number
 }
@@ -132,11 +133,14 @@ async function persistArtifact(
     if (!attachmentPath) {
       throw new Error('Persisted image attachment has no storage path')
     }
-    input.taskStore.addArtifact({
+    const added = input.taskStore.addArtifact({
       ...artifact,
       taskId: input.taskId,
       relativePath: basename(attachmentPath)
-    })
+    }, input.expectedDownloadLeaseId)
+    if (!added) {
+      throw new Error('Image download lease was lost before artifact registration')
+    }
     return artifact
   } catch (error) {
     await input.attachmentStore.delete(attachment.attachmentId, owner)
