@@ -1085,7 +1085,6 @@ export class ImageTaskStore {
                  WHEN manual_download_resume = 1 THEN download_attempt
                  ELSE download_attempt + 1
                END,
-               manual_download_resume = 0,
                download_lease_id = ?,
                download_lease_expires_at = ?,
                updated_at = ?
@@ -1109,19 +1108,6 @@ export class ImageTaskStore {
       }
       return { kind: 'busy' as const }
     })
-  }
-
-  claimManualDownloadResume(taskId: string): boolean {
-    const result = this.db
-      .prepare(
-        `UPDATE ai_image_tasks
-         SET manual_download_resume = 0, updated_at = ?
-         WHERE task_id = ?
-           AND state = 'downloading'
-           AND manual_download_resume = 1`
-      )
-      .run(this.now(), taskId)
-    return Number(result.changes || 0) === 1
   }
 
   transitionDownloadLease(

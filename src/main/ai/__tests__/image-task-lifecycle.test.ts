@@ -1463,6 +1463,169 @@ describe('image task lifecycle', () => {
     assert.equal(harness.store.get(task.taskId)?.state, 'failed')
   })
 
+  it('leases a manual inline-output resume to one concurrent worker and fences cancellation', async () => {
+    const harness = createImageTaskHarness()
+    const owner = { ownerPluginId: 'plugin-a' }
+    const task = await harness.service.create(harness.request, owner)
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'failed',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+          })
+        )
+      }),
+      true
+    )
+    harness.db.prepare(
+      `UPDATE ai_image_tasks SET download_attempt = 3 WHERE task_id = ?`
+    ).run(task.taskId)
+    await harness.service.retry({ taskId: task.taskId }, owner)
+
+    let release!: () => void
+    const persisted = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let started!: () => void
+    const startedPersistence = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const signals: AbortSignal[] = []
+    const leases: Array<string | undefined> = []
+    let staleArtifactAdded: boolean | undefined
+    harness.onPersistOutput = async ({ signal, expectedDownloadLeaseId }) => {
+      signals.push(signal as AbortSignal)
+      leases.push(expectedDownloadLeaseId)
+      started()
+      await persisted
+      staleArtifactAdded = harness.store.addArtifact({
+        taskId: task.taskId,
+        artifactId: 'manual-inline-artifact',
+        attachmentId: 'manual-inline-attachment',
+        relativePath: 'manual-inline-attachment',
+        mimeType: 'image/png',
+        size: 3,
+        sha256: 'manual-inline-hash',
+        createdAt: new Date().toISOString()
+      }, expectedDownloadLeaseId)
+      throw new Error('stale manual inline artifact was fenced')
+    }
+
+    const first = harness.service.processPendingTask(task.taskId)
+    await startedPersistence
+    const second = harness.service.processPendingTask(task.taskId)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const cancelled = await harness.service.cancel(task.taskId, owner)
+    release()
+    await Promise.all([first, second])
+
+    assert.equal(harness.persistOutputCalls, 1)
+    assert.ok(signals[0])
+    assert.equal(signals[0].aborted, true)
+    assert.ok(leases[0])
+    assert.equal(cancelled.state, 'cancelled')
+    assert.equal(staleArtifactAdded, false)
+    assert.equal(harness.store.listArtifacts(task.taskId).length, 0)
+    assert.equal(harness.store.get(task.taskId)?.manualDownloadResume, false)
+    assert.equal(harness.store.get(task.taskId)?.downloadLeaseId, undefined)
+  })
+
+  it('reclaims a crashed manual inline-output lease after restart', async () => {
+    let now = 100
+    const harness = createImageTaskHarness({ now: () => now })
+    const owner = { ownerPluginId: 'plugin-a' }
+    const task = await harness.service.create(harness.request, owner)
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'failed',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+          })
+        )
+      }),
+      true
+    )
+    harness.db.prepare(
+      `UPDATE ai_image_tasks SET download_attempt = 3 WHERE task_id = ?`
+    ).run(task.taskId)
+    await harness.service.retry({ taskId: task.taskId }, owner)
+    assert.deepEqual(
+      harness.store.claimDownloadPass(task.taskId, 'crashed-manual-owner', 10),
+      { kind: 'claimed', downloadAttempt: 3 }
+    )
+    now = 111
+
+    const restarted = harness.restart()
+    const leases: Array<string | undefined> = []
+    restarted.onPersistOutput = async ({ expectedDownloadLeaseId }) => {
+      leases.push(expectedDownloadLeaseId)
+      return {
+        artifactId: 'reclaimed-inline-artifact',
+        attachmentId: 'reclaimed-inline-attachment',
+        mimeType: 'image/png',
+        size: 3,
+        sha256: 'reclaimed-inline-hash',
+        createdAt: new Date(now).toISOString()
+      }
+    }
+
+    await restarted.service.processPendingTask(task.taskId)
+
+    assert.equal(leases.length, 1)
+    assert.ok(leases[0])
+    assert.notEqual(leases[0], 'crashed-manual-owner')
+    assert.equal(restarted.persistOutputCalls, 1)
+    assert.equal(restarted.store.get(task.taskId)?.downloadAttempt, 3)
+    assert.equal(restarted.store.get(task.taskId)?.manualDownloadResume, false)
+    assert.equal(restarted.store.get(task.taskId)?.state, 'completed')
+  })
+
+  it('terminates a retryable manual inline failure without automatic rescheduling', async () => {
+    const harness = createImageTaskHarness()
+    const owner = { ownerPluginId: 'plugin-a' }
+    const task = await harness.service.create(harness.request, owner)
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'failed',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
+          })
+        )
+      }),
+      true
+    )
+    harness.db.prepare(
+      `UPDATE ai_image_tasks SET download_attempt = 3 WHERE task_id = ?`
+    ).run(task.taskId)
+    harness.persistOutputErrors.push(
+      Object.assign(new Error('manual inline temporary failure'), {
+        statusCode: 503
+      })
+    )
+    await harness.service.retry({ taskId: task.taskId }, owner)
+
+    await harness.service.processPendingTask(task.taskId)
+
+    const failed = harness.store.get(task.taskId)
+    assert.equal(harness.persistOutputCalls, 1)
+    assert.equal(failed?.state, 'failed')
+    assert.equal(failed?.nextPollAt, undefined)
+    assert.equal(failed?.downloadAttempt, 3)
+    assert.equal(failed?.manualDownloadResume, false)
+  })
+
   it('rejects retry when no recovery action is available', async () => {
     const harness = createImageTaskHarness()
     const owner = { ownerPluginId: 'plugin-a' }

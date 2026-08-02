@@ -156,6 +156,7 @@ export interface ImageTaskHarness {
     ownerPluginId: string
     output: { url?: string; base64?: string; mimeType?: string }
     signal?: AbortSignal
+    expectedDownloadLeaseId?: string
   }) => AiImageArtifact | Promise<AiImageArtifact>
   onSubmit: () => AdapterSubmitResult | Promise<AdapterSubmitResult>
   onUpload: () => ImageInputUploadResult | Promise<ImageInputUploadResult>
@@ -237,6 +238,7 @@ function buildHarness(
           ownerPluginId: string
           output: { url?: string; base64?: string; mimeType?: string }
           signal?: AbortSignal
+          expectedDownloadLeaseId?: string
         }) => AiImageArtifact | Promise<AiImageArtifact>)
       | undefined,
     asyncHandle: {
@@ -378,7 +380,8 @@ function buildHarness(
       taskId: persistedTaskId,
       ownerPluginId,
       output,
-      signal
+      signal,
+      expectedDownloadLeaseId
     }) => {
       controls.persistOutputCalls += 1
       if (output.url) controls.persistedOutputUrls.push(output.url)
@@ -389,7 +392,8 @@ function buildHarness(
           taskId: persistedTaskId,
           ownerPluginId,
           output,
-          signal
+          signal,
+          expectedDownloadLeaseId
         })
       }
       shared.persistAttemptCounter.value += 1
@@ -430,7 +434,7 @@ function buildHarness(
         ...artifact,
         taskId: persistedTaskId,
         relativePath: attachmentId
-      })
+      }, expectedDownloadLeaseId)
       return artifact
     }
   })

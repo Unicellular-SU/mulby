@@ -641,7 +641,8 @@ export class ImageTaskService {
         base64: input.output.base64,
         mimeType: input.output.mimeType,
         attachmentStore: this.deps.attachmentStore,
-        taskStore: this.deps.store
+        taskStore: this.deps.store,
+        expectedDownloadLeaseId: input.expectedDownloadLeaseId
       })
     }
     if (input.output.url) {
@@ -825,7 +826,8 @@ export class ImageTaskService {
           progress: 1,
           billed: 'yes',
           completedAt: this.now(),
-          errorJson: null
+          errorJson: null,
+          manualDownloadResume: false
         })
         return
       }
@@ -834,7 +836,8 @@ export class ImageTaskService {
         progress: 1,
         billed: 'yes',
         completedAt: this.now(),
-        errorJson: null
+        errorJson: null,
+        manualDownloadResume: false
       })
       return
     }
@@ -854,11 +857,12 @@ export class ImageTaskService {
     ) {
       return
     }
-    const containsUrl = outputs.some((output) => Boolean(output.url))
     const manualResume = record.manualDownloadResume
+    const containsUrl = outputs.some((output) => Boolean(output.url))
+    const needsDownloadLease = containsUrl || manualResume
     let leaseId: string | undefined
     let downloadAttempt = record.downloadAttempt
-    if (containsUrl) {
+    if (needsDownloadLease) {
       leaseId = randomUUID()
       const claim = this.deps.store.claimDownloadPass(
         record.taskId,
@@ -882,13 +886,8 @@ export class ImageTaskService {
         return
       }
       downloadAttempt = claim.downloadAttempt
-    } else if (
-      manualResume &&
-      !this.deps.store.claimManualDownloadResume(record.taskId)
-    ) {
-      return
     }
-    const controller = containsUrl ? new AbortController() : undefined
+    const controller = needsDownloadLease ? new AbortController() : undefined
     const heartbeat = leaseId
       ? this.heartbeatTimer.setInterval(() => {
           if (!this.deps.store.renewDownloadLease(record.taskId, leaseId!)) {
@@ -917,7 +916,8 @@ export class ImageTaskService {
         billed: 'yes',
         resultUrlEncrypted: null,
         completedAt: this.now(),
-        errorJson: null
+        errorJson: null,
+        manualDownloadResume: false
       } as const
       if (leaseId) {
         this.deps.store.transitionDownloadLease(record.taskId, leaseId, patch)
@@ -950,7 +950,8 @@ export class ImageTaskService {
           billed: 'yes',
           nextPollAt: this.now() + this.pollDelay(record.pollAttempt),
           pollAttempt: record.pollAttempt + 1,
-          errorJson: JSON.stringify({ ...classified, billed: 'yes' })
+          errorJson: JSON.stringify({ ...classified, billed: 'yes' }),
+          manualDownloadResume: false
         } as const
         if (leaseId) {
           this.deps.store.transitionDownloadLease(record.taskId, leaseId, patch)
@@ -963,7 +964,8 @@ export class ImageTaskService {
           billed: 'yes',
           nextPollAt: null,
           errorJson: JSON.stringify({ ...classified, billed: 'yes' }),
-          completedAt: this.now()
+          completedAt: this.now(),
+          manualDownloadResume: false
         } as const
         if (leaseId) {
           this.deps.store.transitionDownloadLease(record.taskId, leaseId, patch)
@@ -1135,7 +1137,8 @@ export class ImageTaskService {
           billed: 'yes',
           resultUrlEncrypted: null,
           completedAt: this.now(),
-          errorJson: null
+          errorJson: null,
+          manualDownloadResume: false
         })
         return
       }
@@ -1151,7 +1154,8 @@ export class ImageTaskService {
           state: 'failed',
           billed: 'yes',
           errorJson: JSON.stringify(error),
-          completedAt: this.now()
+          completedAt: this.now(),
+          manualDownloadResume: false
         })
         return
       }
@@ -1707,7 +1711,8 @@ export class ImageTaskService {
           ...local,
           requestedAt
         }),
-        completedAt: this.now()
+        completedAt: this.now(),
+        manualDownloadResume: false
       } as const
       if (record.state === 'downloading') {
         this.deps.store.cancelDownloadLease(taskId, patch)

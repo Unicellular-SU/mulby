@@ -351,6 +351,7 @@ describe('ImageTaskStore', () => {
       'resolution_diagnostic_json',
       'output_sources_encrypted',
       'download_attempt',
+      'manual_download_resume',
       'download_lease_id',
       'download_lease_expires_at'
     ]) {
@@ -361,6 +362,7 @@ describe('ImageTaskStore', () => {
     assert.equal(record?.correlationId, 'legacy-task')
     assert.equal(record?.submitAttempt, 0)
     assert.equal(record?.downloadAttempt, 0)
+    assert.equal(record?.manualDownloadResume, false)
     assert.equal(record?.reconcileStartedAt, undefined)
     assert.equal(record?.outputSourcesEncrypted, undefined)
 
@@ -456,6 +458,47 @@ describe('ImageTaskStore', () => {
       store.claimDownloadPass('stale-lease', 'restarted-owner', 10),
       { kind: 'claimed', downloadAttempt: 2 }
     )
+  })
+
+  it('reclaims a manual retained-output lease without consuming its authority', () => {
+    const db = new DatabaseSync(':memory:')
+    let now = 100
+    const first = new ImageTaskStore(db, { now: () => now })
+    const second = new ImageTaskStore(db, { now: () => now })
+    insertTask(first, {
+      taskId: 'manual-reclaim', ownerPluginId: 'plugin-a', state: 'downloading',
+      providerId: 'provider-a', billed: 'yes'
+    })
+    db.prepare(
+      `UPDATE ai_image_tasks
+       SET download_attempt = 3, manual_download_resume = 1
+       WHERE task_id = ?`
+    ).run('manual-reclaim')
+
+    assert.deepEqual(
+      first.claimDownloadPass('manual-reclaim', 'manual-owner', 10),
+      { kind: 'claimed', downloadAttempt: 3 }
+    )
+    assert.deepEqual(
+      second.claimDownloadPass('manual-reclaim', 'manual-contender', 10),
+      { kind: 'busy' }
+    )
+    assert.equal(first.get('manual-reclaim')?.manualDownloadResume, true)
+    now = 111
+    assert.deepEqual(
+      second.claimDownloadPass('manual-reclaim', 'manual-restarted', 10),
+      { kind: 'claimed', downloadAttempt: 3 }
+    )
+    assert.equal(second.get('manual-reclaim')?.manualDownloadResume, true)
+    assert.equal(
+      second.transitionDownloadLease('manual-reclaim', 'manual-restarted', {
+        state: 'failed',
+        billed: 'yes',
+        manualDownloadResume: false
+      }),
+      true
+    )
+    assert.equal(second.get('manual-reclaim')?.manualDownloadResume, false)
   })
 
   it('completes existing artifacts only after an active lease is stale', () => {

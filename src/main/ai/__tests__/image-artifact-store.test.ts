@@ -10,6 +10,10 @@ import {
   downloadImageArtifact,
   persistInlineImageArtifact
 } from '../images/artifact-store'
+import {
+  ImageTaskService,
+  type ResolvedImageExecution
+} from '../images/task-service'
 import { ImageTaskStore } from '../images/task-store'
 
 const PNG_1X1 = Buffer.from(
@@ -233,6 +237,74 @@ describe('image artifact storage', () => {
       tasks.listEvents('task-1').filter((event) => event.type === 'artifact_ready').length,
       0
     )
+  })
+
+  it('fences default service inline persistence after its manual lease is cancelled', async () => {
+    const { root, db, tasks, attachments } = await artifactDependencies('inline-lease-fence')
+    assert.equal(tasks.transition('task-1', ['queued'], {
+      state: 'downloading', manualDownloadResume: true
+    }), true)
+    assert.deepEqual(
+      tasks.claimDownloadPass('task-1', 'inline-download-lease', 60_000),
+      { kind: 'claimed', downloadAttempt: 0 }
+    )
+    const originalGetPath = attachments.getPath.bind(attachments)
+    let cancelled = false
+    const lateCancellingStore = new Proxy(attachments, {
+      get(target, property, receiver) {
+        if (property !== 'getPath') return Reflect.get(target, property, receiver)
+        return (attachmentId: string, owner?: { ownerPluginId: string }) => {
+          if (!cancelled) {
+            cancelled = true
+            new ImageTaskStore(db).cancelDownloadLease('task-1', {
+              state: 'cancelled', billed: 'yes', completedAt: Date.now(),
+              manualDownloadResume: false
+            })
+          }
+          return originalGetPath(attachmentId, owner)
+        }
+      }
+    })
+    const service = new ImageTaskService({
+      store: tasks,
+      codec: {
+        isAvailable: () => true,
+        encrypt: (value: string) => Buffer.from(value),
+        decrypt: (value: Buffer) => value.toString()
+      },
+      attachmentStore: lateCancellingStore,
+      artifactTempDir: join(root, 'temp'),
+      resolveExecution: () => {
+        throw new Error('not used by direct persistence')
+      },
+      executeSubmit: () => {
+        throw new Error('not used by direct persistence')
+      }
+    })
+    const persistOutput = (service as unknown as {
+      persistOutput(input: {
+        taskId: string
+        ownerPluginId: string
+        output: { base64: string; mimeType: string }
+        execution: ResolvedImageExecution
+        expectedDownloadLeaseId: string
+      }): Promise<unknown>
+    }).persistOutput.bind(service)
+
+    await assert.rejects(
+      () => persistOutput({
+        taskId: 'task-1',
+        ownerPluginId: 'plugin-a',
+        output: { base64: PNG_1X1.toString('base64'), mimeType: 'image/png' },
+        execution: {} as ResolvedImageExecution,
+        expectedDownloadLeaseId: 'inline-download-lease'
+      }),
+      /lease/i
+    )
+    assert.equal(tasks.listArtifacts('task-1').length, 0)
+    assert.equal(attachments.get('attachment-inline-lease-fence', {
+      ownerPluginId: 'plugin-a'
+    }), null)
   })
 
   it('derives inline Base64 MIME type from image bytes instead of the caller declaration', async () => {
