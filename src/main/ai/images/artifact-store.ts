@@ -9,11 +9,7 @@ import type {
 import type { AiImageArtifact } from '../../../shared/types/ai'
 import type { ImageTaskStore } from './task-store'
 import { permanentImageDownloadError } from './errors'
-import {
-  assertImageUrlAllowed,
-  fetchImageUrl,
-  type ImageUrlGuardOptions
-} from './url-guard'
+import type { ImageResultFetcher } from './result-fetcher'
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/png',
@@ -39,12 +35,7 @@ export interface DownloadImageArtifactInput
   tempDir: string
   signal?: AbortSignal
   maxBytes?: number
-  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>
-  guard?: (
-    url: string,
-    options?: ImageUrlGuardOptions
-  ) => Promise<void>
-  guardOptions?: ImageUrlGuardOptions
+  resultFetcher: ImageResultFetcher
 }
 
 export interface PersistInlineImageArtifactInput
@@ -62,11 +53,6 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortError()
 }
 
-function normalizeMimeType(value?: string | null): string | undefined {
-  const mimeType = value?.split(';', 1)[0]?.trim().toLowerCase()
-  return mimeType || undefined
-}
-
 function mimeTypeForFormat(format?: string): string | undefined {
   if (format === 'png') return 'image/png'
   if (format === 'jpeg') return 'image/jpeg'
@@ -75,8 +61,7 @@ function mimeTypeForFormat(format?: string): string | undefined {
 }
 
 async function inspectImage(
-  input: string | Buffer,
-  declaredMimeType?: string
+  input: string | Buffer
 ): Promise<{ mimeType: string; width?: number; height?: number }> {
   let metadata: Awaited<ReturnType<ReturnType<typeof sharp>['metadata']>>
   try {
@@ -90,12 +75,6 @@ async function inspectImage(
   if (!mimeType || !ALLOWED_MIME_TYPES.has(mimeType)) {
     throw permanentImageDownloadError(
       'Image artifact must be PNG, JPEG, or WebP'
-    )
-  }
-  const declared = normalizeMimeType(declaredMimeType)
-  if (declared && (!ALLOWED_MIME_TYPES.has(declared) || declared !== mimeType)) {
-    throw permanentImageDownloadError(
-      'Image artifact content does not match its MIME type'
     )
   }
   return {
@@ -165,64 +144,15 @@ async function persistArtifact(
   }
 }
 
-async function fetchWithRedirects(
-  input: DownloadImageArtifactInput
-): Promise<Response> {
-  const fetchImpl =
-    input.fetchImpl
-  const guard = input.guard || assertImageUrlAllowed
-  let currentUrl = input.url
-
-  for (let redirectCount = 0; redirectCount <= 5; redirectCount += 1) {
-    throwIfAborted(input.signal)
-    const requestInit: RequestInit = {
-      method: 'GET',
-      redirect: 'manual',
-      signal: input.signal
-    }
-    let response: Response
-    if (fetchImpl) {
-      await guard(currentUrl, input.guardOptions)
-      response = await fetchImpl(currentUrl, requestInit)
-    } else {
-      response = await fetchImageUrl(
-        currentUrl,
-        requestInit,
-        input.guardOptions
-      )
-    }
-    if (response.status < 300 || response.status >= 400) return response
-    const location = response.headers.get('location')
-    if (!location) {
-      throw permanentImageDownloadError(
-        'Image redirect response has no location'
-      )
-    }
-    if (redirectCount === 5) {
-      throw permanentImageDownloadError(
-        'Image artifact exceeded five redirects'
-      )
-    }
-    await response.body?.cancel().catch(() => undefined)
-    try {
-      currentUrl = new URL(location, currentUrl).toString()
-    } catch {
-      throw permanentImageDownloadError(
-        'Image redirect response contains an invalid location'
-      )
-    }
-  }
-  throw permanentImageDownloadError(
-    'Image artifact redirect handling failed'
-  )
-}
-
 export async function downloadImageArtifact(
   input: DownloadImageArtifactInput
 ): Promise<ImageArtifactWriteResult> {
   await mkdir(input.tempDir, { recursive: true })
   throwIfAborted(input.signal)
-  const response = await fetchWithRedirects(input)
+  const response = await input.resultFetcher({
+    url: input.url,
+    signal: input.signal
+  })
   if (!response.ok) {
     throw Object.assign(
       new Error(`Image artifact download returned HTTP ${response.status}`),
@@ -235,17 +165,6 @@ export async function downloadImageArtifact(
     )
   }
 
-  const declaredMimeType = normalizeMimeType(
-    response.headers.get('content-type')
-  )
-  if (
-    declaredMimeType &&
-    !ALLOWED_MIME_TYPES.has(declaredMimeType)
-  ) {
-    throw permanentImageDownloadError(
-      'Image artifact response has an unsupported MIME type'
-    )
-  }
   const maxBytes = input.maxBytes || DEFAULT_MAX_BYTES
   const contentLength = Number(response.headers.get('content-length') || 0)
   if (contentLength > maxBytes) {
@@ -282,7 +201,7 @@ export async function downloadImageArtifact(
     }
 
     throwIfAborted(input.signal)
-    const metadata = await inspectImage(temporaryPath, declaredMimeType)
+    const metadata = await inspectImage(temporaryPath)
     return await persistArtifact({
       ...input,
       source: { filePath: temporaryPath },
@@ -303,9 +222,6 @@ export async function persistInlineImageArtifact(
 ): Promise<ImageArtifactWriteResult> {
   const dataUri =
     /^data:([^;,]+);base64,(.*)$/is.exec(input.base64.trim())
-  const declaredMimeType =
-    normalizeMimeType(input.mimeType) ||
-    normalizeMimeType(dataUri?.[1])
   const encoded = dataUri?.[2] || input.base64
   const content = Buffer.from(encoded.replace(/\s+/g, ''), 'base64')
   if (content.length === 0 && encoded.length > 0) {
@@ -318,7 +234,7 @@ export async function persistInlineImageArtifact(
       'Image artifact exceeds the maximum allowed size'
     )
   }
-  const metadata = await inspectImage(content, declaredMimeType)
+  const metadata = await inspectImage(content)
   const arrayBuffer = content.buffer.slice(
     content.byteOffset,
     content.byteOffset + content.byteLength

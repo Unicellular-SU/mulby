@@ -624,6 +624,9 @@ export class ImageTaskService {
       })
     }
     if (input.output.url) {
+      if (!this.deps.resultFetcher) {
+        throw new Error('Image result fetcher is not configured')
+      }
       return await downloadImageArtifact({
         taskId: input.taskId,
         ownerPluginId: input.ownerPluginId,
@@ -631,10 +634,7 @@ export class ImageTaskService {
         tempDir: this.deps.artifactTempDir,
         attachmentStore: this.deps.attachmentStore,
         taskStore: this.deps.store,
-        guardOptions: {
-          allowInsecureLocalhost: input.execution.allowInsecureLocalhost,
-          providerOrigin: input.execution.provider.baseURL
-        }
+        resultFetcher: this.deps.resultFetcher
       })
     }
     throw new Error('Image adapter output contains no image data')

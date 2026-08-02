@@ -26,6 +26,7 @@ async function loadCreateImageResultFetcher(): Promise<NonNullable<ResultFetcher
     module as ResultFetcherModule
   ).createImageResultFetcher
   assert.equal(typeof createImageResultFetcher, 'function')
+  if (!createImageResultFetcher) throw new Error('Image result fetcher is missing')
   return createImageResultFetcher
 }
 
