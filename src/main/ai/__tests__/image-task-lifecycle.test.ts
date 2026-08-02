@@ -37,14 +37,16 @@ describe('image task lifecycle', () => {
       ownerPluginId: 'plugin-a'
     })
 
+    const record = harness.store.get(harness.taskId)
     assert.deepEqual(
       JSON.parse(
         harness.codec.decrypt(
-          harness.store.get(harness.taskId)!.outputSourcesEncrypted!
+          record!.outputSourcesEncrypted!
         )
       ),
       []
     )
+    assert.equal(record?.downloadAttempt, 0)
   })
 
   it('trims and deduplicates final output URLs in the source snapshot', async () => {
@@ -560,6 +562,165 @@ describe('image task lifecycle', () => {
 
     assert.equal(harness.store.get(task.taskId)?.state, 'completed')
     assert.equal(harness.submitCalls, 1)
+  })
+
+  it('reuses the original task for a second URL download pass', async () => {
+    const harness = createImageTaskHarness()
+    harness.onSubmit = () => ({
+      kind: 'completed',
+      outputs: [{ url: 'https://cdn.example/retryable.png' }]
+    })
+    harness.persistOutputErrors.push(
+      Object.assign(new Error('artifact gateway unavailable'), {
+        statusCode: 503
+      })
+    )
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    await harness.worker.runUntilIdle()
+
+    const completed = harness.store.get(task.taskId)
+    assert.equal(completed?.state, 'completed')
+    assert.equal(completed?.downloadAttempt, 2)
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.persistOutputCalls, 2)
+    assert.deepEqual(harness.persistedOutputUrls, [
+      'https://cdn.example/retryable.png',
+      'https://cdn.example/retryable.png'
+    ])
+  })
+
+  it('stops automatic URL download recovery after the third retryable failure', async () => {
+    const harness = createImageTaskHarness()
+    harness.onSubmit = () => ({
+      kind: 'completed',
+      outputs: [{ url: 'https://cdn.example/exhausted.png' }]
+    })
+    harness.persistOutputErrors.push(
+      Object.assign(new Error('temporary failure one'), { statusCode: 503 }),
+      Object.assign(new Error('temporary failure two'), { statusCode: 503 }),
+      Object.assign(new Error('temporary failure three'), { statusCode: 503 })
+    )
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    await harness.worker.runUntilIdle()
+
+    const failed = harness.store.get(task.taskId)
+    assert.equal(failed?.state, 'failed')
+    assert.equal(failed?.billed, 'yes')
+    assert.equal(failed?.downloadAttempt, 3)
+    assert.ok(failed?.resultUrlEncrypted)
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.persistOutputCalls, 3)
+  })
+
+  it('refreshes one expired async output URL from the original provider handle', async () => {
+    const harness = createImageTaskHarness({ asyncSubmit: true })
+    harness.pollResults.push(
+      {
+        state: 'completed',
+        outputs: [{ url: 'https://cdn.example/expired.png' }]
+      },
+      {
+        state: 'completed',
+        outputs: [{ url: 'https://cdn.example/refreshed.png' }]
+      }
+    )
+    harness.persistOutputErrors.push(
+      Object.assign(new Error('expired signed result'), { statusCode: 403 })
+    )
+
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    await harness.worker.runUntilIdle()
+
+    const completed = harness.store.get(task.taskId)
+    assert.equal(completed?.state, 'completed')
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(harness.pollCalls, 2)
+    assert.deepEqual(harness.persistedOutputUrls, [
+      'https://cdn.example/expired.png',
+      'https://cdn.example/refreshed.png'
+    ])
+    assert.equal(
+      harness
+        .store
+        .listEvents(task.taskId)
+        .filter((event) => event.type === 'output_refreshed').length,
+      1
+    )
+    assert.equal(harness.polledHandles[1]?.resultUrl, undefined)
+
+    const repeated = createImageTaskHarness({ asyncSubmit: true })
+    repeated.pollResults.push(
+      {
+        state: 'completed',
+        outputs: [{ url: 'https://cdn.example/expired-once.png' }]
+      },
+      {
+        state: 'completed',
+        outputs: [{ url: 'https://cdn.example/expired-twice.png' }]
+      }
+    )
+    repeated.persistOutputErrors.push(
+      Object.assign(new Error('expired once'), { statusCode: 403 }),
+      Object.assign(new Error('expired twice'), { statusCode: 403 })
+    )
+    const repeatedTask = await repeated.service.submit(repeated.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    await repeated.worker.runUntilIdle()
+
+    assert.equal(repeated.store.get(repeatedTask.taskId)?.state, 'failed')
+    assert.equal(repeated.submitCalls, 1)
+    assert.equal(
+      repeated
+        .store
+        .listEvents(repeatedTask.taskId)
+        .filter((event) => event.type === 'output_refreshed').length,
+      1
+    )
+  })
+
+  it('aborts an active URL download when locally cancelling the task', async () => {
+    const harness = createImageTaskHarness()
+    harness.onSubmit = () => ({
+      kind: 'completed',
+      outputs: [{ url: 'https://cdn.example/cancelled.png' }]
+    })
+    let activeSignal: AbortSignal | undefined
+    let started!: () => void
+    const startedDownload = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    harness.onPersistOutput = async ({ signal }) => {
+      activeSignal = signal
+      started()
+      await new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'))
+        })
+      })
+      throw new Error('unreachable')
+    }
+
+    const submission = harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    await startedDownload
+    const cancelled = await harness.service.cancel(harness.taskId, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    assert.equal(activeSignal?.aborted, true)
+    assert.equal(cancelled.state, 'cancelled')
+    await submission
+    assert.equal(harness.store.get(harness.taskId)?.state, 'cancelled')
   })
 
   it('records local-only cancellation when the provider cannot cancel', async () => {

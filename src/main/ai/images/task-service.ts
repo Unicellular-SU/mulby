@@ -144,6 +144,7 @@ export interface ImageTaskServiceDependencies {
     ownerPluginId: string
     output: AdapterImageOutput
     execution: ResolvedImageExecution
+    signal?: AbortSignal
   }) => AiImageArtifact | Promise<AiImageArtifact>
   resultFetcher?: ImageResultFetcher
   artifactTempDir?: string
@@ -238,6 +239,7 @@ export class ImageTaskService {
       fromStates: AiImageTaskState[]
     }
   >()
+  private readonly activeDownloads = new Map<string, AbortController>()
 
   constructor(private readonly deps: ImageTaskServiceDependencies) {
     this.randomId = deps.randomId || randomUUID
@@ -601,6 +603,7 @@ export class ImageTaskService {
     ownerPluginId: string
     output: AdapterImageOutput
     execution: ResolvedImageExecution
+    signal?: AbortSignal
   }): Promise<AiImageArtifact> {
     if (this.deps.persistOutput) return await this.deps.persistOutput(input)
     if (!this.deps.artifactTempDir) {
@@ -627,6 +630,7 @@ export class ImageTaskService {
         tempDir: this.deps.artifactTempDir,
         attachmentStore: this.deps.attachmentStore,
         taskStore: this.deps.store,
+        signal: input.signal,
         resultFetcher: this.deps.resultFetcher
       })
     }
@@ -699,14 +703,17 @@ export class ImageTaskService {
     ) {
       return null
     }
+    const resultUrl = record.resultUrlEncrypted
+      ? this.decodePendingOutputEnvelope(record.resultUrlEncrypted)
+        ? undefined
+        : this.deps.codec.decrypt(record.resultUrlEncrypted)
+      : undefined
     return {
       providerTaskId: this.deps.codec.decrypt(
         record.providerTaskIdEncrypted
       ),
       statusUrl: this.deps.codec.decrypt(record.statusUrlEncrypted),
-      resultUrl: record.resultUrlEncrypted
-        ? this.deps.codec.decrypt(record.resultUrlEncrypted)
-        : undefined,
+      resultUrl,
       cancelUrl: record.cancelUrlEncrypted
         ? this.deps.codec.decrypt(record.cancelUrlEncrypted)
         : undefined
@@ -811,13 +818,29 @@ export class ImageTaskService {
     ) {
       return
     }
+    const containsUrl = outputs.some((output) => Boolean(output.url))
+    const downloadAttempt = record.downloadAttempt + 1
+    if (
+      containsUrl &&
+      !this.deps.store.incrementDownloadAttempt(
+        record.taskId,
+        record.downloadAttempt
+      )
+    ) {
+      return
+    }
+    const controller = containsUrl ? new AbortController() : undefined
+    if (controller) {
+      this.activeDownloads.set(record.taskId, controller)
+    }
     try {
       for (const output of outputs.slice(existingArtifacts.length)) {
         await this.persistOutput({
           taskId: record.taskId,
           ownerPluginId: record.ownerPluginId,
           output,
-          execution
+          execution,
+          signal: controller?.signal
         })
       }
       this.deps.store.transition(record.taskId, ['downloading'], {
@@ -830,7 +853,32 @@ export class ImageTaskService {
       })
     } catch (error) {
       const classified = classifyImageError(error, { phase: 'download' })
-      if (classified.retryable && pendingOutputsEncrypted) {
+      const expiredOutputUrl =
+        classified.phase === 'download' &&
+        (classified.httpStatus === 401 ||
+          classified.httpStatus === 403 ||
+          classified.httpStatus === 404)
+      if (
+        expiredOutputUrl &&
+        record.providerTaskIdEncrypted &&
+        record.statusUrlEncrypted &&
+        !this.deps.store.hasEventType(record.taskId, 'output_refreshed') &&
+        this.deps.store.transition(record.taskId, ['downloading'], {
+          state: 'submitted',
+          eventType: 'output_refreshed',
+          billed: 'yes',
+          nextPollAt: this.now(),
+          errorJson: null,
+          completedAt: null
+        })
+      ) {
+        return
+      }
+      if (
+        classified.retryable &&
+        pendingOutputsEncrypted &&
+        (!containsUrl || downloadAttempt < 3)
+      ) {
         this.deps.store.transition(record.taskId, ['downloading'], {
           state: 'downloading',
           billed: 'yes',
@@ -842,9 +890,14 @@ export class ImageTaskService {
         this.deps.store.transition(record.taskId, ['downloading'], {
           state: 'failed',
           billed: 'yes',
+          nextPollAt: null,
           errorJson: JSON.stringify({ ...classified, billed: 'yes' }),
           completedAt: this.now()
         })
+      }
+    } finally {
+      if (controller && this.activeDownloads.get(record.taskId) === controller) {
+        this.activeDownloads.delete(record.taskId)
       }
     }
   }
@@ -1511,6 +1564,9 @@ export class ImageTaskService {
     if (!record) throw new Error(`Image task not found: ${taskId}`)
     if (TERMINAL_STATES.has(record.state)) {
       return this.toPublicTask(record)
+    }
+    if (record.state === 'downloading') {
+      this.activeDownloads.get(taskId)?.abort()
     }
     const requestedAt = new Date(this.now()).toISOString()
     const local = this.localCancellationExpectation(record)

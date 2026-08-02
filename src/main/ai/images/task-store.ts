@@ -77,6 +77,7 @@ export interface ImageTaskRecord extends ImageTaskInsert {
 
 export interface ImageTaskTransitionPatch {
   state: AiImageTaskState
+  eventType?: AiImageTaskEvent['type']
   progress?: number | null
   providerTaskIdEncrypted?: Buffer | null
   statusUrlEncrypted?: Buffer | null
@@ -331,7 +332,7 @@ export const IMAGE_TASK_SCHEMA_SQL = `
 `
 
 const TRANSITION_COLUMNS: Record<
-  Exclude<keyof ImageTaskTransitionPatch, 'state'>,
+  Exclude<keyof ImageTaskTransitionPatch, 'state' | 'eventType'>,
   string
 > = {
   progress: 'progress',
@@ -438,6 +439,7 @@ function taskFromRow(value: unknown): ImageTaskRecord | null {
 }
 
 function eventTypeFor(patch: ImageTaskTransitionPatch): AiImageTaskEvent['type'] {
+  if (patch.eventType) return patch.eventType
   if (
     patch.state === 'completed' ||
     patch.state === 'failed' ||
@@ -1032,7 +1034,10 @@ export class ImageTaskStore {
       const assignments = ['state = ?', 'revision = revision + 1', 'updated_at = ?']
       const params: unknown[] = [patch.state, this.now()]
       for (const [key, column] of Object.entries(TRANSITION_COLUMNS) as Array<
-        [Exclude<keyof ImageTaskTransitionPatch, 'state'>, string]
+        [
+          Exclude<keyof ImageTaskTransitionPatch, 'state' | 'eventType'>,
+          string
+        ]
       >) {
         if (patch[key] !== undefined) {
           assignments.push(`${column} = ?`)

@@ -135,11 +135,20 @@ export interface ImageTaskHarness {
   submitTaskIds: string[]
   recoverCalls: number
   pollCalls: number
+  polledHandles: ProviderTaskHandle[]
   cancelCalls: number
   pollResults: Array<ImageTaskLifecycleResult | Error>
   recoverResults: Array<AdapterRecoveryResult | Error>
   cancelResults: Array<ImageTaskLifecycleResult | Error>
+  persistOutputCalls: number
+  persistedOutputUrls: string[]
   persistOutputErrors: Error[]
+  onPersistOutput?: (input: {
+    taskId: string
+    ownerPluginId: string
+    output: { url?: string; base64?: string; mimeType?: string }
+    signal?: AbortSignal
+  }) => AiImageArtifact | Promise<AiImageArtifact>
   onSubmit: () => AdapterSubmitResult | Promise<AdapterSubmitResult>
   onUpload: () => ImageInputUploadResult | Promise<ImageInputUploadResult>
   asyncHandle: ProviderTaskHandle
@@ -206,11 +215,22 @@ function buildHarness(
     submitTaskIds: [] as string[],
     recoverCalls: 0,
     pollCalls: 0,
+    polledHandles: [] as ProviderTaskHandle[],
     cancelCalls: 0,
     pollResults: [] as Array<ImageTaskLifecycleResult | Error>,
     recoverResults: [] as Array<AdapterRecoveryResult | Error>,
     cancelResults: [] as Array<ImageTaskLifecycleResult | Error>,
+    persistOutputCalls: 0,
+    persistedOutputUrls: [] as string[],
     persistOutputErrors: [] as Error[],
+    onPersistOutput: undefined as
+      | ((input: {
+          taskId: string
+          ownerPluginId: string
+          output: { url?: string; base64?: string; mimeType?: string }
+          signal?: AbortSignal
+        }) => AiImageArtifact | Promise<AiImageArtifact>)
+      | undefined,
     asyncHandle: {
       providerTaskId: 'provider-task-1',
       statusUrl: 'https://gateway.example/tasks/provider-task-1',
@@ -321,8 +341,9 @@ function buildHarness(
       if (result instanceof Error) throw result
       return result
     },
-    pollTask: async () => {
+    pollTask: async ({ handle }) => {
       controls.pollCalls += 1
+      controls.polledHandles.push(handle)
       const result = controls.pollResults.shift()
       if (!result) {
         return { state: 'running', retryAfterMs: 1_000 }
@@ -341,9 +362,24 @@ function buildHarness(
       await (controls.onUpload as () =>
         | ImageInputUploadResult
         | Promise<ImageInputUploadResult>)(),
-    persistOutput: async ({ taskId: persistedTaskId, ownerPluginId }) => {
+    persistOutput: async ({
+      taskId: persistedTaskId,
+      ownerPluginId,
+      output,
+      signal
+    }) => {
+      controls.persistOutputCalls += 1
+      if (output.url) controls.persistedOutputUrls.push(output.url)
       const persistError = controls.persistOutputErrors.shift()
       if (persistError) throw persistError
+      if (controls.onPersistOutput) {
+        return await controls.onPersistOutput({
+          taskId: persistedTaskId,
+          ownerPluginId,
+          output,
+          signal
+        })
+      }
       shared.persistAttemptCounter.value += 1
       const persistAttempt = shared.persistAttemptCounter.value
       if (
@@ -407,13 +443,24 @@ function buildHarness(
     get pollCalls() {
       return controls.pollCalls
     },
+    polledHandles: controls.polledHandles,
     get cancelCalls() {
       return controls.cancelCalls
     },
     pollResults: controls.pollResults,
     recoverResults: controls.recoverResults,
     cancelResults: controls.cancelResults,
+    get persistOutputCalls() {
+      return controls.persistOutputCalls
+    },
+    persistedOutputUrls: controls.persistedOutputUrls,
     persistOutputErrors: controls.persistOutputErrors,
+    get onPersistOutput() {
+      return controls.onPersistOutput
+    },
+    set onPersistOutput(value) {
+      controls.onPersistOutput = value
+    },
     get onSubmit() {
       return controls.onSubmit as () =>
         | AdapterSubmitResult
