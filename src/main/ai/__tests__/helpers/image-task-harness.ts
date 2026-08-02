@@ -302,7 +302,6 @@ function buildHarness(
     store,
     codec,
     attachmentStore,
-    wait: async () => undefined,
     randomId: () => {
       shared.taskCounter.value += 1
       return `task-${shared.taskCounter.value}`

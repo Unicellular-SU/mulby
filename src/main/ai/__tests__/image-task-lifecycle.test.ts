@@ -223,7 +223,7 @@ describe('image task lifecycle', () => {
     assert.equal(harness.submitCalls, 2)
   })
 
-  it('keeps no-guarantee ambiguous submissions unknown', async () => {
+  it('never resubmits an ambiguous no-guarantee request after restore', async () => {
     const harness = createImageTaskHarness({
       submissionSafety: 'none'
     })
@@ -231,40 +231,18 @@ describe('image task lifecycle', () => {
     const task = await harness.service.submit(harness.request, {
       ownerPluginId: 'plugin-a'
     })
+    const restarted = harness.restart()
+    await restarted.service.restore()
+    await restarted.worker.runUntilIdle()
 
-    assert.equal(task.state, 'unknown')
+    assert.equal(restarted.store.get(task.taskId)?.state, 'unknown')
+    assert.equal(restarted.store.get(task.taskId)?.billed, 'unknown')
     assert.equal(harness.recoverCalls, 0)
     assert.equal(harness.submitCalls, 1)
+    assert.equal(restarted.submitCalls, 0)
   })
 
-  it('retries an ambiguous strong-idempotency submit with the same task identity', async () => {
-    const harness = createImageTaskHarness({
-      submissionSafety: 'idempotency'
-    })
-    harness.onSubmit = () => {
-      if (harness.submitCalls === 1) {
-        throw Object.assign(new Error('connection closed'), {
-          dispatched: true
-        })
-      }
-      return {
-        kind: 'completed',
-        outputs: [{ base64: 'aW1n', mimeType: 'image/png' }]
-      }
-    }
-
-    const task = await harness.service.submit(harness.request, {
-      ownerPluginId: 'plugin-a'
-    })
-    const record = harness.store.get(task.taskId)
-
-    assert.equal(record?.state, 'completed')
-    assert.equal(record?.submitAttempt, 1)
-    assert.equal(record?.correlationId, task.taskId)
-    assert.deepEqual(harness.submitTaskIds, [task.taskId, task.taskId])
-  })
-
-  it('bounds repeated strong-idempotency submission attempts', async () => {
+  it('never resubmits an ambiguous idempotency-mode request', async () => {
     const harness = createImageTaskHarness({
       submissionSafety: 'idempotency'
     })
@@ -273,16 +251,14 @@ describe('image task lifecycle', () => {
     const task = await harness.service.submit(harness.request, {
       ownerPluginId: 'plugin-a'
     })
-    const record = harness.store.get(task.taskId)
+    const restarted = harness.restart()
+    await restarted.service.restore()
+    await restarted.worker.runUntilIdle()
 
-    assert.equal(record?.state, 'unknown')
-    assert.equal(record?.submitAttempt, 2)
-    assert.equal(harness.submitCalls, 3)
-    assert.deepEqual(harness.submitTaskIds, [
-      task.taskId,
-      task.taskId,
-      task.taskId
-    ])
+    assert.equal(harness.submitCalls, 1)
+    assert.equal(restarted.submitCalls, 0)
+    assert.equal(restarted.store.get(task.taskId)?.state, 'unknown')
+    assert.equal(restarted.store.get(task.taskId)?.billed, 'unknown')
   })
 
   it('completes from a recovered lookup result without another submission', async () => {
