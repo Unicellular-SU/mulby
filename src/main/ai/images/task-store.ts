@@ -220,6 +220,7 @@ export const IMAGE_TASK_SCHEMA_SQL = `
     correlation_id TEXT NOT NULL,
     submit_attempt INTEGER NOT NULL DEFAULT 0,
     download_attempt INTEGER NOT NULL DEFAULT 0,
+    download_lease_id TEXT,
     reconcile_started_at INTEGER,
     resolution_diagnostic_json TEXT,
     input_links_migrated INTEGER NOT NULL DEFAULT 0,
@@ -586,6 +587,11 @@ export class ImageTaskStore {
     if (!columns.includes('download_attempt')) {
       this.db.exec(
         'ALTER TABLE ai_image_tasks ADD COLUMN download_attempt INTEGER NOT NULL DEFAULT 0'
+      )
+    }
+    if (!columns.includes('download_lease_id')) {
+      this.db.exec(
+        'ALTER TABLE ai_image_tasks ADD COLUMN download_lease_id TEXT'
       )
     }
     if (!columns.includes('reconcile_started_at')) {
@@ -998,9 +1004,10 @@ export class ImageTaskStore {
       .prepare(
         `UPDATE ai_image_tasks
          SET download_attempt = download_attempt + 1, updated_at = ?
-         WHERE task_id = ?
+           WHERE task_id = ?
            AND state = 'downloading'
-           AND download_attempt = ?`
+           AND download_attempt = ?
+           AND download_attempt < 3`
       )
       .run(this.now(), taskId, expectedAttempt)
     return Number(result.changes || 0) === 1
@@ -1017,10 +1024,104 @@ export class ImageTaskStore {
     )
   }
 
+  claimDownloadPass(
+    taskId: string,
+    leaseId: string
+  ):
+    | { kind: 'claimed'; downloadAttempt: number }
+    | { kind: 'busy' | 'exhausted' | 'unavailable' } {
+    // The persisted token keeps separate workers from downloading one task's
+    // output concurrently; every completed pass clears it atomically.
+    return this.atomic(() => {
+      const claimed = this.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET download_attempt = download_attempt + 1,
+               download_lease_id = ?,
+               updated_at = ?
+           WHERE task_id = ?
+             AND state = 'downloading'
+             AND download_lease_id IS NULL
+             AND download_attempt < 3`
+        )
+        .run(leaseId, this.now(), taskId)
+      if (Number(claimed.changes || 0) === 1) {
+        const record = this.get(taskId)
+        if (!record) throw new Error(`Image task disappeared: ${taskId}`)
+        return { kind: 'claimed' as const, downloadAttempt: record.downloadAttempt }
+      }
+      const record = this.get(taskId)
+      if (!record || record.state !== 'downloading') {
+        return { kind: 'unavailable' as const }
+      }
+      if (record.downloadAttempt >= 3) return { kind: 'exhausted' as const }
+      return { kind: 'busy' as const }
+    })
+  }
+
+  transitionDownloadLease(
+    taskId: string,
+    leaseId: string,
+    patch: ImageTaskTransitionPatch
+  ): boolean {
+    return this.transitionWithConditions(taskId, ['downloading'], patch, {
+      expectedDownloadLeaseId: leaseId,
+      clearDownloadLease: true
+    })
+  }
+
+  cancelDownloadLease(
+    taskId: string,
+    patch: ImageTaskTransitionPatch
+  ): boolean {
+    return this.transitionWithConditions(taskId, ['downloading'], patch, {
+      clearDownloadLease: true
+    })
+  }
+
+  refreshExpiredOutput(taskId: string, leaseId: string): boolean {
+    // This is deliberately one transaction so concurrent workers cannot both
+    // observe a missing refresh event and schedule duplicate polls.
+    return this.transitionWithConditions(
+      taskId,
+      ['downloading'],
+      {
+        state: 'submitted',
+        eventType: 'output_refreshed',
+        billed: 'yes',
+        nextPollAt: this.now(),
+        errorJson: null,
+        completedAt: null
+      },
+      {
+        expectedDownloadLeaseId: leaseId,
+        clearDownloadLease: true,
+        requireProviderHandle: true,
+        requireNoEventType: 'output_refreshed',
+        maxDownloadAttempt: 2
+      }
+    )
+  }
+
   transition(
     taskId: string,
     fromStates: AiImageTaskState[],
     patch: ImageTaskTransitionPatch
+  ): boolean {
+    return this.transitionWithConditions(taskId, fromStates, patch)
+  }
+
+  private transitionWithConditions(
+    taskId: string,
+    fromStates: AiImageTaskState[],
+    patch: ImageTaskTransitionPatch,
+    conditions: {
+      expectedDownloadLeaseId?: string
+      clearDownloadLease?: boolean
+      requireProviderHandle?: boolean
+      requireNoEventType?: AiImageTaskEvent['type']
+      maxDownloadAttempt?: number
+    } = {}
   ): boolean {
     if (fromStates.length === 0) return false
     let published:
@@ -1033,6 +1134,9 @@ export class ImageTaskStore {
     const changed = this.atomic(() => {
       const assignments = ['state = ?', 'revision = revision + 1', 'updated_at = ?']
       const params: unknown[] = [patch.state, this.now()]
+      if (conditions.clearDownloadLease) {
+        assignments.push('download_lease_id = NULL')
+      }
       for (const [key, column] of Object.entries(TRANSITION_COLUMNS) as Array<
         [
           Exclude<keyof ImageTaskTransitionPatch, 'state' | 'eventType'>,
@@ -1046,11 +1150,35 @@ export class ImageTaskStore {
       }
       const placeholders = fromStates.map(() => '?').join(', ')
       params.push(taskId, ...fromStates)
+      const predicates: string[] = []
+      if (conditions.expectedDownloadLeaseId) {
+        predicates.push('download_lease_id = ?')
+        params.push(conditions.expectedDownloadLeaseId)
+      }
+      if (conditions.requireProviderHandle) {
+        predicates.push(
+          'provider_task_id_encrypted IS NOT NULL AND status_url_encrypted IS NOT NULL'
+        )
+      }
+      if (conditions.maxDownloadAttempt !== undefined) {
+        predicates.push('download_attempt <= ?')
+        params.push(conditions.maxDownloadAttempt)
+      }
+      if (conditions.requireNoEventType) {
+        predicates.push(
+          `NOT EXISTS (
+            SELECT 1 FROM ai_image_task_events
+            WHERE task_id = ai_image_tasks.task_id AND type = ?
+          )`
+        )
+        params.push(conditions.requireNoEventType)
+      }
       const result = this.db
         .prepare(
           `UPDATE ai_image_tasks
            SET ${assignments.join(', ')}
-           WHERE task_id = ? AND state IN (${placeholders})`
+           WHERE task_id = ? AND state IN (${placeholders})
+           ${predicates.map((predicate) => `AND ${predicate}`).join('\n')}`
         )
         .run(...params)
       if (Number(result.changes || 0) !== 1) return false

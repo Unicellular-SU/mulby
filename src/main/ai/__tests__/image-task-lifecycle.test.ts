@@ -723,6 +723,136 @@ describe('image task lifecycle', () => {
     assert.equal(harness.store.get(harness.taskId)?.state, 'cancelled')
   })
 
+  it('claims only one concurrent URL download pass and cancels that pass', async () => {
+    const harness = createImageTaskHarness()
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ url: 'https://cdn.example/racing.png' }]
+          })
+        )
+      }),
+      true
+    )
+    let started!: () => void
+    const startedDownload = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const signals: AbortSignal[] = []
+    harness.onPersistOutput = async ({ signal }) => {
+      assert.ok(signal)
+      signals.push(signal)
+      started()
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'))
+        })
+      })
+      throw new Error('unreachable')
+    }
+
+    const first = harness.service.processPendingTask(task.taskId)
+    await startedDownload
+    const second = harness.service.processPendingTask(task.taskId)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const cancelled = await harness.service.cancel(task.taskId, {
+      ownerPluginId: 'plugin-a'
+    })
+
+    assert.equal(harness.persistOutputCalls, 1)
+    assert.deepEqual(signals.map((signal) => signal.aborted), [true])
+    assert.equal(cancelled.state, 'cancelled')
+    await Promise.all([first, second])
+    assert.equal(harness.store.listArtifacts(task.taskId).length, 0)
+    assert.equal(harness.store.get(task.taskId)?.state, 'cancelled')
+  })
+
+  it('does not start a fourth automatic URL download pass after restart', async () => {
+    const harness = createImageTaskHarness()
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.store.transition(task.taskId, ['queued'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ url: 'https://cdn.example/already-exhausted.png' }]
+          })
+        )
+      }),
+      true
+    )
+    harness.db
+      .prepare(
+        `UPDATE ai_image_tasks SET download_attempt = 3 WHERE task_id = ?`
+      )
+      .run(task.taskId)
+
+    await harness.restart().service.processPendingTask(task.taskId)
+
+    const failed = harness.store.get(task.taskId)
+    assert.equal(failed?.state, 'failed')
+    assert.equal(failed?.downloadAttempt, 3)
+    assert.equal(harness.persistOutputCalls, 0)
+    assert.ok(failed?.resultUrlEncrypted)
+  })
+
+  it('does not refresh an expired output URL after the third automatic pass', async () => {
+    const harness = createImageTaskHarness({ asyncSubmit: true })
+    const task = await harness.service.submit(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.store.transition(task.taskId, ['submitted'], {
+        state: 'downloading',
+        billed: 'yes',
+        resultUrlEncrypted: harness.codec.encrypt(
+          JSON.stringify({
+            kind: 'image_outputs',
+            version: 1,
+            outputs: [{ url: 'https://cdn.example/exhausted-expiry.png' }]
+          })
+        )
+      }),
+      true
+    )
+    harness.db
+      .prepare(
+        `UPDATE ai_image_tasks SET download_attempt = 3 WHERE task_id = ?`
+      )
+      .run(task.taskId)
+    harness.persistOutputErrors.push(
+      Object.assign(new Error('expired signed result'), { statusCode: 403 })
+    )
+
+    await harness.service.processPendingTask(task.taskId)
+
+    const failed = harness.store.get(task.taskId)
+    assert.equal(failed?.state, 'failed')
+    assert.equal(failed?.downloadAttempt, 3)
+    assert.equal(harness.persistOutputCalls, 0)
+    assert.equal(harness.pollCalls, 0)
+    assert.equal(
+      harness
+        .store
+        .listEvents(task.taskId)
+        .filter((event) => event.type === 'output_refreshed').length,
+      0
+    )
+  })
+
   it('records local-only cancellation when the provider cannot cancel', async () => {
     const harness = createImageTaskHarness({ asyncSubmit: true })
     const task = await harness.service.submit(harness.request, {

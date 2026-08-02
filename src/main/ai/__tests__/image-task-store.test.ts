@@ -350,7 +350,8 @@ describe('ImageTaskStore', () => {
       'reconcile_started_at',
       'resolution_diagnostic_json',
       'output_sources_encrypted',
-      'download_attempt'
+      'download_attempt',
+      'download_lease_id'
     ]) {
       assert.equal(columns.includes(column), true, column)
     }
@@ -377,6 +378,44 @@ describe('ImageTaskStore', () => {
     assert.equal(
       store.get('legacy-task')?.outputSourcesEncrypted?.toString(),
       'encrypted-urls'
+    )
+  })
+
+  it('allows one store instance to atomically refresh a claimed output URL', async () => {
+    const db = new DatabaseSync(':memory:')
+    const first = new ImageTaskStore(db, { now: () => 100 })
+    const second = new ImageTaskStore(db, { now: () => 200 })
+    insertTask(first, {
+      taskId: 'refresh-race',
+      ownerPluginId: 'plugin-a',
+      state: 'downloading',
+      providerId: 'provider-a',
+      billed: 'yes'
+    })
+    assert.equal(
+      first.transition('refresh-race', ['downloading'], {
+        state: 'downloading',
+        providerTaskIdEncrypted: Buffer.from('provider-task'),
+        statusUrlEncrypted: Buffer.from('https://gateway.example/status')
+      }),
+      true
+    )
+    const claim = first.claimDownloadPass('refresh-race', 'lease-a')
+    assert.deepEqual(claim, { kind: 'claimed', downloadAttempt: 1 })
+
+    const refreshed = await Promise.all([
+      Promise.resolve(first.refreshExpiredOutput('refresh-race', 'lease-a')),
+      Promise.resolve(second.refreshExpiredOutput('refresh-race', 'lease-a'))
+    ])
+
+    assert.deepEqual(refreshed, [true, false])
+    assert.equal(first.get('refresh-race')?.state, 'submitted')
+    assert.equal(first.get('refresh-race')?.nextPollAt, 100)
+    assert.equal(
+      first
+        .listEvents('refresh-race')
+        .filter((event) => event.type === 'output_refreshed').length,
+      1
     )
   })
 

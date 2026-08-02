@@ -819,15 +819,32 @@ export class ImageTaskService {
       return
     }
     const containsUrl = outputs.some((output) => Boolean(output.url))
-    const downloadAttempt = record.downloadAttempt + 1
-    if (
-      containsUrl &&
-      !this.deps.store.incrementDownloadAttempt(
+    let leaseId: string | undefined
+    let downloadAttempt = record.downloadAttempt
+    if (containsUrl) {
+      leaseId = randomUUID()
+      const claim = this.deps.store.claimDownloadPass(
         record.taskId,
-        record.downloadAttempt
+        leaseId
       )
-    ) {
-      return
+      if (claim.kind === 'unavailable' || claim.kind === 'busy') return
+      if (claim.kind === 'exhausted') {
+        this.deps.store.cancelDownloadLease(record.taskId, {
+          state: 'failed',
+          billed: 'yes',
+          nextPollAt: null,
+          errorJson: JSON.stringify({
+            code: 'download_failed',
+            phase: 'download',
+            message: 'Generated image download retry limit reached',
+            retryable: false,
+            billed: 'yes'
+          } satisfies AiImageTaskError),
+          completedAt: this.now()
+        })
+        return
+      }
+      downloadAttempt = claim.downloadAttempt
     }
     const controller = containsUrl ? new AbortController() : undefined
     if (controller) {
@@ -843,14 +860,19 @@ export class ImageTaskService {
           signal: controller?.signal
         })
       }
-      this.deps.store.transition(record.taskId, ['downloading'], {
+      const patch = {
         state: 'completed',
         progress: 1,
         billed: 'yes',
         resultUrlEncrypted: null,
         completedAt: this.now(),
         errorJson: null
-      })
+      } as const
+      if (leaseId) {
+        this.deps.store.transitionDownloadLease(record.taskId, leaseId, patch)
+      } else {
+        this.deps.store.transition(record.taskId, ['downloading'], patch)
+      }
     } catch (error) {
       const classified = classifyImageError(error, { phase: 'download' })
       const expiredOutputUrl =
@@ -860,17 +882,8 @@ export class ImageTaskService {
           classified.httpStatus === 404)
       if (
         expiredOutputUrl &&
-        record.providerTaskIdEncrypted &&
-        record.statusUrlEncrypted &&
-        !this.deps.store.hasEventType(record.taskId, 'output_refreshed') &&
-        this.deps.store.transition(record.taskId, ['downloading'], {
-          state: 'submitted',
-          eventType: 'output_refreshed',
-          billed: 'yes',
-          nextPollAt: this.now(),
-          errorJson: null,
-          completedAt: null
-        })
+        leaseId &&
+        this.deps.store.refreshExpiredOutput(record.taskId, leaseId)
       ) {
         return
       }
@@ -879,21 +892,31 @@ export class ImageTaskService {
         pendingOutputsEncrypted &&
         (!containsUrl || downloadAttempt < 3)
       ) {
-        this.deps.store.transition(record.taskId, ['downloading'], {
+        const patch = {
           state: 'downloading',
           billed: 'yes',
           nextPollAt: this.now() + this.pollDelay(record.pollAttempt),
           pollAttempt: record.pollAttempt + 1,
           errorJson: JSON.stringify({ ...classified, billed: 'yes' })
-        })
+        } as const
+        if (leaseId) {
+          this.deps.store.transitionDownloadLease(record.taskId, leaseId, patch)
+        } else {
+          this.deps.store.transition(record.taskId, ['downloading'], patch)
+        }
       } else {
-        this.deps.store.transition(record.taskId, ['downloading'], {
+        const patch = {
           state: 'failed',
           billed: 'yes',
           nextPollAt: null,
           errorJson: JSON.stringify({ ...classified, billed: 'yes' }),
           completedAt: this.now()
-        })
+        } as const
+        if (leaseId) {
+          this.deps.store.transitionDownloadLease(record.taskId, leaseId, patch)
+        } else {
+          this.deps.store.transition(record.taskId, ['downloading'], patch)
+        }
       }
     } finally {
       if (controller && this.activeDownloads.get(record.taskId) === controller) {
@@ -1583,7 +1606,7 @@ export class ImageTaskService {
     }
 
     if (local) {
-      this.deps.store.transition(taskId, [record.state], {
+      const patch = {
         state: 'cancelled',
         billed: record.billed,
         cancellationJson: JSON.stringify({
@@ -1591,7 +1614,12 @@ export class ImageTaskService {
           requestedAt
         }),
         completedAt: this.now()
-      })
+      } as const
+      if (record.state === 'downloading') {
+        this.deps.store.cancelDownloadLease(taskId, patch)
+      } else {
+        this.deps.store.transition(taskId, [record.state], patch)
+      }
       return this.get(taskId, owner) as AiImageTask
     }
 
