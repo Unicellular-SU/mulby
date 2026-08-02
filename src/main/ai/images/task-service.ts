@@ -1718,7 +1718,7 @@ export class ImageTaskService {
           )
         }
         if (
-          record.submitStartedAt &&
+          record.submitStartedAt !== undefined &&
           !record.providerTaskIdEncrypted &&
           (record.state === 'queued' ||
             record.state === 'preparing' ||
@@ -1760,7 +1760,7 @@ export class ImageTaskService {
             })
           }
         } else if (
-          !record.submitStartedAt &&
+          record.submitStartedAt === undefined &&
           (record.state === 'queued' ||
             record.state === 'preparing' ||
             record.state === 'submitting')

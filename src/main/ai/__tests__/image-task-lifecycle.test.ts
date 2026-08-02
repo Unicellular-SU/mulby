@@ -261,6 +261,91 @@ describe('image task lifecycle', () => {
     assert.equal(restarted.store.get(task.taskId)?.billed, 'unknown')
   })
 
+  it('does not replay a persisted zero-timestamp no-guarantee submission', async () => {
+    const harness = createImageTaskHarness({ submissionSafety: 'none' })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET state = 'submitting', submit_started_at = 0
+           WHERE task_id = ?`
+        )
+        .run(task.taskId).changes,
+      1
+    )
+
+    const restarted = harness.restart()
+    await restarted.service.restore()
+    await restarted.worker.runUntilIdle()
+
+    assert.equal(harness.submitCalls, 0)
+    assert.equal(restarted.submitCalls, 0)
+    assert.equal(restarted.store.get(task.taskId)?.state, 'unknown')
+    assert.equal(restarted.store.get(task.taskId)?.billed, 'unknown')
+  })
+
+  it('does not replay a persisted zero-timestamp idempotency submission', async () => {
+    const harness = createImageTaskHarness({
+      submissionSafety: 'idempotency'
+    })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET state = 'submitting', submit_started_at = 0
+           WHERE task_id = ?`
+        )
+        .run(task.taskId).changes,
+      1
+    )
+
+    const restarted = harness.restart()
+    await restarted.service.restore()
+    await restarted.worker.runUntilIdle()
+
+    assert.equal(harness.submitCalls, 0)
+    assert.equal(restarted.submitCalls, 0)
+    assert.equal(restarted.store.get(task.taskId)?.state, 'unknown')
+    assert.equal(restarted.store.get(task.taskId)?.billed, 'unknown')
+  })
+
+  it('reconciles a persisted zero-timestamp lookup submission without replaying it', async () => {
+    const harness = createImageTaskHarness({ submissionSafety: 'lookup' })
+    const task = await harness.service.create(harness.request, {
+      ownerPluginId: 'plugin-a'
+    })
+    assert.equal(
+      harness.db
+        .prepare(
+          `UPDATE ai_image_tasks
+           SET state = 'submitting', submit_started_at = 0
+           WHERE task_id = ?`
+        )
+        .run(task.taskId).changes,
+      1
+    )
+
+    const restarted = harness.restart()
+    restarted.recoverResults.push({
+      kind: 'found',
+      result: { kind: 'async', handle: restarted.asyncHandle }
+    })
+    await restarted.service.restore()
+    assert.equal(restarted.store.get(task.taskId)?.state, 'reconciling')
+    await restarted.worker.runOnce()
+
+    assert.equal(harness.submitCalls, 0)
+    assert.equal(restarted.submitCalls, 0)
+    assert.equal(restarted.recoverCalls, 1)
+    assert.equal(restarted.store.get(task.taskId)?.state, 'submitted')
+  })
+
   it('completes from a recovered lookup result without another submission', async () => {
     const harness = createImageTaskHarness({
       submissionSafety: 'lookup'
