@@ -17,6 +17,7 @@ import { createImagePlatform } from '../images/bootstrap'
 import { validateImageRequest } from '../images/capability-validator'
 import type {
   AiImageProviderProfile,
+  AiImageRequestMapping,
   AiImageRequestMappingV2
 } from '../images/provider-profile'
 import {
@@ -71,6 +72,16 @@ function gptImage2Request(
       count: 1
     }
   }
+}
+
+function isDeclarativeImageRequestMapping(
+  request: AiImageRequestMapping | AiImageRequestMappingV2
+): request is AiImageRequestMappingV2 {
+  return (
+    'encoding' in request &&
+    (request.encoding === 'json' || request.encoding === 'multipart') &&
+    Array.isArray(request.fieldMappings)
+  )
 }
 
 describe('generic image protocol contracts', () => {
@@ -189,9 +200,10 @@ describe('generic image protocol contracts', () => {
     )
     assert.equal(resolved.capabilities.input.maxSourceImages, 1)
     assert.equal(resolved.capabilities.input.maxReferenceImages, 5)
+    const requestMapping = resolved.profile.request
+    assert.ok(isDeclarativeImageRequestMapping(requestMapping))
     assert.equal(
-      (resolved.profile.request as AiImageRequestMappingV2).referenceImages
-        ?.maxCount,
+      requestMapping.referenceImages?.maxCount,
       6
     )
     assert.equal(resolved.profile.response.errorCodePath, 'error.code')
