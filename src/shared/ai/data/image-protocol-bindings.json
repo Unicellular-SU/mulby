@@ -22,6 +22,15 @@
       "basePathPrefixes": ["/v1"],
       "exactProviderModelIds": ["gpt-image-2"]
     },
+    "capabilityOverrides": {
+      "input": {
+        "maxReferenceImages": 5
+      }
+    },
+    "responseOverrides": {
+      "errorCodePath": "error.code",
+      "errorMessagePath": "error.message"
+    },
     "requestOverrides": {
       "fieldMappings": [
         { "source": "model", "target": "model", "transport": "json" },
@@ -58,7 +67,12 @@
           "target": "client_business_id",
           "transport": "json"
         }
-      ]
+      ],
+      "referenceImages": {
+        "mode": "uploaded-urls",
+        "target": "image_urls",
+        "maxCount": 6
+      }
     }
   }
 ]

@@ -14,7 +14,11 @@ import bundledBindings from '../../../shared/ai/data/image-protocol-bindings.jso
 import { AttachmentStore } from '../attachments'
 import { createDeclarativeHttpImagesAdapter } from '../images/adapters/declarative-http-images'
 import { createImagePlatform } from '../images/bootstrap'
-import type { AiImageProviderProfile } from '../images/provider-profile'
+import { validateImageRequest } from '../images/capability-validator'
+import type {
+  AiImageProviderProfile,
+  AiImageRequestMappingV2
+} from '../images/provider-profile'
 import {
   getBuiltinImageProfile,
   replaceImageProtocolCatalog,
@@ -183,6 +187,15 @@ describe('generic image protocol contracts', () => {
       resolved.diagnostic?.matchedBindingId,
       'toapis-gpt-image-2-async-v1'
     )
+    assert.equal(resolved.capabilities.input.maxSourceImages, 1)
+    assert.equal(resolved.capabilities.input.maxReferenceImages, 5)
+    assert.equal(
+      (resolved.profile.request as AiImageRequestMappingV2).referenceImages
+        ?.maxCount,
+      6
+    )
+    assert.equal(resolved.profile.response.errorCodePath, 'error.code')
+    assert.equal(resolved.profile.response.errorMessagePath, 'error.message')
 
     const adapter = createDeclarativeHttpImagesAdapter()
     const plan = adapter.buildSubmit({
@@ -206,6 +219,53 @@ describe('generic image protocol contracts', () => {
       resolution: '1K',
       client_business_id: 'task-gpt-image-2'
     })
+  })
+
+  it('limits ToAPIs gpt-image-2 to one source plus five references before submission', () => {
+    const model = {
+      id: 'toapi:gpt-image-2',
+      label: 'gpt-image-2',
+      description: '',
+      providerRef: 'toapi'
+    } as AiModel
+    const resolved = resolveImageProfile({ provider, model })
+    const source = { attachmentId: 'source', role: 'source' as const }
+    const references = Array.from({ length: 6 }, (_, index) => ({
+      attachmentId: `reference-${index + 1}`,
+      role: 'reference' as const
+    }))
+    const request = {
+      ...gptImage2Request('edit'),
+      inputs: [source, ...references]
+    }
+
+    const invalid = validateImageRequest(request, resolved.capabilities)
+    assert.equal(invalid.valid, false)
+    assert.equal(invalid.errors[0]?.code, 'unsupported_parameter')
+    assert.match(invalid.errors[0]?.message || '', /At most 5 reference images/)
+
+    const valid = validateImageRequest(
+      { ...request, inputs: [source, ...references.slice(0, 5)] },
+      resolved.capabilities
+    )
+    assert.equal(valid.valid, true)
+
+    const adapter = createDeclarativeHttpImagesAdapter()
+    assert.throws(
+      () =>
+        adapter.buildSubmit({
+          taskId: 'task-gpt-image-2-too-many-inputs',
+          request: { ...request, model: 'gpt-image-2' },
+          profile: resolved.profile,
+          provider,
+          inputs: [source, ...references].map((input) => ({
+            ...input,
+            mimeType: 'image/png',
+            providerUrl: `https://cdn.example/${input.attachmentId}.png`
+          }))
+        }),
+      /Declarative reference images exceed maxCount: 6/
+    )
   })
 
   it('maps ToAPIs gpt-image-2 references without changing the async endpoint', () => {
