@@ -12,5 +12,53 @@
       ]
     },
     "canonicalModelId": "google/gemini-3.1-flash-image-preview"
+  },
+  {
+    "id": "toapis-gpt-image-2-async-v1",
+    "profileId": "async-upload-reference-image-task-v1",
+    "profileVersion": "1",
+    "match": {
+      "origins": ["https://toapis.com"],
+      "basePathPrefixes": ["/v1"],
+      "providerModelIds": ["gpt-image-2"]
+    },
+    "requestOverrides": {
+      "fieldMappings": [
+        { "source": "model", "target": "model", "transport": "json" },
+        { "source": "prompt", "target": "prompt", "transport": "json" },
+        {
+          "source": "output.aspectRatio",
+          "target": "size",
+          "transport": "json",
+          "transform": "aspect-ratio",
+          "omitIfEmpty": true
+        },
+        {
+          "source": "output.count",
+          "target": "n",
+          "transport": "json",
+          "transform": "number"
+        },
+        {
+          "source": "output.resolution",
+          "target": "resolution",
+          "transport": "json",
+          "transform": "string",
+          "omitIfEmpty": true
+        },
+        {
+          "source": "preparedInputs.urls",
+          "target": "image_urls",
+          "transport": "json",
+          "transform": "array",
+          "omitIfEmpty": true
+        },
+        {
+          "source": "task.id",
+          "target": "client_business_id",
+          "transport": "json"
+        }
+      ]
+    }
   }
 ]

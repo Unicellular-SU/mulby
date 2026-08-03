@@ -51,6 +51,24 @@ function generationRequest(): AiImageRequest {
   }
 }
 
+function gptImage2Request(
+  operation: 'generate' | 'edit' = 'generate'
+): AiImageRequest {
+  return {
+    operation,
+    model: 'toapi:gpt-image-2',
+    prompt:
+      operation === 'generate'
+        ? 'draw a character'
+        : 'keep the character consistent',
+    output: {
+      aspectRatio: '3:2',
+      resolution: '1K',
+      count: 1
+    }
+  }
+}
+
 describe('generic image protocol contracts', () => {
   it('ships the reusable protocol family profiles', () => {
     for (const profileId of [
@@ -145,6 +163,122 @@ describe('generic image protocol contracts', () => {
         (binding) => binding.id === 'toapis-gemini-image-async-v1'
       ),
       true
+    )
+  })
+
+  it('binds ToAPIs gpt-image-2 to async tasks with top-level resolution', () => {
+    const model = {
+      id: 'toapi:gpt-image-2',
+      label: 'gpt-image-2',
+      description: '',
+      providerRef: 'toapi'
+    } as AiModel
+    const resolved = resolveImageProfile({ provider, model })
+
+    assert.equal(
+      resolved.profile.id,
+      'async-upload-reference-image-task-v1'
+    )
+    assert.equal(
+      resolved.diagnostic?.matchedBindingId,
+      'toapis-gpt-image-2-async-v1'
+    )
+
+    const adapter = createDeclarativeHttpImagesAdapter()
+    const plan = adapter.buildSubmit({
+      taskId: 'task-gpt-image-2',
+      request: {
+        ...gptImage2Request(),
+        model: 'gpt-image-2'
+      },
+      profile: resolved.profile,
+      provider,
+      inputs: []
+    })
+
+    assert.equal(plan.kind, 'http')
+    assert.equal(plan.url, 'https://toapis.com/v1/images/generations')
+    assert.deepEqual(JSON.parse(String(plan.body)), {
+      model: 'gpt-image-2',
+      prompt: 'draw a character',
+      size: '3:2',
+      n: 1,
+      resolution: '1K',
+      client_business_id: 'task-gpt-image-2'
+    })
+  })
+
+  it('maps ToAPIs gpt-image-2 references without changing the async endpoint', () => {
+    const model = {
+      id: 'toapi:gpt-image-2',
+      label: 'gpt-image-2',
+      description: '',
+      providerRef: 'toapi'
+    } as AiModel
+    const resolved = resolveImageProfile({ provider, model })
+    const adapter = createDeclarativeHttpImagesAdapter()
+    const plan = adapter.buildSubmit({
+      taskId: 'task-gpt-image-2-edit',
+      request: {
+        ...gptImage2Request('edit'),
+        model: 'gpt-image-2'
+      },
+      profile: resolved.profile,
+      provider,
+      inputs: [
+        {
+          attachmentId: 'reference-1',
+          role: 'reference',
+          mimeType: 'image/png',
+          providerUrl: 'https://cdn.example/reference.png'
+        }
+      ]
+    })
+
+    assert.equal(plan.kind, 'http')
+    assert.equal(plan.url, 'https://toapis.com/v1/images/generations')
+    assert.deepEqual(JSON.parse(String(plan.body)), {
+      model: 'gpt-image-2',
+      prompt: 'keep the character consistent',
+      size: '3:2',
+      n: 1,
+      resolution: '1K',
+      image_urls: ['https://cdn.example/reference.png'],
+      client_business_id: 'task-gpt-image-2-edit'
+    })
+  })
+
+  it('does not apply the ToAPIs gpt-image-2 binding outside its exact scope', () => {
+    const vip = resolveImageProfile({
+      provider,
+      model: {
+        id: 'toapi:gpt-image-2-vip',
+        label: 'gpt-image-2-vip',
+        description: '',
+        providerRef: 'toapi'
+      } as AiModel
+    })
+    const otherOrigin = resolveImageProfile({
+      provider: {
+        ...provider,
+        id: 'other-gateway',
+        baseURL: 'https://images.example/v1'
+      },
+      model: {
+        id: 'other-gateway:gpt-image-2',
+        label: 'gpt-image-2',
+        description: '',
+        providerRef: 'other-gateway'
+      } as AiModel
+    })
+
+    assert.notEqual(
+      vip.diagnostic?.matchedBindingId,
+      'toapis-gpt-image-2-async-v1'
+    )
+    assert.notEqual(
+      otherOrigin.diagnostic?.matchedBindingId,
+      'toapis-gpt-image-2-async-v1'
     )
   })
 
