@@ -372,7 +372,8 @@ function outcomeKey(binding: AiImageProtocolBinding): string {
       canonicalModelId: binding.canonicalModelId,
       endpointOverrides: binding.endpointOverrides,
       capabilityOverrides: binding.capabilityOverrides,
-      requestOverrides: binding.requestOverrides
+      requestOverrides: binding.requestOverrides,
+      responseOverrides: binding.responseOverrides
     })
   )
 }

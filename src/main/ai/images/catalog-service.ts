@@ -152,7 +152,12 @@ const BINDING_FIELDS = new Set([
   'canonicalModelId',
   'endpointOverrides',
   'capabilityOverrides',
-  'requestOverrides'
+  'requestOverrides',
+  'responseOverrides'
+])
+const BINDING_RESPONSE_OVERRIDE_FIELDS = new Set([
+  'errorCodePath',
+  'errorMessagePath'
 ])
 const BINDING_MATCH_FIELDS = new Set([
   'origins',
@@ -433,6 +438,23 @@ function safeDotPath(value: string, label: string): void {
     if (FORBIDDEN_PATH_SEGMENTS.has(segment)) {
       throw new Error(
         `${label} contains forbidden path segment: ${segment}`
+      )
+    }
+  }
+}
+
+function validateBindingResponseOverrides(value: unknown): void {
+  const response = object(value, 'binding response overrides')
+  allowedKeys(
+    response,
+    BINDING_RESPONSE_OVERRIDE_FIELDS,
+    'binding response overrides'
+  )
+  for (const key of BINDING_RESPONSE_OVERRIDE_FIELDS) {
+    if (response[key] !== undefined) {
+      safeDotPath(
+        requiredString(response[key], `binding response override ${key}`),
+        `binding response override ${key}`
       )
     }
   }
@@ -755,6 +777,9 @@ function validateBinding(value: unknown): JsonObject {
   }
   if (binding.requestOverrides !== undefined) {
     validateRequestV2(binding.requestOverrides, true)
+  }
+  if (binding.responseOverrides !== undefined) {
+    validateBindingResponseOverrides(binding.responseOverrides)
   }
   return binding
 }

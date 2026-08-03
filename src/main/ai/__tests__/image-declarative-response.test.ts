@@ -87,6 +87,85 @@ describe('declarative image response extraction', () => {
     })
   })
 
+  it('extracts declared provider code and message from a failed async poll', () => {
+    const result = extractDeclarativePoll({
+      status: 200,
+      body: {
+        status: 'failed',
+        error: {
+          code: 'generation_failed',
+          message: '参考图最多支持 6 张'
+        }
+      },
+      profile: asyncProfile({
+        statusPath: 'status',
+        errorCodePath: 'error.code',
+        errorMessagePath: 'error.message'
+      }),
+      handle: {
+        providerTaskId: 'task-1',
+        statusUrl: 'https://example.test/task-1'
+      }
+    })
+    assert.deepEqual(result, {
+      kind: 'failed',
+      error: {
+        code: 'provider_rejected',
+        phase: 'poll',
+        message: '参考图最多支持 6 张',
+        retryable: false,
+        billed: 'unknown',
+        providerCode: 'generation_failed'
+      }
+    })
+  })
+
+  it('falls back when declared failed-poll error fields are absent', () => {
+    const result = extractDeclarativePoll({
+      status: 200,
+      body: { status: 'failed' },
+      profile: asyncProfile({
+        statusPath: 'status',
+        errorCodePath: 'error.code',
+        errorMessagePath: 'error.message'
+      }),
+      handle: {
+        providerTaskId: 'task-2',
+        statusUrl: 'https://example.test/task-2'
+      }
+    })
+    assert.equal(result.kind, 'failed')
+    if (result.kind !== 'failed') assert.fail('expected failed result')
+    assert.equal(result.error.message, 'Image provider task failed')
+    assert.equal(result.error.providerCode, undefined)
+  })
+
+  it('bounds declared failed-poll provider errors', () => {
+    const result = extractDeclarativePoll({
+      status: 200,
+      body: {
+        status: 'failed',
+        error: {
+          code: ` ${'c'.repeat(300)} `,
+          message: ` ${'m'.repeat(3_000)} `
+        }
+      },
+      profile: asyncProfile({
+        statusPath: 'status',
+        errorCodePath: 'error.code',
+        errorMessagePath: 'error.message'
+      }),
+      handle: {
+        providerTaskId: 'task-3',
+        statusUrl: 'https://example.test/task-3'
+      }
+    })
+    assert.equal(result.kind, 'failed')
+    if (result.kind !== 'failed') assert.fail('expected failed result')
+    assert.equal(result.error.message.length, 2_048)
+    assert.equal(result.error.providerCode?.length, 256)
+  })
+
   it('classifies a 2xx shape mismatch without exposing values', () => {
     assert.throws(
       () =>

@@ -467,6 +467,58 @@ describe('image protocol catalog v2', () => {
     assert.equal(installed.bindings[0]?.id, 'gateway-image')
   })
 
+  it('accepts binding response error paths and rejects unsafe paths', async () => {
+    const { installCatalog } = createInstaller()
+    const installed = await installCatalog({
+      version: 'v2-response-overrides',
+      minMulbyVersion: '0.9.10',
+      profiles: [asyncJsonProfile()],
+      bindings: [
+        {
+          id: 'gateway-response-errors',
+          profileId: 'async-json-image-task-v1',
+          profileVersion: '1',
+          match: {
+            origins: ['https://gateway.example'],
+            providerModelIds: ['image-model']
+          },
+          responseOverrides: {
+            errorCodePath: 'error.code',
+            errorMessagePath: 'error.message'
+          }
+        }
+      ]
+    })
+    assert.deepEqual(installed.bindings[0]?.responseOverrides, {
+      errorCodePath: 'error.code',
+      errorMessagePath: 'error.message'
+    })
+
+    await assert.rejects(
+      () =>
+        installCatalog({
+          version: 'v2-unsafe-response-overrides',
+          minMulbyVersion: '0.9.10',
+          profiles: [asyncJsonProfile()],
+          bindings: [
+            {
+              id: 'gateway-unsafe-response-errors',
+              profileId: 'async-json-image-task-v1',
+              profileVersion: '1',
+              match: {
+                origins: ['https://gateway.example'],
+                providerModelIds: ['image-model']
+              },
+              responseOverrides: {
+                errorMessagePath: '__proto__.message'
+              }
+            }
+          ]
+        }),
+      /binding response override errorMessagePath must be a safe dot path/
+    )
+  })
+
   it('accepts whitelisted idempotency headers', async () => {
     const { installCatalog } = createInstaller()
     const installed = await installCatalog(

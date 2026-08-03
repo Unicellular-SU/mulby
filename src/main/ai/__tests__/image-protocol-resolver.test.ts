@@ -99,6 +99,38 @@ describe('image protocol binding resolution', () => {
     assert.equal(result.diagnostic.unresolvedReasons.includes('binding_conflict'), true)
   })
 
+  it('reports a conflict when equal bindings differ only by response overrides', () => {
+    const result = resolveImageProtocolBinding({
+      provider: {
+        id: 'gateway',
+        type: 'new-api',
+        enabled: true,
+        baseURL: 'https://image.gateway.example/v1'
+      },
+      bindings: [
+        {
+          id: 'binding-response-a',
+          profileId: 'profile-a',
+          profileVersion: '1',
+          match: { providerTypes: ['new-api'] },
+          responseOverrides: { errorMessagePath: 'error.message' }
+        },
+        {
+          id: 'binding-response-b',
+          profileId: 'profile-a',
+          profileVersion: '1',
+          match: { providerTypes: ['new-api'] },
+          responseOverrides: { errorMessagePath: 'message' }
+        }
+      ]
+    })
+    assert.equal(result.binding, undefined)
+    assert.equal(
+      result.diagnostic.unresolvedReasons.includes('binding_conflict'),
+      true
+    )
+  })
+
   it('matches base path prefixes only at a segment boundary', () => {
     const binding: AiImageProtocolBinding = {
       id: 'path',

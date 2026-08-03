@@ -39,6 +39,10 @@ export interface AiImageResponseExtraction {
   errorMessagePath?: string
 }
 
+export type AiImageBindingResponseOverrides = Partial<
+  Pick<AiImageResponseExtraction, 'errorCodePath' | 'errorMessagePath'>
+>
+
 export interface AiImageErrorRule {
   status?: number
   providerCode?: string
@@ -138,6 +142,7 @@ export interface AiImageProtocolBinding {
   endpointOverrides?: Partial<AiImageEndpointSet>
   capabilityOverrides?: AiImageCapabilityOverrides
   requestOverrides?: Partial<AiImageRequestMappingV2>
+  responseOverrides?: AiImageBindingResponseOverrides
 }
 
 export interface AiImageProviderProfile {

@@ -79,6 +79,17 @@ function readPath(body: unknown, path: string | undefined): unknown {
   return current
 }
 
+function declaredText(
+  body: unknown,
+  path: string | undefined,
+  maximumLength: number
+): string | undefined {
+  const value = readPath(body, path)
+  return typeof value === 'string'
+    ? value.trim().slice(0, maximumLength)
+    : undefined
+}
+
 function ensureSuccessStatus(status: number, label: string): void {
   if (status < 200 || status >= 300) {
     throw Object.assign(new Error(`${label} returned HTTP ${status}`), {
@@ -296,14 +307,25 @@ export function extractDeclarativePoll(
       ? profile.statusMapping?.[statusValue.toLowerCase()]
       : undefined
   if (state === 'failed') {
+    const providerMessage = declaredText(
+      body,
+      profile.response.errorMessagePath,
+      2_048
+    )
+    const providerCode = declaredText(
+      body,
+      profile.response.errorCodePath,
+      256
+    )
     return {
       kind: 'failed',
       error: {
         code: 'provider_rejected',
         phase: 'poll',
-        message: 'Image provider task failed',
+        message: providerMessage || 'Image provider task failed',
         retryable: false,
-        billed: 'unknown'
+        billed: 'unknown',
+        ...(providerCode ? { providerCode } : {})
       }
     }
   }

@@ -922,6 +922,13 @@ export function resolveImageProfile(input: {
     applyBindingRequestOverrides(profile, binding.requestOverrides)
   }
 
+  if (binding?.responseOverrides) {
+    profile.response = {
+      ...profile.response,
+      ...binding.responseOverrides
+    }
+  }
+
   if (providerImages?.endpointOverrides) {
     profile.endpoints = {
       ...profile.endpoints,
