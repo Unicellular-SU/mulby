@@ -258,6 +258,24 @@ describe('generic image protocol contracts', () => {
         providerRef: 'toapi'
       } as AiModel
     })
+    const namespaced = resolveImageProfile({
+      provider,
+      model: {
+        id: 'toapi:openai/gpt-image-2',
+        label: 'openai/gpt-image-2',
+        description: '',
+        providerRef: 'toapi'
+      } as AiModel
+    })
+    const dated = resolveImageProfile({
+      provider,
+      model: {
+        id: 'toapi:gpt-image-2-20260803',
+        label: 'gpt-image-2-20260803',
+        description: '',
+        providerRef: 'toapi'
+      } as AiModel
+    })
     const otherOrigin = resolveImageProfile({
       provider: {
         ...provider,
@@ -274,6 +292,14 @@ describe('generic image protocol contracts', () => {
 
     assert.notEqual(
       vip.diagnostic?.matchedBindingId,
+      'toapis-gpt-image-2-async-v1'
+    )
+    assert.notEqual(
+      namespaced.diagnostic?.matchedBindingId,
+      'toapis-gpt-image-2-async-v1'
+    )
+    assert.notEqual(
+      dated.diagnostic?.matchedBindingId,
       'toapis-gpt-image-2-async-v1'
     )
     assert.notEqual(

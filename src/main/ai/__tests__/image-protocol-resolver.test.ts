@@ -146,6 +146,31 @@ describe('image protocol binding resolution', () => {
     assert.equal(resolve('nano-banana-2-pro', ['nano-banana-2']).binding, undefined)
   })
 
+  it('matches exact provider model ids without path or date candidates', () => {
+    const resolve = (providerModelId: string) =>
+      resolveImageProtocolBinding({
+        provider: {
+          id: 'gw',
+          type: 'custom',
+          enabled: true,
+          baseURL: 'https://gw.example/v1'
+        },
+        providerModelId,
+        bindings: [
+          {
+            id: 'exact-model',
+            profileId: 'p',
+            profileVersion: '1',
+            match: { exactProviderModelIds: ['gpt-image-2'] }
+          }
+        ]
+      })
+
+    assert.equal(resolve(' GPT-IMAGE-2 ').binding?.id, 'exact-model')
+    assert.equal(resolve('openai/gpt-image-2').binding, undefined)
+    assert.equal(resolve('gpt-image-2-20260803').binding, undefined)
+  })
+
   it('ignores catalog identity dimensions when the identity is ambiguous', () => {
     const result = resolveImageProtocolBinding({
       provider: {

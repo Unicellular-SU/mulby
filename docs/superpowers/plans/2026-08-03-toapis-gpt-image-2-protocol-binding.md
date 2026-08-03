@@ -11,8 +11,8 @@
 ## Global Constraints
 
 - Do not add `providerId === 'toapi'`, model-brand branching, a ToAPIs-specific Adapter, IPC, or settings field in production TypeScript.
-- Match only Origin `https://toapis.com`, Base Path prefix `/v1`, and Provider Model ID `gpt-image-2`.
-- Do not match `gpt-image-2-vip`, `gpt-image-1.5-official`, another Origin, or another model.
+- Match only Origin `https://toapis.com`, Base Path prefix `/v1`, and `exactProviderModelIds: ["gpt-image-2"]`; this field compares only the trim/lowercase raw provider model ID.
+- Do not match `gpt-image-2-vip`, `gpt-image-1.5-official`, `openai/gpt-image-2`, `gpt-image-2-20260803`, another Origin, or another model.
 - Preserve the existing `toapis-gemini-image-async-v1` Binding and its `metadata.resolution` mapping.
 - Reuse `async-upload-reference-image-task-v1` upload, async polling, lookup recovery, and result extraction behavior.
 - Send `output.aspectRatio` as `size` and `output.resolution` as top-level `resolution`.
@@ -208,7 +208,7 @@ Append this object to `src/shared/ai/data/image-protocol-bindings.json` without 
   "match": {
     "origins": ["https://toapis.com"],
     "basePathPrefixes": ["/v1"],
-    "providerModelIds": ["gpt-image-2"]
+    "exactProviderModelIds": ["gpt-image-2"]
   },
   "requestOverrides": {
     "fieldMappings": [

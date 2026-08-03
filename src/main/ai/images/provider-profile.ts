@@ -127,6 +127,7 @@ export interface AiImageProtocolBinding {
     modelsDevProviderIds?: string[]
     providerTypes?: string[]
     providerModelIds?: string[]
+    exactProviderModelIds?: string[]
     canonicalModelIds?: string[]
     modelAliases?: string[]
     families?: string[]

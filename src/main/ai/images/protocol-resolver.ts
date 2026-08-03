@@ -4,7 +4,8 @@
  * 规则（全部为结构化比较，不做 contains/fuzzy）：
  *   - Origin 用 `URL.origin` 规范化比较；`*.example.com` 通配只在标签边界匹配；
  *     basePathPrefixes 按路径 segment 边界比较。
- *   - 模型 ID 只做 trim/lowercase、路径末段和 `-<6~8 位日期>` 后缀候选的相等比较。
+ *   - providerModelIds 只做 trim/lowercase、路径末段和 `-<6~8 位日期>` 后缀候选的相等比较；
+ *     exactProviderModelIds 只与原始 providerModelId 的 trim/lowercase 完整相等。
  *   - canonical/family/models.dev provider/模态条件仅在 models.dev 身份确定性命中
  *     （exact-provider-model / unique-alias）时参与匹配；ambiguous/none 一律不满足。
  *   - 每个 binding 声明的全部条件必须同时满足（AND）；specificity 为结构化 tuple，
@@ -243,6 +244,23 @@ function evaluateBinding(
       modelScore = 2
     } else {
       failures.push('model_mismatch')
+    }
+  }
+
+  if (match.exactProviderModelIds?.length) {
+    conditionCount += 1
+    const providerModelId = context.providerModelId
+      ? normalizeId(context.providerModelId)
+      : undefined
+    if (
+      providerModelId &&
+      match.exactProviderModelIds.some(
+        (candidate) => normalizeId(candidate) === providerModelId
+      )
+    ) {
+      modelScore = 2
+    } else {
+      failures.push('exact_model_mismatch')
     }
   }
 

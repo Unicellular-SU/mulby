@@ -39,9 +39,9 @@ Mulby 已具备声明式图片 Profile、Binding、异步任务轮询、参考�
 
 - Origin：`https://toapis.com`
 - Base Path 前缀：`/v1`
-- Provider Model ID：`gpt-image-2`
+- `exactProviderModelIds`：`gpt-image-2`
 
-匹配不依赖用户定义的 Provider 实例 ID。用户可以把实例命名为 `toapi`、`images` 或其他名称；解析器使用配置地址、路径和去掉 Mulby 前缀后的模型名进行确定性匹配。
+匹配不依赖用户定义的 Provider 实例 ID。用户可以把实例命名为 `toapi`、`images` 或其他名称；解析器使用配置地址、路径和去掉 Mulby 前缀后的模型名进行确定性匹配。`exactProviderModelIds` 仅将原始 Provider Model ID 做 trim/lowercase 后完整比较；不使用路径末段、日期后缀候选或 aliases，因此 `openai/gpt-image-2` 和 `gpt-image-2-20260803` 不命中。
 
 其他 Origin 上的 `gpt-image-2` 不会自动命中这条 Binding。它们继续使用自身 Binding、用户显式 Profile 或现有安全回退。
 
@@ -74,7 +74,7 @@ Binding 继承 `async-upload-reference-image-task-v1` 的端点、响应和安�
 所有测试使用本地数据或 Mock HTTP Server，不调用真实 ToAPIs：
 
 1. Profile 解析测试：正确 Origin、`/v1` 和 `gpt-image-2` 命中新 Binding。
-2. 负向解析测试：不同 Origin、不同模型名和 `gpt-image-2-vip` 不命中。
+2. 负向解析测试：不同 Origin、不同模型名、`gpt-image-2-vip`、`openai/gpt-image-2` 和 `gpt-image-2-20260803` 不命中。
 3. 请求契约测试：文生图请求体包含比例 `size` 和顶层 `resolution`，不包含 `metadata.resolution`。
 4. 异步生命周期测试：一次提交得到任务 ID，轮询完成后下载并保存一个结果。
 5. 参考图测试：图片只上传一次，编辑请求携带 `image_urls`，提交端点仍为 `/images/generations`。

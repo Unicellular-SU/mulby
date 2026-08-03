@@ -20,7 +20,7 @@
     "match": {
       "origins": ["https://toapis.com"],
       "basePathPrefixes": ["/v1"],
-      "providerModelIds": ["gpt-image-2"]
+      "exactProviderModelIds": ["gpt-image-2"]
     },
     "requestOverrides": {
       "fieldMappings": [

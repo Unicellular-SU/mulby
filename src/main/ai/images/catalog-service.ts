@@ -160,6 +160,7 @@ const BINDING_MATCH_FIELDS = new Set([
   'modelsDevProviderIds',
   'providerTypes',
   'providerModelIds',
+  'exactProviderModelIds',
   'canonicalModelIds',
   'modelAliases',
   'families',
