@@ -26,6 +26,7 @@ async function makePlatform(input: {
   provider: AiProviderConfig
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>
   catalogService?: { load(): Promise<unknown> }
+  providerMaxSseFrames?: number
 }) {
   const root = await mkdtemp(join(tmpdir(), 'mulby-image-final-review-'))
   const db = new DatabaseSync(':memory:')
@@ -49,7 +50,8 @@ async function makePlatform(input: {
     secretCodec: codec,
     artifactRoot: () => join(root, 'artifacts'),
     fetchImpl: input.fetchImpl,
-    catalogService: input.catalogService
+    catalogService: input.catalogService,
+    providerMaxSseFrames: input.providerMaxSseFrames
   }
   return {
     platform: createImagePlatform(options as never),
@@ -482,6 +484,61 @@ describe('image final-review production regressions', () => {
       controller.close()
       await pending
       assert.equal(emittedBeforeClose, true)
+    } finally {
+      replaceImageCatalogProfiles([])
+    }
+  })
+
+  it('rejects an SSE response above the configured frame limit', async () => {
+    const profile = {
+      ...getBuiltinImageProfile('openai-compatible-images'),
+      id: 'bounded-sse-profile',
+      capabilities: {
+        ...getBuiltinImageProfile('openai-compatible-images').capabilities,
+        lifecycle: {
+          mode: 'stream' as const,
+          nativePreview: true,
+          cancellable: false
+        }
+      },
+      request: {
+        ...getBuiltinImageProfile('openai-compatible-images').request,
+        responseMode: 'sse' as const
+      }
+    }
+    replaceImageCatalogProfiles([profile])
+    try {
+      const frames = [
+        { type: 'progress', progress: 0.1 },
+        { type: 'progress', progress: 0.2 },
+        {
+          type: 'completed',
+          data: [{ b64_json: ONE_PIXEL_PNG }]
+        }
+      ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')
+      const provider = localProvider(
+        'bounded-sse-provider',
+        'bounded-sse-profile'
+      )
+      const { platform } = await makePlatform({
+        provider,
+        providerMaxSseFrames: 2,
+        fetchImpl: async () => new Response(frames, {
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      })
+
+      const task = await platform.tasks.submit(
+        {
+          operation: 'generate',
+          model: 'bounded-sse-provider:image-model',
+          prompt: 'draw'
+        },
+        { ownerPluginId: 'plugin-a' }
+      )
+
+      assert.equal(task.state, 'failed')
+      assert.equal(task.error?.code, 'protocol_response_mismatch')
     } finally {
       replaceImageCatalogProfiles([])
     }

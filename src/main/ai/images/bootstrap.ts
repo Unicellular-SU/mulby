@@ -137,6 +137,70 @@ type FetchLike = (
   init: RequestInit
 ) => Promise<Response>
 
+const DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS = 5 * 60 * 1000
+const DEFAULT_PROVIDER_MAX_RESPONSE_BYTES = 256 * 1024 * 1024
+const DEFAULT_PROVIDER_MAX_SSE_FRAME_BYTES = 72 * 1024 * 1024
+const DEFAULT_PROVIDER_MAX_SSE_FRAMES = 10_000
+
+interface ProviderResponseLimits {
+  maxBytes: number
+  maxSseFrameBytes: number
+  maxSseFrames: number
+}
+
+function positiveInteger(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.max(1, Math.floor(value))
+    : fallback
+}
+
+function providerResponseLimitError(
+  kind: 'bytes' | 'sse_frame_bytes' | 'sse_frames',
+  limit: number
+): Error {
+  return Object.assign(
+    new Error('Image provider response exceeded its resource limit'),
+    {
+      imageErrorCode: 'protocol_response_mismatch' as const,
+      imageErrorRetryable: false as const,
+      dispatched: true as const,
+      details: { responseLimit: kind, limit }
+    }
+  )
+}
+
+function providerTimeoutError(timeoutMs: number): Error {
+  return Object.assign(
+    new Error(`Image provider request timed out after ${timeoutMs}ms`),
+    {
+      name: 'TimeoutError',
+      code: 'ETIMEDOUT',
+      dispatched: true as const
+    }
+  )
+}
+
+async function withProviderDeadline<T>(
+  timeoutMs: number,
+  operation: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = providerTimeoutError(timeoutMs)
+      controller.abort(error)
+      reject(error)
+    }, timeoutMs)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([operation(controller.signal), timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 export interface CreateImagePlatformOptions {
   db: ImageSqliteLike
   attachmentStore: AttachmentStoreLike
@@ -146,6 +210,14 @@ export interface CreateImagePlatformOptions {
   artifactRoot: () => string
   fetchImpl?: FetchLike
   resultFetchImpl?: FetchLike
+  /** @internal Main-process/test resource limits; never populated from plugin input. */
+  providerRequestTimeoutMs?: number
+  /** @internal Main-process/test resource limits; never populated from plugin input. */
+  providerMaxResponseBytes?: number
+  /** @internal Main-process/test resource limits; never populated from plugin input. */
+  providerMaxSseFrameBytes?: number
+  /** @internal Main-process/test resource limits; never populated from plugin input. */
+  providerMaxSseFrames?: number
   catalogService?: {
     load(): Promise<ImageProfileCatalog | undefined>
     installSignedUpdate?(
@@ -159,6 +231,7 @@ export interface CreateImagePlatformOptions {
     aspectRatio?: string
     n?: number
     maxRetries: number
+    abortSignal?: AbortSignal
   }) => Promise<unknown>
 }
 
@@ -269,10 +342,33 @@ function assertTrustedRequestOrigin(
 async function parseResponseBody(
   response: Response,
   responseMode: 'json' | 'sse',
-  onSseData?: (value: unknown) => void
+  limits: ProviderResponseLimits,
+  onSseData?: (value: unknown) => boolean | void
 ): Promise<unknown> {
   if (responseMode === 'json') {
-    const text = await response.text()
+    if (!response.body) return {}
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    const chunks: string[] = []
+    let totalBytes = 0
+    let completed = false
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        totalBytes += value.byteLength
+        if (totalBytes > limits.maxBytes) {
+          throw providerResponseLimitError('bytes', limits.maxBytes)
+        }
+        chunks.push(decoder.decode(value, { stream: true }))
+      }
+      chunks.push(decoder.decode())
+      completed = true
+    } finally {
+      if (!completed) await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    }
+    const text = chunks.join('')
     if (!text.trim()) return {}
     try {
       return JSON.parse(text)
@@ -287,7 +383,16 @@ async function parseResponseBody(
   const events: unknown[] = []
   const decoder = new TextDecoder()
   let pending = ''
-  const consume = (frame: string) => {
+  let pendingBytes = 0
+  let totalBytes = 0
+  let frameCount = 0
+  const consume = (frame: string, frameBytes: number) => {
+    if (frameBytes > limits.maxSseFrameBytes) {
+      throw providerResponseLimitError(
+        'sse_frame_bytes',
+        limits.maxSseFrameBytes
+      )
+    }
     const data = frame
       .split(/\r?\n/)
       .filter((line) => line.startsWith('data:'))
@@ -295,29 +400,61 @@ async function parseResponseBody(
       .join('\n')
       .trim()
     if (!data || data === '[DONE]') return
+    frameCount += 1
+    if (frameCount > limits.maxSseFrames) {
+      throw providerResponseLimitError('sse_frames', limits.maxSseFrames)
+    }
     try {
       const parsed = JSON.parse(data) as unknown
-      events.push(parsed)
-      onSseData?.(parsed)
+      const retain = onSseData?.(parsed)
+      if (!onSseData || retain === true) {
+        if (onSseData) events.length = 0
+        events.push(parsed)
+      }
     } catch {
       // Ignore malformed provider frames while keeping the stream alive.
     }
   }
-  for await (const chunk of response.body as unknown as AsyncIterable<
-    Uint8Array
-  >) {
-    pending += decoder.decode(chunk, { stream: true })
-    let boundary = /\r?\n\r?\n/.exec(pending)
-    while (boundary) {
-      consume(pending.slice(0, boundary.index))
-      pending = pending.slice(
-        boundary.index + boundary[0].length
-      )
-      boundary = /\r?\n\r?\n/.exec(pending)
+  const reader = response.body.getReader()
+  let completed = false
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      totalBytes += value.byteLength
+      if (totalBytes > limits.maxBytes) {
+        throw providerResponseLimitError('bytes', limits.maxBytes)
+      }
+      const decoded = decoder.decode(value, { stream: true })
+      pending += decoded
+      pendingBytes += Buffer.byteLength(decoded, 'utf8')
+      let boundary = /\r?\n\r?\n/.exec(pending)
+      while (boundary) {
+        const frame = pending.slice(0, boundary.index)
+        const frameBytes = Buffer.byteLength(frame, 'utf8')
+        consume(frame, frameBytes)
+        pending = pending.slice(
+          boundary.index + boundary[0].length
+        )
+        pendingBytes -= frameBytes + boundary[0].length
+        boundary = /\r?\n\r?\n/.exec(pending)
+      }
+      if (pendingBytes > limits.maxSseFrameBytes) {
+        throw providerResponseLimitError(
+          'sse_frame_bytes',
+          limits.maxSseFrameBytes
+        )
+      }
     }
+    const decoded = decoder.decode()
+    pending += decoded
+    pendingBytes += Buffer.byteLength(decoded, 'utf8')
+    if (pending.trim()) consume(pending, pendingBytes)
+    completed = true
+  } finally {
+    if (!completed) await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
   }
-  pending += decoder.decode()
-  if (pending.trim()) consume(pending)
   return events
 }
 
@@ -325,94 +462,118 @@ async function executeHttpPlan(input: {
   plan: AdapterHttpPlan | Extract<AdapterSubmitPlan, { kind: 'http' }>
   execution: ResolvedImageExecution
   fetchImpl?: FetchLike
-  onSseData?: (value: unknown) => void
+  onSseData?: (value: unknown) => boolean | void
   originKind?: 'control' | 'declarative'
+  timeoutMs?: number
+  responseLimits?: Partial<ProviderResponseLimits>
 }): Promise<AdapterHttpResponse> {
-  const initialUrl = resolvePlanUrl(
-    input.plan.url,
-    input.execution.provider
+  const timeoutMs = positiveInteger(
+    input.timeoutMs,
+    DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS
   )
-  const initialOrigin = new URL(initialUrl).origin
-  let currentUrl = initialUrl
-
-  for (let redirectCount = 0; redirectCount <= 5; redirectCount += 1) {
-    const guardOptions = {
-      allowInsecureLocalhost:
-        input.execution.allowInsecureLocalhost,
-      providerOrigin: currentUrl
-    }
-    assertTrustedRequestOrigin(
-      currentUrl,
-      input.execution,
-      input.originKind === 'declarative'
-        ? initialOrigin
-        : undefined
+  const responseLimits: ProviderResponseLimits = {
+    maxBytes: positiveInteger(
+      input.responseLimits?.maxBytes,
+      DEFAULT_PROVIDER_MAX_RESPONSE_BYTES
+    ),
+    maxSseFrameBytes: positiveInteger(
+      input.responseLimits?.maxSseFrameBytes,
+      DEFAULT_PROVIDER_MAX_SSE_FRAME_BYTES
+    ),
+    maxSseFrames: positiveInteger(
+      input.responseLimits?.maxSseFrames,
+      DEFAULT_PROVIDER_MAX_SSE_FRAMES
     )
-    if (new URL(currentUrl).origin !== initialOrigin) {
-      throw new Error(
-        'Image provider redirect changed origin; credentials were not forwarded'
-      )
-    }
-
-    let response: Response
-    try {
-      const requestInit: RequestInit = {
-        method: input.plan.method,
-        headers: requestHeaders(input.plan, input.execution),
-        body:
-          input.plan.method === 'GET'
-            ? undefined
-            : input.plan.body,
-        redirect: 'manual'
-      }
-      if (input.fetchImpl) {
-        await assertImageUrlAllowed(currentUrl, guardOptions)
-        response = await input.fetchImpl(currentUrl, requestInit)
-      } else {
-        response = await fetchImageUrl(
-          currentUrl,
-          requestInit,
-          guardOptions
-        )
-      }
-    } catch (error) {
-      throw error instanceof Error
-        ? error
-        : new Error(String(error))
-    }
-
-    if (response.status < 300 || response.status >= 400) {
-      return {
-        status: response.status,
-        headers: response.headers,
-        body: await parseResponseBody(
-          response,
-          input.plan.responseMode,
-          input.onSseData
-        )
-      }
-    }
-
-    if (input.plan.method !== 'GET') {
-      await response.body?.cancel().catch(() => undefined)
-      throw Object.assign(
-        new Error(
-          'Image provider redirected a billable request; automatic replay is disabled'
-        ),
-        { dispatched: true }
-      )
-    }
-    const location = response.headers.get('location')
-    if (!location) {
-      throw new Error('Image provider redirect has no location')
-    }
-    if (redirectCount === 5) {
-      throw new Error('Image provider exceeded five redirects')
-    }
-    await response.body?.cancel().catch(() => undefined)
-    currentUrl = new URL(location, currentUrl).toString()
   }
-  throw new Error('Image provider redirect handling failed')
+  return await withProviderDeadline(timeoutMs, async (signal) => {
+    const initialUrl = resolvePlanUrl(
+      input.plan.url,
+      input.execution.provider
+    )
+    const initialOrigin = new URL(initialUrl).origin
+    let currentUrl = initialUrl
+
+    for (let redirectCount = 0; redirectCount <= 5; redirectCount += 1) {
+      const guardOptions = {
+        allowInsecureLocalhost:
+          input.execution.allowInsecureLocalhost,
+        providerOrigin: currentUrl
+      }
+      assertTrustedRequestOrigin(
+        currentUrl,
+        input.execution,
+        input.originKind === 'declarative'
+          ? initialOrigin
+          : undefined
+      )
+      if (new URL(currentUrl).origin !== initialOrigin) {
+        throw new Error(
+          'Image provider redirect changed origin; credentials were not forwarded'
+        )
+      }
+
+      let response: Response
+      try {
+        const requestInit: RequestInit = {
+          method: input.plan.method,
+          headers: requestHeaders(input.plan, input.execution),
+          body:
+            input.plan.method === 'GET'
+              ? undefined
+              : input.plan.body,
+          redirect: 'manual',
+          signal
+        }
+        if (input.fetchImpl) {
+          await assertImageUrlAllowed(currentUrl, guardOptions)
+          response = await input.fetchImpl(currentUrl, requestInit)
+        } else {
+          response = await fetchImageUrl(
+            currentUrl,
+            requestInit,
+            guardOptions
+          )
+        }
+      } catch (error) {
+        throw error instanceof Error
+          ? error
+          : new Error(String(error))
+      }
+
+      if (response.status < 300 || response.status >= 400) {
+        return {
+          status: response.status,
+          headers: response.headers,
+          body: await parseResponseBody(
+            response,
+            input.plan.responseMode,
+            responseLimits,
+            input.onSseData
+          )
+        }
+      }
+
+      if (input.plan.method !== 'GET') {
+        await response.body?.cancel().catch(() => undefined)
+        throw Object.assign(
+          new Error(
+            'Image provider redirected a billable request; automatic replay is disabled'
+          ),
+          { dispatched: true }
+        )
+      }
+      const location = response.headers.get('location')
+      if (!location) {
+        throw new Error('Image provider redirect has no location')
+      }
+      if (redirectCount === 5) {
+        throw new Error('Image provider exceeded five redirects')
+      }
+      await response.body?.cancel().catch(() => undefined)
+      currentUrl = new URL(location, currentUrl).toString()
+    }
+    throw new Error('Image provider redirect handling failed')
+  })
 }
 
 function parseSseSubmit(
@@ -472,6 +633,28 @@ export function createImagePlatform(
     createDeclarativeHttpImagesAdapter()
   ])
   const fetchImpl = options.fetchImpl
+  const providerRequestTimeoutMs = positiveInteger(
+    options.providerRequestTimeoutMs,
+    DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS
+  )
+  const providerResponseLimits: ProviderResponseLimits = {
+    maxBytes: positiveInteger(
+      options.providerMaxResponseBytes,
+      DEFAULT_PROVIDER_MAX_RESPONSE_BYTES
+    ),
+    maxSseFrameBytes: positiveInteger(
+      options.providerMaxSseFrameBytes,
+      DEFAULT_PROVIDER_MAX_SSE_FRAME_BYTES
+    ),
+    maxSseFrames: positiveInteger(
+      options.providerMaxSseFrames,
+      DEFAULT_PROVIDER_MAX_SSE_FRAMES
+    )
+  }
+  const providerHttpOptions = {
+    timeoutMs: providerRequestTimeoutMs,
+    responseLimits: providerResponseLimits
+  }
   const resultFetcher: ImageResultFetcher | undefined =
     options.resultFetchImpl
       ? createImageResultFetcher(options.resultFetchImpl)
@@ -643,6 +826,7 @@ export function createImagePlatform(
         execution: context.execution,
         fetchImpl,
         originKind: 'declarative',
+        ...providerHttpOptions,
         onSseData:
           plan.responseMode === 'sse'
             ? (value) => {
@@ -651,6 +835,8 @@ export function createImagePlatform(
                   context.execution.profile.profile
                 )
                 if (event) publishStreamEvent(event)
+                return event?.type === 'completed' ||
+                  !adapter.parseStreamEvent
               }
             : undefined
       })
@@ -696,20 +882,25 @@ export function createImagePlatform(
         aspectRatio?: string
         n?: number
         maxRetries: number
+        abortSignal?: AbortSignal
       }) =>
         await (generateImage as unknown as (
           value: typeof input
         ) => Promise<unknown>)(input))
     let result: unknown
     try {
-      result = await call({
-        model,
-        prompt: plan.prompt,
-        size: plan.size,
-        aspectRatio: plan.aspectRatio,
-        n: plan.count,
-        maxRetries: 0
-      })
+      result = await withProviderDeadline(
+        providerRequestTimeoutMs,
+        async (abortSignal) => await call({
+          model,
+          prompt: plan.prompt,
+          size: plan.size,
+          aspectRatio: plan.aspectRatio,
+          n: plan.count,
+          maxRetries: 0,
+          abortSignal
+        })
+      )
     } catch (error) {
       throw Object.assign(
         error instanceof Error
@@ -746,7 +937,8 @@ export function createImagePlatform(
       const response = await executeHttpPlan({
         plan,
         execution,
-        fetchImpl
+        fetchImpl,
+        ...providerHttpOptions
       })
       return adapter.parsePoll(
         response,
@@ -782,7 +974,8 @@ export function createImagePlatform(
         plan,
         execution,
         fetchImpl,
-        originKind: 'declarative'
+        originKind: 'declarative',
+        ...providerHttpOptions
       })
       return adapter.parseRecover(
         response,
@@ -801,7 +994,8 @@ export function createImagePlatform(
           execution.profile.profile
         ),
         execution,
-        fetchImpl
+        fetchImpl,
+        ...providerHttpOptions
       })
       if (response.status < 200 || response.status >= 300) {
         throw Object.assign(
@@ -830,7 +1024,8 @@ export function createImagePlatform(
           }),
           execution,
           fetchImpl,
-          originKind: 'declarative'
+          originKind: 'declarative',
+          ...providerHttpOptions
         })
         return adapter.parseUpload(
           response,
@@ -863,7 +1058,8 @@ export function createImagePlatform(
         },
         execution,
         fetchImpl,
-        originKind: 'declarative'
+        originKind: 'declarative',
+        ...providerHttpOptions
       })
       if (response.status < 200 || response.status >= 300) {
         throw Object.assign(

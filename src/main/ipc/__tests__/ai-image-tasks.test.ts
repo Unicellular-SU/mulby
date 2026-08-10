@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { describe, it } from 'node:test'
 import {
   registerImageTaskHandlers,
@@ -8,6 +9,7 @@ import {
 interface FakeSender {
   send: (channel: string, payload: unknown) => void
   once: (event: 'destroyed', listener: () => void) => unknown
+  removeListener?: (event: 'destroyed', listener: () => void) => unknown
 }
 
 function sender(): FakeSender {
@@ -539,5 +541,54 @@ describe('AI image task IPC ownership', () => {
     )) as { tasks: unknown[]; nextCursor?: string }
     assert.equal(exactEnd.tasks.length, 20)
     assert.equal(exactEnd.nextCursor, undefined)
+  })
+
+  it('removes the sender destroy listener when a task subscription is explicitly removed', async () => {
+    const handlers = new Map<
+      string,
+      (
+        event: { sender: FakeSender },
+        input: unknown
+      ) => unknown | Promise<unknown>
+    >()
+    let nextSubscription = 0
+    registerImageTaskHandlers({
+      ipc: {
+        handle(channel, handler) {
+          handlers.set(channel, handler)
+        }
+      },
+      resolveCaller: () => ({ source: 'app' }),
+      showExportSaveDialog: async () => null,
+      getPlatform: () => ({
+        tasks: {
+          subscribe: () => ({
+            subscriptionId: `subscription-${++nextSubscription}`,
+            snapshots: []
+          }),
+          unsubscribe: () => undefined
+        }
+      } as never)
+    })
+    const subscribe = handlers.get('ai:images:tasks:subscribe')
+    const unsubscribe = handlers.get('ai:images:tasks:unsubscribe')
+    assert.ok(subscribe)
+    assert.ok(unsubscribe)
+    class Sender extends EventEmitter {
+      send(): void {}
+    }
+    const eventSender = new Sender()
+    const event = { sender: eventSender as FakeSender }
+
+    for (let index = 0; index < 12; index += 1) {
+      const result = await subscribe(event, {}) as {
+        subscriptionId: string
+      }
+      await unsubscribe(event, {
+        subscriptionId: result.subscriptionId
+      })
+    }
+
+    assert.equal(eventSender.listenerCount('destroyed'), 0)
   })
 })

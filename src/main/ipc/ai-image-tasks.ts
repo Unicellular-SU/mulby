@@ -109,6 +109,10 @@ export interface ImageTaskIpcPlatform {
 interface IpcSenderLike {
   send(channel: string, payload: unknown): void
   once(event: 'destroyed', listener: () => void): unknown
+  removeListener?(
+    event: 'destroyed',
+    listener: () => void
+  ): unknown
 }
 
 interface IpcEventLike {
@@ -162,6 +166,19 @@ export function registerImageTaskHandlers(input: {
     defaultFileName: string
   ) => Promise<string | null>
 }): void {
+  const subscriptionDestroyListeners = new Map<
+    string,
+    { sender: IpcSenderLike; listener: () => void }
+  >()
+  const removeSubscriptionDestroyListener = (
+    subscriptionId: string,
+    sender?: IpcSenderLike
+  ): void => {
+    const entry = subscriptionDestroyListeners.get(subscriptionId)
+    if (!entry || (sender && entry.sender !== sender)) return
+    entry.sender.removeListener?.('destroyed', entry.listener)
+    subscriptionDestroyListeners.delete(subscriptionId)
+  }
   const ownerFor = (event: IpcEventLike): ImageOwnerContext => ({
     ownerPluginId: resolveImageOwner(input.resolveCaller(event.sender))
   })
@@ -377,12 +394,20 @@ export function registerImageTaskHandlers(input: {
           event.sender.send('ai:images:tasks:event', taskEvent)
         }
       )
-      event.sender.once('destroyed', () => {
+      const destroyListener = () => {
+        subscriptionDestroyListeners.delete(
+          subscription.subscriptionId
+        )
         platform.tasks.unsubscribe(
           subscription.subscriptionId,
           owner
         )
+      }
+      subscriptionDestroyListeners.set(subscription.subscriptionId, {
+        sender: event.sender,
+        listener: destroyListener
       })
+      event.sender.once('destroyed', destroyListener)
       return subscription
     }
   )
@@ -393,10 +418,17 @@ export function registerImageTaskHandlers(input: {
       event,
       request: { subscriptionId: string }
     ) => {
-      input.getPlatform().tasks.unsubscribe(
-        request.subscriptionId,
-        ownerFor(event)
-      )
+      try {
+        input.getPlatform().tasks.unsubscribe(
+          request.subscriptionId,
+          ownerFor(event)
+        )
+      } finally {
+        removeSubscriptionDestroyListener(
+          request.subscriptionId,
+          event.sender
+        )
+      }
     }
   )
 }

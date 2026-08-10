@@ -49,6 +49,7 @@ describe('image platform bootstrap', () => {
     } as AiSettings
     let providerCalls = 0
     let receivedMaxRetries: number | undefined
+    let receivedAbortSignal: AbortSignal | undefined
     const platform = createImagePlatform({
       db: new DatabaseSync(':memory:'),
       attachmentStore: {} as never,
@@ -62,6 +63,8 @@ describe('image platform bootstrap', () => {
       generateImageImpl: async (input) => {
         providerCalls += 1
         receivedMaxRetries = input.maxRetries
+        receivedAbortSignal = (input as { abortSignal?: AbortSignal })
+          .abortSignal
         throw new Error('ambiguous upstream timeout')
       }
     })
@@ -78,8 +81,113 @@ describe('image platform bootstrap', () => {
 
     assert.equal(providerCalls, 1)
     assert.equal(receivedMaxRetries, 0)
+    assert.ok(receivedAbortSignal)
     assert.equal(task.state, 'unknown')
     assert.equal(task.billed, 'unknown')
+  })
+
+  it('aborts a provider HTTP submission when its deadline expires', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mulby-image-http-timeout-'))
+    const db = new DatabaseSync(':memory:')
+    const provider = {
+      id: 'timeout-gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: 'http://127.0.0.1:4567/v1',
+      images: {
+        profileId: 'openai-compatible-images',
+        allowInsecureLocalhost: true
+      }
+    }
+    const settings = { providers: [provider], models: [] } as AiSettings
+    const attachmentStore = new AttachmentStore({
+      db,
+      rootDir: join(root, 'attachments'),
+      secretCodec: codec
+    })
+    let observedSignal: AbortSignal | undefined
+    const platform = createImagePlatform({
+      db,
+      attachmentStore,
+      getSettings: () => settings,
+      resolveProviderRuntime: () => ({
+        providerType: 'openai-compatible',
+        providerConfig: provider
+      }),
+      secretCodec: codec,
+      artifactRoot: () => join(root, 'artifacts'),
+      providerRequestTimeoutMs: 5,
+      fetchImpl: async (_url: string, init: RequestInit) => {
+        observedSignal = init.signal || undefined
+        return await new Promise<Response>((resolve, reject) => {
+          const fallback = setTimeout(() => {
+            resolve(Response.json({
+              data: [{ b64_json: ONE_PIXEL_PNG }]
+            }))
+          }, 50)
+          init.signal?.addEventListener('abort', () => {
+            clearTimeout(fallback)
+            reject(init.signal?.reason)
+          }, { once: true })
+        })
+      }
+    } as never)
+
+    const task = await platform.tasks.submit(
+      {
+        operation: 'generate',
+        model: 'timeout-gateway:image-model',
+        prompt: 'draw'
+      },
+      { ownerPluginId: 'plugin-a' }
+    )
+
+    assert.equal(observedSignal?.aborted, true)
+    assert.equal(task.state, 'unknown')
+    assert.equal(task.error?.code, 'submit_ambiguous')
+  })
+
+  it('rejects a provider JSON response above the configured byte limit', async () => {
+    const provider = {
+      id: 'bounded-gateway',
+      type: 'openai-compatible',
+      enabled: true,
+      apiKey: 'host-secret',
+      baseURL: 'http://127.0.0.1:4567/v1',
+      images: {
+        profileId: 'openai-compatible-images',
+        allowInsecureLocalhost: true
+      }
+    }
+    const settings = { providers: [provider], models: [] } as AiSettings
+    const platform = createImagePlatform({
+      db: new DatabaseSync(':memory:'),
+      attachmentStore: {} as never,
+      getSettings: () => settings,
+      resolveProviderRuntime: () => ({
+        providerType: 'openai-compatible',
+        providerConfig: provider
+      }),
+      secretCodec: codec,
+      artifactRoot: () => '/tmp/mulby-image-response-limit-test',
+      providerMaxResponseBytes: 32,
+      fetchImpl: async () => Response.json({
+        data: [{ b64_json: ONE_PIXEL_PNG }]
+      })
+    } as never)
+
+    const task = await platform.tasks.submit(
+      {
+        operation: 'generate',
+        model: 'bounded-gateway:image-model',
+        prompt: 'draw'
+      },
+      { ownerPluginId: 'plugin-a' }
+    )
+
+    assert.equal(task.state, 'failed')
+    assert.equal(task.error?.code, 'protocol_response_mismatch')
   })
 
   it('resolves provider and model profiles without probing the provider', async () => {
