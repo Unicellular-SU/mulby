@@ -10,9 +10,10 @@ interface AiSettingsViewProps {
   onOpenMcpSettings?: () => void
   onOpenToolsSettings?: () => void
   onOpenSkillsSettings?: () => void
+  onOpenImageTasks: () => void
 }
 
-export default function AiSettingsView({ onBack, onOpenMcpSettings, onOpenToolsSettings, onOpenSkillsSettings }: AiSettingsViewProps) {
+export default function AiSettingsView({ onBack, onOpenMcpSettings, onOpenToolsSettings, onOpenSkillsSettings, onOpenImageTasks }: AiSettingsViewProps) {
   const {
     headerProps,
     statusProps,
@@ -22,7 +23,8 @@ export default function AiSettingsView({ onBack, onOpenMcpSettings, onOpenToolsS
     onBack,
     onOpenMcpSettings,
     onOpenToolsSettings,
-    onOpenSkillsSettings
+    onOpenSkillsSettings,
+    onOpenImageTasks
   })
 
   return (

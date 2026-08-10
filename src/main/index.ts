@@ -1,8 +1,14 @@
 // 必须最先 import：在任何依赖 userData 的模块（如 ./db）加载前，完成验证模式的 userData 隔离
 import { IS_VERIFY_MCP, IS_VERIFY_MODE, VERIFY_PLUGIN_DIR } from './verify/verify-bootstrap'
-import { app, BrowserWindow, globalShortcut, crashReporter, dialog } from 'electron'
+import { app, BrowserWindow, globalShortcut, crashReporter, dialog, safeStorage, net } from 'electron'
 import { registerAllHandlers } from './ipc'
-import { setAiCapabilityPolicyResolver, setAiToolExecutor, setAiPluginToolResolver, setAiSkillActivationScopeManager } from './ai'
+import {
+  configureImagePlatform,
+  setAiCapabilityPolicyResolver,
+  setAiToolExecutor,
+  setAiPluginToolResolver,
+  setAiSkillActivationScopeManager
+} from './ai'
 import { aiMcpService, isMcpToolName } from './ai/mcp'
 import {
   AI_RUN_COMMAND_TOOL_NAME,
@@ -70,8 +76,40 @@ import {
   recordCrashBreadcrumb
 } from './services/crash-breadcrumbs'
 import log from 'electron-log'
+import db from './db'
+import {
+  AttachmentStore,
+  configureAttachmentStore
+} from './ai/attachments'
+import { ElectronImageSecretCodec } from './ai/images/secret-codec'
+import { createImagePlatform } from './ai/images/bootstrap'
+import { createSystemImageProfileCatalogService } from './ai/images/catalog-runtime'
+import { getAiSettings } from './ai/config'
+import {
+  resolveExecutionProviderContext
+} from './ai/service/provider-helpers'
 
 patchConsoleWithTimestamp()
+const imageSecretCodec = new ElectronImageSecretCodec(safeStorage)
+const persistentAttachmentStore = new AttachmentStore({
+  db,
+  secretCodec: imageSecretCodec
+})
+configureAttachmentStore(persistentAttachmentStore)
+const imagePlatform = createImagePlatform({
+  db,
+  attachmentStore: persistentAttachmentStore,
+  getSettings: getAiSettings,
+  resolveProviderRuntime: resolveExecutionProviderContext,
+  secretCodec: imageSecretCodec,
+  artifactRoot: () => `${app.getPath('userData')}/ai/images`,
+  resultFetchImpl: (url, init) => net.fetch(url, init),
+  catalogService: createSystemImageProfileCatalogService({
+    userDataPath: app.getPath('userData'),
+    appVersion: app.getVersion()
+  })
+})
+configureImagePlatform(imagePlatform)
 
 const APP_DISPLAY_NAME = 'Mulby'
 const isDev = !app.isPackaged
@@ -760,6 +798,13 @@ app.whenReady().then(async () => {
     return
   }
 
+  await imagePlatform.start().catch((error) => {
+    log.error(
+      '[AI Images] Failed to restore persistent image tasks:',
+      error
+    )
+  })
+
   // macOS: 默认隐藏 Dock 图标，只有独立窗口时才显示
   if (process.platform === 'darwin' && app.dock) {
     app.dock.hide()
@@ -1270,6 +1315,7 @@ if (isPrimaryInstance) {
 
   app.on('before-quit', (event) => {
     markMainProcessQuitting()
+    imagePlatform.worker.stop()
     mainWindowManager.flushStateSave()
     app.removeListener('second-instance', handleSecondInstance)
     if (process.platform === 'darwin') {

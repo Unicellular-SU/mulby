@@ -1,4 +1,9 @@
-import type { Dispatch, SetStateAction } from 'react'
+import {
+  useEffect,
+  useState,
+  type Dispatch,
+  type SetStateAction
+} from 'react'
 import type {
   AiEndpointType,
   AiModel,
@@ -25,10 +30,15 @@ import {
   formatNumber,
   formatStopSequences,
   getModelCapabilityState,
+  imageProfileOptionLabel,
   parseEndpointTypes,
   parseOptionalNumber,
   parseStopSequences,
   isCapabilityAuto,
+  modelImageProfileOptions,
+  normalizeModelImageProfileId,
+  updateModelImageProfileDraft,
+  useAvailableImageProfileIds,
   type ApiKeyTestStatus,
   type ProviderModelOption
 } from './shared'
@@ -404,7 +414,7 @@ interface AddModelModalProps {
   newModelNeedsEndpointType: boolean
   inferredCapabilities: Record<string, Set<AiModelType>>
   onClose: () => void
-  onAddModel: () => void
+  onAddModel: (imageProfileDraft: string) => void
   onNewModelProviderIndexChange: (index: number) => void
   setNewModel: Dispatch<SetStateAction<AiModel>>
   updateNewModelCapability: (type: AiModelType, enabled: boolean) => void
@@ -425,7 +435,30 @@ export function AddModelModal({
   updateNewModelCapability,
   getProviderKey
 }: AddModelModalProps) {
+  const listAvailableProfileIds = useAvailableImageProfileIds()
+  const [imageProfileDraft, setImageProfileDraft] = useState(
+    newModel.images?.profileId || ''
+  )
+
+  useEffect(() => {
+    setImageProfileDraft(newModel.images?.profileId || '')
+  }, [show, newModel.images?.profileId])
+
   if (!show) return null
+
+  const commitImageProfileDraft = () => {
+    const profileId = normalizeModelImageProfileId(
+      imageProfileDraft
+    )
+    setImageProfileDraft(profileId || '')
+    setNewModel((prev) => ({
+      ...prev,
+      images: {
+        ...prev.images,
+        profileId
+      }
+    }))
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
@@ -499,6 +532,42 @@ export function AddModelModal({
               ))}
             </UnifiedSelect>
           </div>
+          <details className="sm:col-span-2 rounded-2xl border border-slate-200/80 bg-slate-50 px-3 py-2 dark:border-slate-800/80 dark:bg-slate-950/60">
+            <summary className="cursor-pointer text-xs font-medium text-slate-600 dark:text-slate-300">
+              高级图片协议
+            </summary>
+            <div className="mt-3 flex flex-col gap-1">
+              <label className="text-[11px] text-slate-500 dark:text-slate-400">图片协议覆盖</label>
+              <input
+                className={classNames.inputClass}
+                list="new-model-image-profile-options"
+                placeholder="继承 Provider 或输入 Profile ID"
+                value={imageProfileDraft}
+                onChange={(event) =>
+                  setImageProfileDraft((currentValue) =>
+                    updateModelImageProfileDraft(
+                      currentValue,
+                      event.target.value
+                    )
+                  )
+                }
+                onBlur={commitImageProfileDraft}
+              />
+              <datalist id="new-model-image-profile-options">
+                {modelImageProfileOptions(
+                  aiDraft?.providers?.[newModelProviderIndex],
+                  imageProfileDraft,
+                  listAvailableProfileIds
+                ).map((profileId) => (
+                  <option
+                    key={profileId}
+                    value={profileId}
+                    label={imageProfileOptionLabel(profileId)}
+                  />
+                ))}
+              </datalist>
+            </div>
+          </details>
           {newModelNeedsEndpointType && (
             <div className="flex flex-col gap-1">
               <label className="text-[11px] text-slate-500 dark:text-slate-400">支持的端点类型（逗号分隔，可选）</label>
@@ -540,7 +609,12 @@ export function AddModelModal({
 
         <div className="mt-5 flex items-center justify-end gap-2">
           <button className={classNames.pillClass} onClick={onClose}>取消</button>
-          <button className={classNames.primaryPillClass} onClick={onAddModel}>添加模型</button>
+          <button
+            className={classNames.primaryPillClass}
+            onClick={() => onAddModel(imageProfileDraft)}
+          >
+            添加模型
+          </button>
         </div>
       </div>
     </div>

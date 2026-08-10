@@ -2,25 +2,11 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import {
   type OpenSystemPagePayload,
   type SettingsCenterSection,
-  type SystemPageId,
   SystemPageWindowManager
 } from '../services/system-page-window-manager'
+import { isSystemPageId } from '../../shared/system-page-route'
 import { windowFromWebContents } from '../services/webcontents-registry'
 import { ActionMenuWindowManager } from '../services/action-menu-window-manager'
-
-const SYSTEM_PAGE_IDS: SystemPageId[] = [
-  'settings',
-  'plugin-manager',
-  'plugin-store',
-  'background-plugins',
-  'task-scheduler',
-  'log-viewer',
-  'storage-explorer',
-  'ai-settings',
-  'ai-mcp-settings',
-  'ai-tools-settings',
-  'ai-skills-settings'
-]
 
 const SETTINGS_SECTIONS: SettingsCenterSection[] = [
   'dashboard',
@@ -40,12 +26,12 @@ function isMainWindowCaller(event: IpcMainInvokeEvent, getMainWindow: () => Brow
   return event.sender.id === mainWindow.webContents.id
 }
 
-function normalizeOpenPayload(input: unknown): OpenSystemPagePayload | null {
+export function normalizeOpenPayload(input: unknown): OpenSystemPagePayload | null {
   if (!input || typeof input !== 'object') return null
   const payload = input as Record<string, unknown>
   const rawPage = payload.page
   if (typeof rawPage !== 'string') return null
-  if (!SYSTEM_PAGE_IDS.includes(rawPage as SystemPageId)) return null
+  if (!isSystemPageId(rawPage)) return null
 
   if (rawPage === 'plugin-store') {
     return {
@@ -55,7 +41,7 @@ function normalizeOpenPayload(input: unknown): OpenSystemPagePayload | null {
   }
 
   if (rawPage !== 'settings' && rawPage !== 'plugin-manager') {
-    return { page: rawPage as SystemPageId }
+    return { page: rawPage }
   }
 
   if (rawPage === 'plugin-manager') {

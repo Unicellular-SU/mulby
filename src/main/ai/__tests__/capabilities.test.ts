@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { AiModel } from '../../../shared/types/ai'
+import { inferCapability } from '../capabilityInference'
 import {
   mapCapabilitiesToInternalToolNames,
   mapInternalToolsToCapabilities,
@@ -178,5 +180,21 @@ describe('ai capability policy', () => {
     assert.deepEqual(result.allowedCapabilities, ['fs.read', 'web.search'])
     assert.deepEqual(result.deniedCapabilities, ['shell.exec', 'git.status'])
     assert.match(result.reasons?.join('\n') || '', /permissions\.commandExecution\.ai\.enabled/)
+  })
+})
+
+describe('models.dev modality boundaries', () => {
+  it('does not confuse image output with chat vision input', () => {
+    const model = {
+      id: 'demo:image-output-only',
+      label: 'image-output-only',
+      description: '',
+      modalities: {
+        input: ['text'],
+        output: ['image']
+      }
+    } satisfies AiModel
+    assert.equal(inferCapability('vision', model), false)
+    assert.deepEqual(model.modalities.output, ['image'])
   })
 })

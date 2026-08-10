@@ -1,0 +1,22 @@
+{
+  "google/gemini-3.1-flash-image-preview": {
+    "id": "google/gemini-3.1-flash-image-preview",
+    "name": "Gemini 3.1 Flash Image",
+    "family": "gemini-image",
+    "attachment": true,
+    "reasoning": false,
+    "tool_call": false,
+    "structured_output": true,
+    "temperature": true,
+    "modalities": {
+      "input": ["text", "image"],
+      "output": ["image"]
+    },
+    "open_weights": false,
+    "limit": { "context": 131072, "input": 65536, "output": 32768 },
+    "cost": { "input": 0.2, "output": 1.2 },
+    "status": "beta",
+    "release_date": "2026-07-01",
+    "last_updated": "2026-07-20"
+  }
+}

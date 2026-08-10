@@ -35,9 +35,9 @@ export default function ProviderModelsHeader({
           className={`${primaryPillClass} no-drag`}
           onClick={() => onFetchModelsForSelectedProvider()}
           disabled={isFetchingModels || !selectedProviderValidation.canFetchModels}
-          title={selectedProviderValidation.fetchModelsHint || '拉取模型'}
+          title={selectedProviderValidation.fetchModelsHint || '获取模型'}
         >
-          {isFetchingModels ? '拉取中…' : '拉取模型'}
+          {isFetchingModels ? '获取中…' : '获取模型'}
         </button>
         <button className={`${pillClass} no-drag`} onClick={openAddModelModal}>
           + 新增模型

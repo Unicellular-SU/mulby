@@ -16,8 +16,8 @@ describe('plugin AI attachment path guard', () => {
     )
     assert.match(
       source,
-      /attachments: \{[\s\S]*?upload: async \(input: \{ filePath\?: string; buffer\?: ArrayBuffer; mimeType: string; purpose\?: string \}\) => \{[\s\S]*?rejectPluginAiAttachmentFilePath\(pluginName, input\)[\s\S]*?aiService\.uploadAttachment\(input\)/,
-      'plugin AI attachment upload must reject filePath before delegating to aiService'
+      /attachments: \{[\s\S]*?upload: async \(input: \{ filePath\?: string; buffer\?: ArrayBuffer; mimeType: string; purpose\?: string \}\) => \{[\s\S]*?rejectPluginAiAttachmentFilePath\(pluginName, input\)[\s\S]*?aiService\.uploadAttachment\(input, \{[\s\S]*?ownerPluginId: pluginName/,
+      'plugin AI attachment upload must reject filePath and delegate with the plugin owner'
     )
   })
 })

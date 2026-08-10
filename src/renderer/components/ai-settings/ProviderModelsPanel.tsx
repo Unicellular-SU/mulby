@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type {
   AiEndpointType,
   AiModel,
@@ -11,7 +12,12 @@ import UnifiedSelect from '../UnifiedSelect'
 import {
   ENDPOINT_TYPE_OPTIONS,
   formatEndpointTypes,
-  parseEndpointTypes
+  imageProfileOptionLabel,
+  modelImageProfileOptions,
+  normalizeModelImageProfileId,
+  parseEndpointTypes,
+  updateModelImageProfileDraft,
+  useAvailableImageProfileIds
 } from './shared'
 import ProviderModelsHeader from './ProviderModelsHeader'
 import ModelCapabilitiesEditor from './ModelCapabilitiesEditor'
@@ -46,6 +52,63 @@ interface ProviderModelsPanelProps {
   onToggleModelMaxTokens: (modelId: string) => void
 }
 
+interface ModelImageProfileInputProps {
+  inputClass: string
+  listId: string
+  value?: string
+  profileIds: string[]
+  onCommit: (profileId: string | undefined) => void
+}
+
+function ModelImageProfileInput({
+  inputClass,
+  listId,
+  value,
+  profileIds,
+  onCommit
+}: ModelImageProfileInputProps) {
+  const [draft, setDraft] = useState(value || '')
+
+  useEffect(() => {
+    setDraft(value || '')
+  }, [value])
+
+  const commit = () => {
+    const profileId = normalizeModelImageProfileId(draft)
+    setDraft(profileId || '')
+    onCommit(profileId)
+  }
+
+  return (
+    <>
+      <input
+        className={inputClass}
+        list={listId}
+        placeholder="继承 Provider 或输入 Profile ID"
+        value={draft}
+        onChange={(event) =>
+          setDraft((currentValue) =>
+            updateModelImageProfileDraft(
+              currentValue,
+              event.target.value
+            )
+          )
+        }
+        onBlur={commit}
+      />
+      <datalist id={listId}>
+        {profileIds.map((profileId) => (
+          <option
+            key={profileId}
+            value={profileId}
+            label={imageProfileOptionLabel(profileId)}
+          />
+        ))}
+      </datalist>
+    </>
+  )
+}
+
 export default function ProviderModelsPanel({
   aiDraft,
   selectedProvider,
@@ -74,6 +137,7 @@ export default function ProviderModelsPanel({
   onToggleModelParam,
   onToggleModelMaxTokens
 }: ProviderModelsPanelProps) {
+  const listAvailableProfileIds = useAvailableImageProfileIds()
   if (!selectedProvider) return null
 
   return (
@@ -203,6 +267,35 @@ export default function ProviderModelsPanel({
                     />
                   </div>
                 )}
+                <details className="sm:col-span-2 rounded-2xl border border-slate-200/80 bg-slate-50 px-3 py-2 dark:border-slate-800/80 dark:bg-slate-950/60">
+                  <summary className="cursor-pointer text-xs font-medium text-slate-600 dark:text-slate-300">
+                    高级图片协议
+                  </summary>
+                  <div className="mt-3 flex flex-col gap-1">
+                    <label className="text-[11px] text-slate-500 dark:text-slate-400">图片协议覆盖</label>
+                    <ModelImageProfileInput
+                      inputClass={inputClass}
+                      listId={`model-image-profile-options-${index}`}
+                      value={model.images?.profileId || ''}
+                      profileIds={modelImageProfileOptions(
+                        selectedProvider,
+                        model.images?.profileId,
+                        listAvailableProfileIds
+                      )}
+                      onCommit={(profileId) => {
+                        const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
+                        handleUpdateModel(actualIndex, {
+                          images: profileId
+                            ? {
+                                ...model.images,
+                                profileId
+                              }
+                            : undefined
+                        })
+                      }}
+                    />
+                  </div>
+                </details>
               </div>
 
               <ModelCapabilitiesEditor

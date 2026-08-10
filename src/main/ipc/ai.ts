@@ -1,5 +1,6 @@
-import { ipcMain, IpcMainInvokeEvent } from 'electron'
-import { aiService } from '../ai'
+import { app, dialog, ipcMain, IpcMainInvokeEvent } from 'electron'
+import { join } from 'node:path'
+import { aiService, getImagePlatform } from '../ai'
 import { aiMcpService } from '../ai/mcp'
 import { aiSkillService } from '../ai/skills'
 import { getAiSettings, updateAiSettings } from '../ai/config'
@@ -7,15 +8,27 @@ import { resetProviderRegistry } from '../ai/providers'
 import { appSettingsManager } from '../services/app-settings'
 import { resolveIpcCallerSource, type IpcCallerInfo } from '../services/ipc-caller-resolver'
 import { pluginNetworkChannel } from '../plugin/plugin-network-channel'
-import type { AiOption, AiMessage, AiImageGenerateProgressChunk, AiMcpServer } from '../../shared/types/ai'
+import type { AiOption, AiMessage, AiImageGenerateProgressChunk, AiImageOperationErrorPayload, AiMcpServer } from '../../shared/types/ai'
+import { serializeImageOperationError } from '../ai/images/operation-error'
 import type { AiToolWebSearchSettings } from '../../shared/types/settings'
 import type { PluginPermissions } from '../../shared/types/plugin'
+import {
+  registerImageTaskHandlers,
+  resolveImageOwner
+} from './ai-image-tasks'
+import type { AttachmentOwnerContext } from '../ai/attachments'
+import { withIgnoringBlur } from '../services/blur-manager'
+import { windowFromWebContents } from '../services/webcontents-registry'
 
 /** AI IPC handlers 的可选回调钩子 */
 export interface AiHandlersHooks {
   /** 当 disabledPluginTools 变更时触发（用于 MCP Server 工具列表刷新） */
   onDisabledPluginToolsChanged?: () => void
 }
+
+type ImageInvokeResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: AiImageOperationErrorPayload }
 
 interface AiPluginLookupResult {
   manifest: {
@@ -163,7 +176,40 @@ function ensureAiAttachmentUploadAllowed(event: IpcMainInvokeEvent, input: { fil
   ensureAiSystemWindowCaller(event, 'ai:attachments:upload')
 }
 
+function resolveImageOwnerContext(
+  event: IpcMainInvokeEvent
+): AttachmentOwnerContext {
+  return {
+    ownerPluginId: resolveImageOwner(
+      resolveIpcCallerSource(event.sender)
+    )
+  }
+}
+
 export function registerAiHandlers(hooks?: AiHandlersHooks) {
+  registerImageTaskHandlers({
+    ipc: ipcMain,
+    resolveCaller: (sender) =>
+      resolveIpcCallerSource(sender as Electron.WebContents),
+    getPlatform: getImagePlatform,
+    showExportSaveDialog: async (sender, defaultFileName) =>
+      await withIgnoringBlur(async () => {
+        const parent = windowFromWebContents(
+          sender as Electron.WebContents
+        ) ?? undefined
+        const options: Electron.SaveDialogOptions = {
+          title: '导出 AI 图片任务记录',
+          defaultPath: join(app.getPath('downloads'), defaultFileName),
+          buttonLabel: '导出 ZIP',
+          filters: [{ name: 'ZIP Archive', extensions: ['zip'] }]
+        }
+        const result = parent
+          ? await dialog.showSaveDialog(parent, options)
+          : await dialog.showSaveDialog(options)
+        return result.canceled ? null : result.filePath || null
+      })
+  })
+
   ipcMain.handle('ai:call', async (event: IpcMainInvokeEvent, option: AiOption) => {
     const caller = resolveIpcCallerSource(event.sender)
     const startedAt = Date.now()
@@ -222,9 +268,9 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
     return { requestId }
   })
 
-  ipcMain.handle('ai:abort', async (_event: IpcMainInvokeEvent, requestId: string) => {
+  ipcMain.handle('ai:abort', async (event: IpcMainInvokeEvent, requestId: string) => {
     console.info('[AI] IPC ai:abort received', { requestId })
-    aiService.abort(requestId)
+    await aiService.abort(requestId, resolveImageOwnerContext(event))
   })
 
   ipcMain.handle('ai:models:all', async (_event, filter?: unknown) => {
@@ -386,21 +432,25 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
 
   ipcMain.handle('ai:attachments:upload', async (event: IpcMainInvokeEvent, input) => {
     ensureAiAttachmentUploadAllowed(event, input)
-    return await aiService.uploadAttachment(input)
+    const owner = resolveImageOwnerContext(event)
+    return await aiService.uploadAttachment(input, owner)
   })
 
-  ipcMain.handle('ai:attachments:get', async (_event, attachmentId: string) => {
-    return await aiService.getAttachment(attachmentId)
+  ipcMain.handle('ai:attachments:get', async (event: IpcMainInvokeEvent, attachmentId: string) => {
+    const owner = resolveImageOwnerContext(event)
+    return await aiService.getAttachment(attachmentId, owner)
   })
 
-  ipcMain.handle('ai:attachments:delete', async (_event, attachmentId: string) => {
-    return await aiService.deleteAttachment(attachmentId)
+  ipcMain.handle('ai:attachments:delete', async (event: IpcMainInvokeEvent, attachmentId: string) => {
+    const owner = resolveImageOwnerContext(event)
+    return await aiService.deleteAttachment(attachmentId, owner)
   })
 
   ipcMain.handle('ai:attachments:upload-provider', async (event, input) => {
     const startedAt = Date.now()
     try {
-      const result = await aiService.uploadAttachmentToProvider(input)
+      const owner = resolveImageOwnerContext(event)
+      const result = await aiService.uploadAttachmentToProvider(input, owner)
       reportAiOp(event, 'attachments.uploadToProvider', input, result, undefined, startedAt)
       return result
     } catch (error) {
@@ -416,18 +466,20 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
   ipcMain.handle('ai:images:generate', async (event, input) => {
     const startedAt = Date.now()
     try {
-      const result = await aiService.generateImages(input)
+      const owner = resolveImageOwnerContext(event)
+      const result = await aiService.generateImages(input, owner)
       reportAiOp(event, 'images.generate', input, result, undefined, startedAt)
-      return result
+      return { ok: true, value: result } satisfies ImageInvokeResult<typeof result>
     } catch (error) {
       reportAiOp(event, 'images.generate', input, undefined, error, startedAt)
-      throw error
+      return { ok: false, error: serializeImageOperationError(error) } satisfies ImageInvokeResult<never>
     }
   })
 
   ipcMain.handle('ai:images:generate:stream', async (event, input) => {
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const startedAt = Date.now()
+    const owner = resolveImageOwnerContext(event)
     setTimeout(() => {
       aiService
         .generateImagesStream(
@@ -443,14 +495,19 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
             })
             event.sender.send('ai:images:chunk', requestId, chunk)
           },
-          requestId
+          requestId,
+          owner
         )
         .then((result) => {
           event.sender.send('ai:images:end', requestId, result)
           reportAiOp(event, 'images.generateStream', input, result, undefined, startedAt)
         })
-        .catch((err: Error) => {
-          event.sender.send('ai:images:error', requestId, err.message)
+        .catch((err: unknown) => {
+          event.sender.send(
+            'ai:images:error',
+            requestId,
+            serializeImageOperationError(err)
+          )
           reportAiOp(event, 'images.generateStream', input, undefined, err, startedAt)
         })
     }, 0)
@@ -460,12 +517,13 @@ export function registerAiHandlers(hooks?: AiHandlersHooks) {
   ipcMain.handle('ai:images:edit', async (event, input) => {
     const startedAt = Date.now()
     try {
-      const result = await aiService.editImage(input)
+      const owner = resolveImageOwnerContext(event)
+      const result = await aiService.editImage(input, owner)
       reportAiOp(event, 'images.edit', input, result, undefined, startedAt)
-      return result
+      return { ok: true, value: result } satisfies ImageInvokeResult<typeof result>
     } catch (error) {
       reportAiOp(event, 'images.edit', input, undefined, error, startedAt)
-      throw error
+      return { ok: false, error: serializeImageOperationError(error) } satisfies ImageInvokeResult<never>
     }
   })
 

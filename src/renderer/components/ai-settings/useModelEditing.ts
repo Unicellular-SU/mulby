@@ -2,7 +2,13 @@ import { useCallback, useMemo, useState } from 'react'
 import type { AiModel, AiModelCapability, AiModelParameters, AiModelType, AiProviderConfig, AiSettings } from '../../../shared/types/ai'
 import { supportsProviderEndpointRouting } from '../../../shared/ai/providerEndpointRouting'
 import { getProviderKey, modelBelongsToProvider } from './providerUtils'
-import { DEFAULT_TEMPERATURE, DEFAULT_TOP_P, getModelCapabilityState as getSharedModelCapabilityState, isCapabilityAuto as getSharedIsCapabilityAuto } from './shared'
+import {
+  DEFAULT_TEMPERATURE,
+  DEFAULT_TOP_P,
+  getModelCapabilityState as getSharedModelCapabilityState,
+  isCapabilityAuto as getSharedIsCapabilityAuto,
+  normalizeModelImageProfileId
+} from './shared'
 
 interface UseModelEditingArgs {
   aiDraft: AiSettings | null
@@ -87,7 +93,7 @@ export function useModelEditing({
     })
   }
 
-  const handleAddModel = () => {
+  const handleAddModel = (imageProfileDraft?: string) => {
     if (!aiDraft) return
     if (!newModel.id || !newModel.label) {
       setAiError('请填写模型 ID 与名称')
@@ -101,7 +107,22 @@ export function useModelEditing({
     }
     const providerRef = provider ? String(provider.id) : undefined
     const providerLabel = provider ? getProviderKey(provider) : undefined
-    const models = [...(aiDraft.models || []), { ...newModel, providerRef, providerLabel }]
+    const profileId = normalizeModelImageProfileId(
+      imageProfileDraft ??
+        newModel.images?.profileId ??
+        ''
+    )
+    const models = [
+      ...(aiDraft.models || []),
+      {
+        ...newModel,
+        images: newModel.images || profileId
+          ? { ...newModel.images, profileId }
+          : undefined,
+        providerRef,
+        providerLabel
+      }
+    ]
     updateAiDraft({ models })
     setNewModel({ id: '', label: '', description: '', endpointType: undefined, supportedEndpointTypes: undefined })
     setNewModelProviderIndex(0)

@@ -18,7 +18,7 @@ import { pluginInput } from './input'
 import { permissionManager } from './permission-manager'
 import { pluginInputMonitor, type GlobalInputEvent, type InputMonitorOptions, type InputEventCallback } from './input-monitor'
 import { pluginFeatureStore, redirectHotKeySetting, redirectAiModelsSetting, registerMainPushHandler, registerMainPushSelectHandler, type MainPushAction, type MainPushItem } from './dynamic-features'
-import { aiService } from '../ai'
+import { aiService, getImagePlatform } from '../ai'
 import { aiSkillService } from '../ai/skills'
 import type { DynamicFeatureInput, PluginMessage, PluginRunCommandInput, PluginToolHandler } from '../../shared/types/plugin'
 import type { PluginMessageBus } from './message-bus'
@@ -29,10 +29,18 @@ import type {
   AiOption,
   AiMessage,
   AiImageGenerateProgressChunk,
+  AiImageRequest,
+  AiImageTaskEvent,
+  AiImageTaskState,
   AiModelsFilter,
   AiPromiseLike
 } from '../../shared/types/ai'
 import type { CommandExecutionProfile } from '../../shared/types/settings'
+import {
+  buildImageTaskPage,
+  decodeImageTaskCursor,
+  normalizeImageTaskListLimit
+} from '../ai/images/task-store'
 import { commandRunnerService } from '../services/command-runner'
 import {
   getPluginCommandDirectoryAccessRoots,
@@ -60,6 +68,42 @@ import log from 'electron-log'
 const pluginStorage = new PluginStorage()
 // PluginFilesystem 实例在 createPluginAPI 内部按插件名创建（实现跨插件数据隔离）
 const pluginHttp = new PluginHttp()
+const pluginImageTaskSubscriptions = new Map<string, Set<string>>()
+
+function trackPluginImageTaskSubscription(
+  pluginName: string,
+  subscriptionId: string
+): void {
+  const subscriptions =
+    pluginImageTaskSubscriptions.get(pluginName) || new Set<string>()
+  subscriptions.add(subscriptionId)
+  pluginImageTaskSubscriptions.set(pluginName, subscriptions)
+}
+
+function untrackPluginImageTaskSubscription(
+  pluginName: string,
+  subscriptionId: string
+): void {
+  const subscriptions = pluginImageTaskSubscriptions.get(pluginName)
+  subscriptions?.delete(subscriptionId)
+  if (subscriptions?.size === 0) {
+    pluginImageTaskSubscriptions.delete(pluginName)
+  }
+}
+
+export function cleanupPluginImageTaskSubscriptions(
+  pluginName: string
+): void {
+  const subscriptions = pluginImageTaskSubscriptions.get(pluginName)
+  if (!subscriptions) return
+  const platform = getImagePlatform()
+  for (const subscriptionId of subscriptions) {
+    platform.tasks.unsubscribe(subscriptionId, {
+      ownerPluginId: pluginName
+    })
+  }
+  pluginImageTaskSubscriptions.delete(pluginName)
+}
 
 type PluginPermissionApiType =
   | 'geolocation'
@@ -152,6 +196,19 @@ export function createPluginAPI(
     }
     const permission = manifestPermissionForPermissionApi(type)
     if (permission) ensurePluginPermission(permission)
+  }
+  const imageOwner = { ownerPluginId: pluginName }
+  const imageTaskEventListeners = new Set<
+    (event: AiImageTaskEvent) => void
+  >()
+  const emitImageTaskEvent = (event: AiImageTaskEvent): void => {
+    for (const listener of imageTaskEventListeners) {
+      try {
+        listener(event)
+      } catch {
+        // A plugin listener must not block other image task listeners.
+      }
+    }
   }
   // 为每个插件创建独立的 PluginFilesystem 实例（带插件名 → 启用跨插件数据隔离）
   const pluginFilesystem = new PluginFilesystem(pluginName)
@@ -637,13 +694,16 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
               onChunk: (chunk: AiMessage) => onChunk(chunk)
             },
             requestId
-          )
+        )
         return toAbortablePromise(promise, () => {
-          void aiService.abort(requestId)
+          void aiService.abort(requestId, {
+            ownerPluginId: pluginName
+          })
         })
       },
       allModels: async (filter?: AiModelsFilter) => aiService.allModels(filter),
-      abort: (requestId: string) => aiService.abort(requestId),
+      abort: (requestId: string) =>
+        aiService.abort(requestId, { ownerPluginId: pluginName }),
       skills: {
         listEnabled: async () => {
           await aiSkillService.ensureCatalogLoaded()
@@ -657,26 +717,46 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
       attachments: {
         upload: async (input: { filePath?: string; buffer?: ArrayBuffer; mimeType: string; purpose?: string }) => {
           rejectPluginAiAttachmentFilePath(pluginName, input)
-          return await aiService.uploadAttachment(input)
+          return await aiService.uploadAttachment(input, {
+            ownerPluginId: pluginName
+          })
         },
-        get: async (attachmentId: string) => await aiService.getAttachment(attachmentId),
-        delete: async (attachmentId: string) => await aiService.deleteAttachment(attachmentId),
+        get: async (attachmentId: string) =>
+          await aiService.getAttachment(attachmentId, {
+            ownerPluginId: pluginName
+          }),
+        delete: async (attachmentId: string) =>
+          await aiService.deleteAttachment(attachmentId, {
+            ownerPluginId: pluginName
+          }),
         uploadToProvider: async (input: { attachmentId: string; model?: string; providerId?: string; purpose?: string }) =>
-          await aiService.uploadAttachmentToProvider(input)
+          await aiService.uploadAttachmentToProvider(input, {
+            ownerPluginId: pluginName
+          })
       },
       tokens: {
         estimate: async (input: { model?: string; messages: AiMessage[]; outputText?: string }) => await aiService.estimateTokens(input)
       },
       images: {
-        generate: async (input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }) => await aiService.generateImages(input),
+        generate: async (input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }) =>
+          await aiService.generateImages(input, {
+            ownerPluginId: pluginName
+          }),
         generateStream: (
           input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
           onChunk: (chunk: AiImageGenerateProgressChunk) => void
         ) => {
           const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-          const promise = aiService.generateImagesStream(input, onChunk, requestId)
+          const promise = aiService.generateImagesStream(
+            input,
+            onChunk,
+            requestId,
+            { ownerPluginId: pluginName }
+          )
           return toAbortablePromise(promise, () => {
-            void aiService.abort(requestId)
+            void aiService.abort(requestId, {
+              ownerPluginId: pluginName
+            })
           })
         },
         edit: async (input: {
@@ -688,7 +768,113 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
           aspectRatio?: string
           maskAttachmentId?: string
           requestId?: string
-        }) => await aiService.editImage(input)
+        }) =>
+          await aiService.editImage(input, {
+            ownerPluginId: pluginName
+          }),
+        providers: {
+          describe: async (input: {
+            providerId?: string
+            model?: string
+          }) => await getImagePlatform().describe(input || {})
+        },
+        validateInput: async (request: AiImageRequest) =>
+          await getImagePlatform().validate(request),
+        tasks: {
+          submit: async (request: AiImageRequest) => {
+            const platform = getImagePlatform()
+            const task = await platform.tasks.submit(
+              request,
+              imageOwner
+            )
+            platform.worker.wake()
+            return task
+          },
+          get: async (input: { taskId: string }) =>
+            getImagePlatform().tasks.get(
+              input.taskId,
+              imageOwner
+            ),
+          list: async (
+            input: {
+              states?: AiImageTaskState[]
+              clientTag?: string
+              limit?: number
+              cursor?: string
+            } = {}
+          ) => {
+            const cursor = decodeImageTaskCursor(input.cursor)
+            const effectiveLimit = normalizeImageTaskListLimit(
+              input.limit
+            )
+            const fetched = getImagePlatform().tasks.list({
+              ownerPluginId: pluginName,
+              states: input.states,
+              clientTag: input.clientTag,
+              limit: effectiveLimit + 1,
+              beforeCreatedAt: cursor.beforeCreatedAt,
+              beforeTaskId: cursor.beforeTaskId
+            })
+            return buildImageTaskPage(fetched, effectiveLimit)
+          },
+          cancel: async (input: { taskId: string }) => {
+            const platform = getImagePlatform()
+            const task = await platform.tasks.cancel(
+              input.taskId,
+              imageOwner
+            )
+            platform.worker.wake()
+            return task
+          },
+          retry: async (input: {
+            taskId: string
+            confirmBillableRisk?: boolean
+          }) => {
+            const platform = getImagePlatform()
+            const result = await platform.tasks.retry(
+              input,
+              imageOwner
+            )
+            platform.worker.wake()
+            return result
+          },
+          subscribe: async (
+            input: {
+              taskId?: string
+              clientTag?: string
+              sinceRevision?: number
+            } = {}
+          ) => {
+            const subscription = getImagePlatform().tasks.subscribe(
+              input,
+              imageOwner,
+              emitImageTaskEvent
+            )
+            trackPluginImageTaskSubscription(
+              pluginName,
+              subscription.subscriptionId
+            )
+            return subscription
+          },
+          unsubscribe: async (input: {
+            subscriptionId: string
+          }) => {
+            getImagePlatform().tasks.unsubscribe(
+              input.subscriptionId,
+              imageOwner
+            )
+            untrackPluginImageTaskSubscription(
+              pluginName,
+              input.subscriptionId
+            )
+          },
+          onEvent: (
+            listener: (event: AiImageTaskEvent) => void
+          ) => {
+            imageTaskEventListeners.add(listener)
+            return () => imageTaskEventListeners.delete(listener)
+          }
+        }
       },
     },
     // Task Scheduler API

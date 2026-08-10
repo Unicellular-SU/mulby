@@ -2,6 +2,8 @@ import type { IpcRenderer } from 'electron'
 import type {
   AiApi,
   AiImageGenerateProgressChunk,
+  AiImageOperationErrorPayload,
+  AiImageTaskEvent,
   AiMessage,
   AiPromiseLike
 } from '../../shared/types/ai'
@@ -13,6 +15,38 @@ type StreamEvent =
 
 type AbortableWithRequestId<T> = AiPromiseLike<T> & { requestId?: string }
 
+type ImageInvokeResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: AiImageOperationErrorPayload }
+
+function imageOperationError(
+  payload: AiImageOperationErrorPayload | string
+): Error {
+  if (typeof payload === 'string') return new Error(payload)
+  const { message, ...details } = payload
+  return Object.assign(new Error(message), details)
+}
+
+function isImageInvokeResult<T>(value: unknown): value is ImageInvokeResult<T> {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  return (
+    (candidate.ok === true && Object.hasOwn(candidate, 'value')) ||
+    (candidate.ok === false && Object.hasOwn(candidate, 'error'))
+  )
+}
+
+async function invokeImage<T>(
+  ipcRenderer: IpcRenderer,
+  channel: string,
+  input: unknown
+): Promise<T> {
+  const result: unknown = await ipcRenderer.invoke(channel, input)
+  if (!isImageInvokeResult<T>(result)) return result as T
+  if (result.ok) return result.value
+  throw imageOperationError(result.error)
+}
+
 function toAbortablePromise<T>(promise: Promise<T>, abort: () => void): AiPromiseLike<T> {
   const abortable = promise as AiPromiseLike<T>
   abortable.abort = abort
@@ -21,6 +55,42 @@ function toAbortablePromise<T>(promise: Promise<T>, abort: () => void): AiPromis
 
 export function createAiApi(ipcRenderer: IpcRenderer) {
   return (() => {
+    const imageTaskEventListeners = new Set<
+      (event: AiImageTaskEvent) => void
+    >()
+    const onImageTaskEvent = (
+      _event: unknown,
+      taskEvent: AiImageTaskEvent
+    ) => {
+      for (const listener of imageTaskEventListeners) {
+        try {
+          listener(taskEvent)
+        } catch {
+          // A plugin callback must not prevent delivery to other listeners.
+        }
+      }
+    }
+    const addImageTaskEventListener = (
+      listener: (event: AiImageTaskEvent) => void
+    ): (() => void) => {
+      if (imageTaskEventListeners.size === 0) {
+        ipcRenderer.on('ai:images:tasks:event', onImageTaskEvent)
+      }
+      imageTaskEventListeners.add(listener)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        imageTaskEventListeners.delete(listener)
+        if (imageTaskEventListeners.size === 0) {
+          ipcRenderer.removeListener(
+            'ai:images:tasks:event',
+            onImageTaskEvent
+          )
+        }
+      }
+    }
+
     const call: AiApi['call'] = (option, streamCallback) => {
       if (!streamCallback) {
         const promise = ipcRenderer.invoke('ai:call', option) as Promise<AiMessage>
@@ -187,6 +257,7 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
           return new Promise<{ images: string[]; tokens: { inputTokens: number; outputTokens: number } }>((resolve, reject) => {
             const onData = (_event: unknown, id: string, chunk: AiImageGenerateProgressChunk) => {
               if (id !== requestId) return
+              if (chunk.__requestId) return
               onChunk(chunk)
             }
             const onEnd = (
@@ -198,10 +269,14 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
               cleanup()
               resolve(result)
             }
-            const onError = (_event: unknown, id: string, error: string) => {
+            const onError = (
+              _event: unknown,
+              id: string,
+              error: string | AiImageOperationErrorPayload
+            ) => {
               if (id !== requestId) return
               cleanup()
-              reject(new Error(error))
+              reject(imageOperationError(error))
             }
 
             const cleanup = () => {
@@ -268,9 +343,65 @@ export function createAiApi(ipcRenderer: IpcRenderer) {
         estimate: (input) => ipcRenderer.invoke('ai:tokens:estimate', input)
       },
       images: {
-        generate: (input) => ipcRenderer.invoke('ai:images:generate', input),
+        generate: (input) => invokeImage(ipcRenderer, 'ai:images:generate', input),
         generateStream: generateImageStream,
-        edit: (input) => ipcRenderer.invoke('ai:images:edit', input)
+        edit: (input) => invokeImage(ipcRenderer, 'ai:images:edit', input),
+        profiles: {
+          listAvailable: () =>
+            ipcRenderer.invoke('ai:images:profiles:list')
+        },
+        providers: {
+          describe: (input) =>
+            ipcRenderer.invoke(
+              'ai:images:providers:describe',
+              input
+            )
+        },
+        validateInput: (request) =>
+          ipcRenderer.invoke('ai:images:validate', request),
+        systemTasks: {
+          list: (input) =>
+            ipcRenderer.invoke('ai:images:system-tasks:list', input),
+          getDetail: (input) =>
+            ipcRenderer.invoke('ai:images:system-tasks:get-detail', input),
+          listEvents: (input) =>
+            ipcRenderer.invoke('ai:images:system-tasks:list-events', input),
+          getArtifactPreview: (input) =>
+            ipcRenderer.invoke(
+              'ai:images:system-tasks:artifact-preview',
+              input
+            ),
+          previewExport: (selection) =>
+            ipcRenderer.invoke(
+              'ai:images:system-tasks:preview-export',
+              selection
+            ),
+          exportArchive: (request) =>
+            ipcRenderer.invoke(
+              'ai:images:system-tasks:export-archive',
+              request
+            )
+        },
+        tasks: {
+          submit: (request) =>
+            ipcRenderer.invoke('ai:images:tasks:submit', request),
+          get: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:get', input),
+          list: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:list', input),
+          cancel: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:cancel', input),
+          retry: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:retry', input),
+          subscribe: (input) =>
+            ipcRenderer.invoke('ai:images:tasks:subscribe', input),
+          unsubscribe: (input) =>
+            ipcRenderer.invoke(
+              'ai:images:tasks:unsubscribe',
+              input
+            ),
+          onEvent: addImageTaskEventListener
+        }
       },
       tooling: {
         webSearch: {

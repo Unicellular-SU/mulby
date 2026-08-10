@@ -20,6 +20,7 @@ interface ErrorLike {
   cause?: unknown
   code?: unknown
   name?: unknown
+  imageErrorCode?: unknown
 }
 
 function getErrorMessage(error: unknown): string {
@@ -123,6 +124,17 @@ export function classifyAiImageError(error: unknown): AiImageErrorClassification
   if (isAbortMessage(signalText || message)) {
     return {
       code: 'AI_IMAGE_ABORTED',
+      retryable: false,
+      statusCode,
+      message
+    }
+  }
+
+  // A successful HTTP response whose shape misses the declared protocol paths
+  // is a permanent protocol mismatch, never a retryable network ambiguity.
+  if (toErrorLike(error)?.imageErrorCode === 'protocol_response_mismatch') {
+    return {
+      code: 'AI_IMAGE_UNKNOWN',
       retryable: false,
       statusCode,
       message

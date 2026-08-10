@@ -20,9 +20,15 @@ import type {
   CallTaskCallbackRequest,
   CallHostMethodRequest,
   DeliverPluginMessageRequest,
+  DeliverImageTaskEventRequest,
   PluginNetworkRecord
 } from './host-protocol'
 import type { PluginMessage, PluginToolCallContext, PluginToolProgress } from '../../shared/types/plugin'
+import {
+  createImageTaskEventWorkerAiProxy,
+  deliverImageTaskEventToRegistry,
+  ImageTaskEventCallbackRegistry
+} from './image-task-event-bridge'
 import { createNamespaceProxy } from './host-api-proxy'
 import log from 'electron-log'
 
@@ -106,6 +112,8 @@ let mainPushSelectHandler: ((action: { code: string; type: string; payload: stri
 // 收到消息后再通过 deliverPluginMessage 请求回投到当前 Worker。
 const pluginMessageHandlers = new Map<string, (message: PluginMessage) => void | Promise<void>>()
 let pluginMessageHandlerIds = new WeakMap<(message: PluginMessage) => void | Promise<void>, string>()
+const imageTaskEventCallbacks =
+  new ImageTaskEventCallbackRegistry()
 
 // ============ 消息处理 ============
 
@@ -295,6 +303,13 @@ function createProxyAPI(): PluginAPI {
             return undefined
           }
         })
+      }
+
+      if (prop === 'ai') {
+        return createImageTaskEventWorkerAiProxy(
+          callMainApi,
+          imageTaskEventCallbacks
+        )
       }
 
       // 通用命名空间：递归代理，支持任意深度嵌套（如 ai.images.generate）。
@@ -973,6 +988,34 @@ async function handleDeliverPluginMessage(request: DeliverPluginMessageRequest):
   }
 }
 
+async function handleDeliverImageTaskEvent(
+  request: DeliverImageTaskEventRequest
+): Promise<void> {
+  try {
+    await deliverImageTaskEventToRegistry(
+      imageTaskEventCallbacks,
+      request
+    )
+    send({
+      id: request.id,
+      type: 'result',
+      payload: { success: true }
+    })
+  } catch (err) {
+    send({
+      id: request.id,
+      type: 'error',
+      payload: {
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Image task event handler failed',
+        stack: err instanceof Error ? err.stack : undefined
+      }
+    })
+  }
+}
+
 // ============ 主入口 ============
 
 /** 处理来自主进程的消息 */
@@ -1009,6 +1052,9 @@ function handleMessage(message: HostRequest | ApiResult): void {
       break
     case 'deliverPluginMessage':
       void handleDeliverPluginMessage(request)
+      break
+    case 'deliverImageTaskEvent':
+      void handleDeliverImageTaskEvent(request)
       break
     case 'terminate':
       process.exit(0)

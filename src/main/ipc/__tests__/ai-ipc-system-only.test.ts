@@ -71,8 +71,23 @@ describe('AI IPC system-only channels', () => {
     )
     assert.match(
       source,
-      /ipcMain\.handle\('ai:attachments:upload', async \(event: IpcMainInvokeEvent, input\) => \{[\s\S]*?ensureAiAttachmentUploadAllowed\(event, input\)[\s\S]*?aiService\.uploadAttachment\(input\)/,
+      /ipcMain\.handle\('ai:attachments:upload', async \(event: IpcMainInvokeEvent, input\) => \{[\s\S]*?ensureAiAttachmentUploadAllowed\(event, input\)[\s\S]*?resolveImageOwnerContext\(event\)[\s\S]*?aiService\.uploadAttachment\(input, owner\)/,
       'ai:attachments:upload must reject plugin filePath uploads while preserving buffer uploads'
+    )
+  })
+
+  it('scopes attachment reads and deletes to the resolved image owner', () => {
+    const source = readFileSync(aiIpcSourcePath, 'utf8')
+
+    assert.match(
+      source,
+      /ipcMain\.handle\('ai:attachments:get', async \(event[^)]*attachmentId: string\) => \{[\s\S]*?resolveImageOwnerContext\(event\)[\s\S]*?aiService\.getAttachment\(attachmentId, owner\)/,
+      'attachment reads must receive the caller owner bucket'
+    )
+    assert.match(
+      source,
+      /ipcMain\.handle\('ai:attachments:delete', async \(event[^)]*attachmentId: string\) => \{[\s\S]*?resolveImageOwnerContext\(event\)[\s\S]*?aiService\.deleteAttachment\(attachmentId, owner\)/,
+      'attachment deletes must receive the caller owner bucket'
     )
   })
 })

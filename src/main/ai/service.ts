@@ -9,17 +9,18 @@ import type {
   AiEndpointType,
   AiOption,
   AiPolicyDebugInfo,
-  AiProviderConfig,
   AiSkillSelectionMeta,
   AiTokenBreakdown,
   AiToolContext,
   AiTool
 } from '../../shared/types/ai'
 import type { PluginToolProgress } from '../../shared/types/plugin'
-import { attachmentStore } from './attachments'
+import {
+  attachmentStore,
+  type AttachmentOwnerContext
+} from './attachments'
 import { estimateTokens } from './tokens'
 import { getAllModels } from './models'
-import { getAiSettings } from './config'
 import { aiMcpService } from './mcp'
 import { aiSkillService } from './skills'
 import {
@@ -45,17 +46,6 @@ import {
 import { resolveGenerationParams as resolveGenerationParamsHelper } from './service/generation-params'
 import { createOpenAICompatBridge } from './service/openai-compat-bridge'
 import { buildTools as buildToolsHelper } from './service/tool-builders'
-import {
-  executeImageWithRetry as executeImageWithRetryHelper,
-  generateImageWithDecodeFallback as generateImageWithDecodeFallbackHelper,
-  generateImageWithProgress as generateImageWithProgressHelper
-} from './service/image-pipeline'
-import {
-  executeEditImageOrchestration,
-  executeGenerateImagesOrchestration,
-  executeGenerateImagesStreamOrchestration,
-  resolveImageProvider
-} from './service/image-orchestration'
 import { executeProviderCallOrchestration } from './service/provider-call-orchestration'
 import { executeProviderStreamOrchestration } from './service/provider-stream-orchestration'
 import {
@@ -63,7 +53,6 @@ import {
   createProviderStreamOrchestrationDeps
 } from './service/provider-orchestration-deps'
 import {
-  resolveImageModel as resolveImageModelResolver,
   resolveLanguageModel as resolveLanguageModelResolver
 } from './service/provider-model-resolvers'
 import {
@@ -80,6 +69,7 @@ import {
   prepareChatRequest,
   type PreparedChatRequest
 } from './service/request-preparation'
+import type { LegacyImageFacade } from './images/legacy-facade'
 import {
   createStreamRuntime,
   finishStreamRuntimeSuccess,
@@ -102,18 +92,10 @@ interface StreamCallbacks {
   onError?: (error: Error) => void
 }
 
-interface ImageStrategyCapabilityState {
-  streamSupported?: boolean
-  syncSupported?: boolean
-  asyncSupported?: boolean
-  preferredStrategy?: 'stream-sse' | 'sync-json' | 'async-job' | 'sdk-direct'
-  updatedAt: number
-}
-
 export class AiService {
+  private legacyImageFacade?: LegacyImageFacade
   private controllers = new Map<string, AbortController>()
   private requestMcpCallIds = new Map<string, Set<string>>()
-  private imageStrategyCapabilities = new Map<string, ImageStrategyCapabilityState>()
   private toolExecutor?: (input: {
     name: string
     args: unknown
@@ -433,7 +415,11 @@ export class AiService {
     }
   }
 
-  abort(requestId: string): void {
+  async abort(
+    requestId: string,
+    owner?: AttachmentOwnerContext
+  ): Promise<void> {
+    await this.legacyImageFacade?.abort(requestId, owner)
     const controller = this.controllers.get(requestId)
     if (controller) {
       console.info('[AI] abort:request', { requestId })
@@ -447,6 +433,17 @@ export class AiService {
       console.info('[AI] abort:mcp-calls', { requestId, trackedCount })
     }
     abortTrackedMcpCallsHelper(this.requestMcpCallIds, requestId)
+  }
+
+  setLegacyImageFacade(facade: LegacyImageFacade): void {
+    this.legacyImageFacade = facade
+  }
+
+  private imageFacade(): LegacyImageFacade {
+    if (!this.legacyImageFacade) {
+      throw new Error('AI image platform is not configured')
+    }
+    return this.legacyImageFacade
   }
 
   async estimateTokens(input: { model?: string; messages: AiMessage[]; outputText?: string }): Promise<AiTokenBreakdown> {
@@ -487,68 +484,47 @@ export class AiService {
     this.skillActivationScopeManager = manager
   }
 
-  async uploadAttachment(input: { filePath?: string; buffer?: ArrayBuffer; mimeType: string; purpose?: string }): Promise<AiAttachmentRef> {
-    return await attachmentStore.upload(input)
+  async uploadAttachment(
+    input: { filePath?: string; buffer?: ArrayBuffer; mimeType: string; purpose?: string },
+    owner?: AttachmentOwnerContext
+  ): Promise<AiAttachmentRef> {
+    return await attachmentStore.upload(input, owner)
   }
 
-  async getAttachment(attachmentId: string): Promise<AiAttachmentRef | null> {
-    return attachmentStore.get(attachmentId)
+  async getAttachment(
+    attachmentId: string,
+    owner?: AttachmentOwnerContext
+  ): Promise<AiAttachmentRef | null> {
+    return attachmentStore.get(attachmentId, owner)
   }
 
-  async deleteAttachment(attachmentId: string): Promise<void> {
-    await attachmentStore.delete(attachmentId)
+  async deleteAttachment(
+    attachmentId: string,
+    owner?: AttachmentOwnerContext
+  ): Promise<void> {
+    await attachmentStore.delete(attachmentId, owner)
   }
 
-  async generateImages(input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
-    const resolved = resolveImageProvider({
-      stage: 'generateImages',
-      model: input.model,
-      providers: getAiSettings().providers,
-      resolveExecutionProviderContext: ({ modelId }) => resolveExecutionProviderContextHelper({ modelId })
-    })
-    return await executeGenerateImagesOrchestration({
-      ...input,
-      providerType: resolved.providerType,
-      providerConfig: resolved.providerConfig,
-      methodAdapter: resolved.methodAdapter,
-      resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-      executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
-      generateImageWithProgress: (payload) => this.generateImageWithProgress(payload),
-      estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
-    })
+  async generateImages(
+    input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
+    owner?: AttachmentOwnerContext
+  ): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
+    return await this.imageFacade().generate(input, owner)
   }
 
   async generateImagesStream(
     input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
     onChunk: (chunk: AiImageGenerateProgressChunk) => void,
-    requestId?: string
+    requestId?: string,
+    owner?: AttachmentOwnerContext
   ): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
     const id = requestId || this.createRequestId()
-    const controller = new AbortController()
-    this.controllers.set(id, controller)
-
-    try {
-      const resolved = resolveImageProvider({
-        stage: 'generateImagesStream',
-        model: input.model,
-        providers: getAiSettings().providers,
-        resolveExecutionProviderContext: ({ modelId }) => resolveExecutionProviderContextHelper({ modelId })
-      })
-      return await executeGenerateImagesStreamOrchestration({
-        ...input,
-        providerType: resolved.providerType,
-        providerConfig: resolved.providerConfig,
-        methodAdapter: resolved.methodAdapter,
-        abortSignal: controller.signal,
-        onChunk,
-        resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-        executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
-        generateImageWithProgress: (payload) => this.generateImageWithProgress(payload),
-        estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
-      })
-    } finally {
-      this.controllers.delete(id)
-    }
+    return await this.imageFacade().generateStream(
+      input,
+      onChunk,
+      id,
+      owner
+    )
   }
 
   async editImage(input: {
@@ -562,31 +538,8 @@ export class AiService {
     maskAttachmentId?: string
     /** 调用方自带请求 ID；传入后可用 ai.abort(requestId) 中止本次 edit */
     requestId?: string
-  }): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
-    const id = input.requestId || this.createRequestId()
-    const controller = new AbortController()
-    this.controllers.set(id, controller)
-    try {
-      const resolved = resolveImageProvider({
-        stage: 'editImage',
-        model: input.model,
-        providers: getAiSettings().providers,
-        resolveExecutionProviderContext: ({ modelId }) => resolveExecutionProviderContextHelper({ modelId })
-      })
-      return await executeEditImageOrchestration({
-        ...input,
-        providerType: resolved.providerType,
-        methodAdapter: resolved.methodAdapter,
-        abortSignal: controller.signal,
-        resolveImageModel: (modelId) => this.resolveImageModel(modelId),
-        readAttachment: async (attachmentId) => await attachmentStore.read(attachmentId),
-        executeImageWithRetry: (stage, execute, context, abortSignal) => this.executeImageWithRetry(stage, execute, context, abortSignal),
-        generateImageWithDecodeFallback: (payload) => this.generateImageWithDecodeFallback(payload),
-        estimateTokens: async ({ model }) => await this.estimateTokens({ model, messages: [] })
-      })
-    } finally {
-      this.controllers.delete(id)
-    }
+  }, owner?: AttachmentOwnerContext): Promise<{ images: string[]; tokens: AiTokenBreakdown }> {
+    return await this.imageFacade().edit(input, owner)
   }
 
   async testConnection(input?: TestConnectionInput): Promise<{ success: boolean; message?: string }> {
@@ -654,45 +607,6 @@ export class AiService {
     return await executeFetchModels(input, createFetchModelsDeps())
   }
 
-  private async executeImageWithRetry<T>(
-    stage: 'generateImages' | 'editImage',
-    execute: () => Promise<T>,
-    context: Record<string, unknown>,
-    abortSignal?: AbortSignal
-  ): Promise<T> {
-    return await executeImageWithRetryHelper(stage, execute, context, abortSignal)
-  }
-
-  private async generateImageWithProgress(input: {
-    modelKey: unknown
-    prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
-    size?: string
-    aspectRatio?: string
-    n?: number
-    providerType?: string
-    providerConfig?: AiProviderConfig
-    abortSignal?: AbortSignal
-    onChunk?: (chunk: AiImageGenerateProgressChunk) => void
-  }): Promise<{ images: string[] }> {
-    return await generateImageWithProgressHelper({
-      ...input,
-      imageStrategyCapabilities: this.imageStrategyCapabilities,
-      resolveCompatBaseURL: (baseURL?: string, providerType?: string) =>
-        resolveCompatBaseURLHelper(baseURL, providerType)
-    })
-  }
-
-  private async generateImageWithDecodeFallback(input: {
-    modelKey: unknown
-    prompt: string | { text?: string; images?: unknown[]; mask?: unknown }
-    size?: string
-    aspectRatio?: string
-    n?: number
-    abortSignal?: AbortSignal
-  }): Promise<{ images: string[] }> {
-    return await generateImageWithDecodeFallbackHelper(input)
-  }
-
   private resolveLanguageModel(modelId?: string): { model: string; modelKey: unknown } {
     return resolveLanguageModelResolver({
       modelId,
@@ -701,16 +615,9 @@ export class AiService {
     })
   }
 
-  private resolveImageModel(modelId?: string): { model: string; modelKey: unknown } {
-    return resolveImageModelResolver({
-      modelId,
-      resolveExecutionProviderContext: (targetModelId?: string, providerIdOverride?: string) =>
-        resolveExecutionProviderContextHelper({ modelId: targetModelId, providerIdOverride })
-    })
-  }
-
   async uploadAttachmentToProvider(
-    input: { attachmentId: string; model?: string; providerId?: string; purpose?: string }
+    input: { attachmentId: string; model?: string; providerId?: string; purpose?: string },
+    owner?: AttachmentOwnerContext
   ): Promise<{ providerId: string; fileId: string; uri?: string }> {
     const providerConfig = resolveUploadProviderConfig({
       model: input.model,
@@ -720,7 +627,8 @@ export class AiService {
     })
     const attachmentMeta = resolveUploadAttachmentMeta({
       attachmentId: input.attachmentId,
-      getAttachment: (attachmentId) => attachmentStore.get(attachmentId)
+      getAttachment: (attachmentId) =>
+        attachmentStore.get(attachmentId, owner)
     })
     return await executeUploadAttachmentOrchestration({
       attachmentId: input.attachmentId,
@@ -729,7 +637,11 @@ export class AiService {
       filename: attachmentMeta.filename,
       mimeType: attachmentMeta.mimeType,
       uploadAttachmentToProviderInternal: async (payload, config) =>
-        await uploadAttachmentToProviderInternalHelper(payload, config)
+        await uploadAttachmentToProviderInternalHelper(
+          payload,
+          config,
+          owner
+        )
     })
   }
 
