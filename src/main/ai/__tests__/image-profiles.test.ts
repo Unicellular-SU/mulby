@@ -15,6 +15,34 @@ import {
 import * as imageProfiles from '../images/profile-registry'
 
 describe('image profile resolution', () => {
+  it('lets compatible gateways validate extended exact sizes without weakening OpenAI', () => {
+    const request = {
+      operation: 'generate' as const,
+      model: 'image-model',
+      prompt: 'wide scene',
+      output: {
+        exactSize: { width: 1280, height: 704 },
+        count: 1
+      }
+    }
+
+    const compatible = validateImageRequest(
+      request,
+      getBuiltinImageProfile('openai-compatible-images').capabilities
+    )
+    assert.equal(compatible.valid, true)
+
+    const official = validateImageRequest(
+      request,
+      getBuiltinImageProfile('openai-images').capabilities
+    )
+    assert.equal(official.valid, false)
+    assert.equal(
+      official.errors[0]?.message,
+      'The requested exact image size is not supported'
+    )
+  })
+
   it('lists built-in and verified catalog profile IDs for the system UI', () => {
     const listAvailableImageProfileIds = (
       imageProfiles as unknown as {

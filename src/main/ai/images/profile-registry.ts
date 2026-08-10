@@ -38,6 +38,15 @@ const OPENAI_OUTPUT: AiImageCapabilities['output'] = {
   maxCount: 10
 }
 
+// OpenAI-compatible gateways frequently extend the official Images API with
+// additional exact pixel sizes. Keep the transport shape (`WIDTHxHEIGHT`) but
+// let the configured gateway validate its own size set. The official OpenAI
+// profile continues to use OPENAI_OUTPUT and its three documented sizes.
+const OPENAI_COMPATIBLE_OUTPUT: AiImageCapabilities['output'] = {
+  ...OPENAI_OUTPUT,
+  exactSizes: undefined
+}
+
 const RATIO_IMAGE_OUTPUT: AiImageCapabilities['output'] = {
   sizeMode: 'ratio',
   aspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9'],
@@ -426,7 +435,10 @@ export const BUILTIN_IMAGE_PROFILES: Record<string, AiImageProviderProfile> = {
     id: 'openai-compatible-images',
     version: '1',
     adapter: 'openai-images',
-    capabilities: capabilities(['generate', 'edit']),
+    capabilities: capabilities(
+      ['generate', 'edit'],
+      OPENAI_COMPATIBLE_OUTPUT
+    ),
     endpoints: {
       generate: '/images/generations',
       edit: '/images/edits'
