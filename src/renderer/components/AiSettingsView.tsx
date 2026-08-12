@@ -32,7 +32,7 @@ export default function AiSettingsView({ onBack, onOpenMcpSettings, onOpenToolsS
       <AiSettingsHeader {...headerProps} />
 
       <div className="flex min-h-0 flex-1 no-drag">
-        <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-6 pb-6 pt-6">
+        <div className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col px-4 pb-5 pt-5 md:px-6">
           <AiSettingsStatusPanels {...statusProps} />
 
           <div className="min-h-0 flex-1">

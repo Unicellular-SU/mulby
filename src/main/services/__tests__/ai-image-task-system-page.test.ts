@@ -55,6 +55,20 @@ function collectButtons(node: ReactNode): ReactElement<ButtonHTMLAttributes<HTML
   return buttons
 }
 
+function collectText(node: ReactNode): string {
+  let text = ''
+  Children.forEach(node, (child) => {
+    if (typeof child === 'string' || typeof child === 'number') {
+      text += String(child)
+      return
+    }
+    if (isValidElement<{ children?: ReactNode }>(child)) {
+      text += collectText(child.props.children)
+    }
+  })
+  return text
+}
+
 test('ai image tasks route exposes its renderer id, title and open event', () => {
   assert.equal(isSystemPageId('ai-image-tasks'), true)
   assert.equal(SYSTEM_PAGE_IDS.includes('ai-image-tasks'), true)
@@ -207,7 +221,7 @@ test('ai image tasks child navigation returns exactly to ai settings', () => {
   assert.deepEqual(viewModes, ['ai-settings'])
 })
 
-test('AI settings binds the image tasks click to the button immediately after default params', () => {
+test('AI settings binds the image tasks click to the cross-page settings menu', () => {
   const calls = {
     defaultModel: 0,
     defaultParams: 0,
@@ -232,13 +246,14 @@ test('AI settings binds the image tasks click to the button immediately after de
 
   assert.ok(isValidElement<{ actions?: ReactNode }>(header))
   const buttons = collectButtons(header.props.actions)
-  const labels = buttons.map((button) => button.props.children)
-  const defaultParamsIndex = labels.indexOf('默认参数')
+  const imageTasksButton = buttons.find((button) => (
+    collectText(button.props.children).includes('图片任务')
+  ))
 
-  assert.notEqual(defaultParamsIndex, -1)
-  assert.equal(labels[defaultParamsIndex + 1], '图片任务')
-
-  buttons[defaultParamsIndex + 1]?.props.onClick?.({} as never)
+  assert.ok(imageTasksButton)
+  imageTasksButton.props.onClick?.({
+    currentTarget: { closest: () => null }
+  } as never)
   assert.deepEqual(calls, {
     defaultModel: 0,
     defaultParams: 0,

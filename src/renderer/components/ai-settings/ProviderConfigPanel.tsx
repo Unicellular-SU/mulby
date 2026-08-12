@@ -1,5 +1,6 @@
 import type { AiProviderConfig, AiModelParameters, AiSettings } from '../../../shared/types/ai'
 import type { ProviderValidationResult } from '../../../shared/ai/providerValidation'
+import { splitApiKeyString } from '../../../shared/ai/apiKeyPool'
 import SliderWithTicks from '../SliderWithTicks'
 import UnifiedSelect from '../UnifiedSelect'
 import { modelBelongsToProvider } from './providerUtils'
@@ -24,58 +25,46 @@ import {
 } from './shared'
 
 interface ProviderConfigPanelProps {
+  section: 'connection' | 'images' | 'parameters'
   aiDraft: AiSettings | null
   selectedProvider: AiProviderConfig | null
   selectedProviderValidation: ProviderValidationResult
-  selectedProviderIsSystemDefault: boolean
   selectedProviderType: string
   selectedProviderSupportsEndpointRouting: boolean
   selectedProviderDefaultBaseURL?: string
   selectedProviderDefaultAnthropicBaseURL?: string
-  isTestingConnection: boolean
-  pillClass: string
-  primaryPillClass: string
-  actionButtonClass: string
   inputClass: string
   miniInputClass: string
   tipWrapClass: string
   tipBubbleClass: string
-  onTestConnection: () => void
   onUpdateSelectedProvider: (patch: Partial<AiProviderConfig>) => void
-  onRemoveSelectedProvider: () => void
   onSelectedProviderTypeChange: (nextType: string) => void
   openApiKeyManager: () => void
   onUpdateSelectedProviderParams: (patch: Partial<AiModelParameters>) => void
   onToggleSelectedProviderParam: (key: 'temperatureEnabled' | 'topPEnabled') => void
   onToggleSelectedProviderMaxTokens: () => void
-  getProviderKey: (provider: AiProviderConfig) => string
   getProviderTypeLabel: (provider: AiProviderConfig) => string
 }
 
 export default function ProviderConfigPanel({
+  section,
   aiDraft,
   selectedProvider,
   selectedProviderValidation,
-  selectedProviderIsSystemDefault,
   selectedProviderType,
   selectedProviderSupportsEndpointRouting,
   selectedProviderDefaultBaseURL,
   selectedProviderDefaultAnthropicBaseURL,
-  pillClass,
-  primaryPillClass,
-  actionButtonClass,
   inputClass,
   miniInputClass,
   tipWrapClass,
   tipBubbleClass,
   onUpdateSelectedProvider,
-  onRemoveSelectedProvider,
   onSelectedProviderTypeChange,
   openApiKeyManager,
   onUpdateSelectedProviderParams,
   onToggleSelectedProviderParam,
   onToggleSelectedProviderMaxTokens,
-  getProviderKey,
   getProviderTypeLabel
 }: ProviderConfigPanelProps) {
   const selectedImageModel = selectedProvider
@@ -119,108 +108,110 @@ export default function ProviderConfigPanel({
       !imageProtocolSummary.reasons.includes(
         'no_runtime_description'
       ))
+  const apiKeyCount = splitApiKeyString(selectedProvider.apiKey).length
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-[160px]">
-          <div className="text-sm font-medium text-slate-900 dark:text-white">{getProviderKey(selectedProvider)}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {getProviderTypeLabel(selectedProvider)} · {selectedProvider.id}
+      {section === 'connection' ? (
+        <section aria-labelledby="provider-connection-heading" className="space-y-5">
+          <div>
+            <h3 id="provider-connection-heading" className="text-base font-semibold text-slate-900 dark:text-white">连接配置</h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">配置协议、地址和凭据。修改后将自动保存。</p>
           </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            className={selectedProvider.enabled ? primaryPillClass : pillClass}
-            onClick={() => onUpdateSelectedProvider({ enabled: !selectedProvider.enabled })}
-          >
-            {selectedProvider.enabled ? '已启用' : '已停用'}
-          </button>
-          <button
-            className={actionButtonClass}
-            onClick={() => onRemoveSelectedProvider()}
-            disabled={selectedProviderIsSystemDefault}
-            title={selectedProviderIsSystemDefault ? '系统默认供应商不可删除，可改为停用' : '删除'}
-          >
-            删除
-          </button>
-        </div>
-      </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <UnifiedSelect
-          value={getProviderTypeLabel(selectedProvider)}
-          onChange={(e) => onSelectedProviderTypeChange(e.target.value)}
-        >
-          {getProviderTypeOptions(getProviderTypeLabel(selectedProvider)).map((type) => (
-            <option key={type} value={type}>
-              {PROVIDER_TYPE_LABELS[type] || type}
-            </option>
-          ))}
-        </UnifiedSelect>
-        <input
-          className={inputClass}
-          placeholder="Provider 实例 ID（如 v3-openai）"
-          value={selectedProvider.id}
-          onChange={(e) => onUpdateSelectedProvider({ id: e.target.value })}
-        />
-        <input
-          className={inputClass}
-          placeholder="显示名称（可选）"
-          value={selectedProvider.label || ''}
-          onChange={(e) => onUpdateSelectedProvider({ label: e.target.value })}
-        />
-        <div className="flex items-center gap-2">
-          <input
-            className={`${inputClass} flex-1`}
-            placeholder="API Key（支持多个，逗号分隔）"
-            value={selectedProvider.apiKey || ''}
-            onChange={(e) => onUpdateSelectedProvider({ apiKey: e.target.value })}
-          />
-          <button
-            className={`${pillClass} shrink-0 no-drag`}
-            onClick={openApiKeyManager}
-            title="管理 API Key"
-            aria-label="管理 API Key"
-          >
-            管理
-          </button>
-        </div>
-        <input
-          className={inputClass}
-          placeholder="Base URL（可选）"
-          value={selectedProvider.baseURL || ''}
-          onChange={(e) => onUpdateSelectedProvider({ baseURL: e.target.value })}
-        />
-        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-          默认 Base URL：{selectedProviderDefaultBaseURL || '无（需手动填写）'}
-        </div>
-        {selectedProviderSupportsEndpointRouting && (
-          <>
-            <input
-              className={inputClass}
-              placeholder="Anthropic Base URL（可选）"
-              value={selectedProvider.anthropicBaseURL || selectedProviderDefaultAnthropicBaseURL || ''}
-              onChange={(e) => onUpdateSelectedProvider({ anthropicBaseURL: e.target.value })}
-            />
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              默认 Anthropic Base URL：{selectedProviderDefaultAnthropicBaseURL || '无（将使用 Base URL）'}
+          <div className="grid grid-cols-1 gap-x-4 gap-y-4 md:grid-cols-2">
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+              供应商类型
+              <UnifiedSelect
+                value={getProviderTypeLabel(selectedProvider)}
+                onChange={(e) => onSelectedProviderTypeChange(e.target.value)}
+              >
+                {getProviderTypeOptions(getProviderTypeLabel(selectedProvider)).map((type) => (
+                  <option key={type} value={type}>
+                    {PROVIDER_TYPE_LABELS[type] || type}
+                  </option>
+                ))}
+              </UnifiedSelect>
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+              实例 ID
+              <input
+                className={inputClass}
+                placeholder="例如 v3-openai"
+                value={selectedProvider.id}
+                onChange={(e) => onUpdateSelectedProvider({ id: e.target.value })}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+              显示名称
+              <input
+                className={inputClass}
+                placeholder="可选"
+                value={selectedProvider.label || ''}
+                onChange={(e) => onUpdateSelectedProvider({ label: e.target.value })}
+              />
+            </label>
+            <div className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+              API 密钥
+              <button
+                type="button"
+                className="flex min-h-10 items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-left text-sm font-normal text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 active:scale-[0.995] dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-700 dark:hover:bg-slate-900 no-drag"
+                onClick={openApiKeyManager}
+              >
+                <span>{apiKeyCount > 0 ? `已配置 ${apiKeyCount} 个密钥` : '尚未配置密钥'}</span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">管理</span>
+              </button>
             </div>
-          </>
-        )}
-        {(selectedProviderType === 'azure-openai' || selectedProviderType === 'azure') && (
-          <input
-            className={inputClass}
-            placeholder="API Version（Azure OpenAI）"
-            value={selectedProvider.apiVersion || ''}
-            onChange={(e) => onUpdateSelectedProvider({ apiVersion: e.target.value })}
-          />
-        )}
-      </div>
-      {selectedProviderValidation.issues.length > 0 && (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-200">
-          {selectedProviderValidation.issues.join('；')}
-        </div>
-      )}
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 md:col-span-2">
+              Base URL
+              <input
+                className={inputClass}
+                placeholder={selectedProviderDefaultBaseURL || '请输入 API 基础地址'}
+                value={selectedProvider.baseURL || ''}
+                onChange={(e) => onUpdateSelectedProvider({ baseURL: e.target.value })}
+              />
+              <span className="font-normal text-[11px] text-slate-500 dark:text-slate-400">
+                默认地址：{selectedProviderDefaultBaseURL || '无，需手动填写'}
+              </span>
+            </label>
+            {selectedProviderSupportsEndpointRouting && (
+              <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 md:col-span-2">
+                Anthropic Base URL
+                <input
+                  className={inputClass}
+                  placeholder={selectedProviderDefaultAnthropicBaseURL || '可选，留空时使用 Base URL'}
+                  value={selectedProvider.anthropicBaseURL || selectedProviderDefaultAnthropicBaseURL || ''}
+                  onChange={(e) => onUpdateSelectedProvider({ anthropicBaseURL: e.target.value })}
+                />
+                <span className="font-normal text-[11px] text-slate-500 dark:text-slate-400">
+                  默认地址：{selectedProviderDefaultAnthropicBaseURL || '使用 Base URL'}
+                </span>
+              </label>
+            )}
+            {(selectedProviderType === 'azure-openai' || selectedProviderType === 'azure') && (
+              <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 md:col-span-2">
+                API Version
+                <input
+                  className={inputClass}
+                  placeholder="Azure OpenAI API Version"
+                  value={selectedProvider.apiVersion || ''}
+                  onChange={(e) => onUpdateSelectedProvider({ apiVersion: e.target.value })}
+                />
+              </label>
+            )}
+          </div>
+          {selectedProviderValidation.issues.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-200">
+              {selectedProviderValidation.issues.join('；')}
+            </div>
+          )}
+        </section>
+      ) : null}
+      {section === 'images' ? (
+        <section aria-labelledby="provider-image-heading" className="space-y-3">
+          <div>
+            <h3 id="provider-image-heading" className="text-base font-semibold text-slate-900 dark:text-white">图片协议</h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">查看自动识别结果，需要时再覆盖高级协议。</p>
+          </div>
       {/* Default image protocol summary */}
       <div className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -399,8 +390,14 @@ export default function ProviderConfigPanel({
           </div>
         )}
       </details>
-      <details className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-200">
-        <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-200">供应商默认参数</summary>
+        </section>
+      ) : null}
+      {section === 'parameters' ? (
+        <section aria-labelledby="provider-parameters-heading" className="space-y-4">
+          <div>
+            <h3 id="provider-parameters-heading" className="text-base font-semibold text-slate-900 dark:text-white">供应商默认参数</h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">仅覆盖这个供应商。模型级参数仍具有更高优先级。</p>
+          </div>
         <div className="mt-3 space-y-4">
           <div className="rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-slate-800/80 dark:bg-slate-950">
             <div className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">上下文条数</div>
@@ -542,33 +539,56 @@ export default function ProviderConfigPanel({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <input
-              className={inputClass}
-              placeholder="Presence Penalty (-2~2)"
-              value={formatNumber(selectedProvider.defaultParams?.presencePenalty)}
-              onChange={(e) => onUpdateSelectedProviderParams({ presencePenalty: parseOptionalNumber(e.target.value) })}
-            />
-            <input
-              className={inputClass}
-              placeholder="Frequency Penalty (-2~2)"
-              value={formatNumber(selectedProvider.defaultParams?.frequencyPenalty)}
-              onChange={(e) => onUpdateSelectedProviderParams({ frequencyPenalty: parseOptionalNumber(e.target.value) })}
-            />
-            <input
-              className={inputClass}
-              placeholder="Seed"
-              value={formatNumber(selectedProvider.defaultParams?.seed)}
-              onChange={(e) => onUpdateSelectedProviderParams({ seed: parseOptionalNumber(e.target.value) })}
-            />
-            <textarea
-              className={`${inputClass} min-h-[72px] sm:col-span-3`}
-              placeholder="Stop sequences (换行或逗号分隔)"
-              value={formatStopSequences(selectedProvider.defaultParams?.stopSequences)}
-              onChange={(e) => onUpdateSelectedProviderParams({ stopSequences: parseStopSequences(e.target.value) })}
-            />
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+              Presence Penalty
+              <input
+                className={inputClass}
+                type="number"
+                min="-2"
+                max="2"
+                step="0.1"
+                placeholder="-2 到 2"
+                value={formatNumber(selectedProvider.defaultParams?.presencePenalty)}
+                onChange={(e) => onUpdateSelectedProviderParams({ presencePenalty: parseOptionalNumber(e.target.value) })}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+              Frequency Penalty
+              <input
+                className={inputClass}
+                type="number"
+                min="-2"
+                max="2"
+                step="0.1"
+                placeholder="-2 到 2"
+                value={formatNumber(selectedProvider.defaultParams?.frequencyPenalty)}
+                onChange={(e) => onUpdateSelectedProviderParams({ frequencyPenalty: parseOptionalNumber(e.target.value) })}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+              Seed
+              <input
+                className={inputClass}
+                type="number"
+                step="1"
+                placeholder="可选"
+                value={formatNumber(selectedProvider.defaultParams?.seed)}
+                onChange={(e) => onUpdateSelectedProviderParams({ seed: parseOptionalNumber(e.target.value) })}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 sm:col-span-3">
+              Stop sequences
+              <textarea
+                className={`${inputClass} min-h-[72px]`}
+                placeholder="使用换行或逗号分隔"
+                value={formatStopSequences(selectedProvider.defaultParams?.stopSequences)}
+                onChange={(e) => onUpdateSelectedProviderParams({ stopSequences: parseStopSequences(e.target.value) })}
+              />
+            </label>
           </div>
         </div>
-      </details>
+        </section>
+      ) : null}
     </>
   )
 }

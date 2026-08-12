@@ -178,7 +178,7 @@ describe('AI image settings UI contract', () => {
   it('keeps protocol controls out of the default provider form', () => {
     const provider = source('ProviderConfigPanel.tsx')
     assert.match(provider, /Base URL/)
-    assert.match(provider, /API Key/)
+    assert.match(provider, /API 密钥/)
     assert.match(provider, /自动识别/)
     assert.match(provider, /matchedBindingId/)
     assert.match(provider, /高级图片协议设置/)

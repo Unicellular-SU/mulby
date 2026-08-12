@@ -25,9 +25,9 @@ export default function ProviderModelsHeader({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <div className="text-sm font-medium text-slate-900 dark:text-white">模型管理</div>
-        <div className="text-xs text-slate-500 dark:text-slate-400">
-          默认模型：{selectedProvider.defaultModel || '未设置'} · 已关联 {filteredModels.length} 个模型
+        <div className="text-base font-semibold text-slate-900 dark:text-white">模型管理</div>
+        <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          默认模型：{selectedProvider.defaultModel || '未设置'}，已关联 {filteredModels.length} 个模型
         </div>
       </div>
       <div className="flex items-center gap-2">

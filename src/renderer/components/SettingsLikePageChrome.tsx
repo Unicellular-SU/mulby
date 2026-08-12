@@ -5,7 +5,7 @@ interface SettingsLikePageShellProps {
 }
 
 interface SettingsLikePageHeaderProps {
-  eyebrow: string
+  eyebrow?: string
   title: string
   onBack: () => void
   actions?: ReactNode
@@ -37,22 +37,27 @@ export function SettingsLikePageHeader({
   actions
 }: SettingsLikePageHeaderProps) {
   return (
-    <div className="flex items-center gap-3 border-b border-slate-200/70 bg-white px-6 py-4 dark:border-slate-800/80 dark:bg-slate-900">
-      <button
-        type="button"
-        onClick={onBack}
-        className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white no-drag"
-        title="返回"
-      >
-        <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-          <path d="M19 12H5M12 19l-7-7 7-7" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </button>
-      <div className="min-w-0 flex-1">
-        <div className="text-xs uppercase tracking-[0.35em] text-slate-500 dark:text-slate-400">{eyebrow}</div>
-        <div className="truncate text-lg font-semibold text-slate-900 dark:text-white">{title}</div>
+    <header className="shrink-0 border-b border-slate-200/70 bg-white dark:border-slate-800/80 dark:bg-slate-900">
+      <div className="flex items-center gap-3 px-6 py-3.5">
+        <button
+          type="button"
+          onClick={onBack}
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:text-slate-900 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white no-drag"
+          title="返回"
+          aria-label="返回"
+        >
+          <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M19 12H5M12 19l-7-7 7-7" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <div className="min-w-0 flex-1">
+          {eyebrow ? (
+            <div className="text-xs uppercase tracking-[0.24em] text-slate-500 dark:text-slate-400">{eyebrow}</div>
+          ) : null}
+          <div className="truncate text-lg font-semibold text-slate-900 dark:text-white">{title}</div>
+        </div>
+        {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
       </div>
-      {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
-    </div>
+    </header>
   )
 }

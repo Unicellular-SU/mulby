@@ -144,7 +144,7 @@ export default function ProviderModelsPanel({
 
   return (
     <>
-      <div className="rounded-2xl bg-slate-50 p-4 dark:bg-slate-900/50">
+      <section aria-label="模型管理">
         <ProviderModelsHeader
           selectedProvider={selectedProvider}
           filteredModels={filteredModels}
@@ -158,12 +158,12 @@ export default function ProviderModelsPanel({
 
         <div className="mt-3 space-y-2">
           {filteredModels.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-200/80 bg-white/70 px-4 py-5 text-center text-sm text-slate-500 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
-              当前 Provider 暂无模型
+            <div className="rounded-xl border border-dashed border-slate-200/80 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500 dark:border-slate-800/80 dark:bg-slate-950/40 dark:text-slate-400">
+              当前供应商还没有模型。可以自动获取，也可以手动新增。
             </div>
           ) : (
             filteredModels.map((model, index) => (
-              <details key={`${model.id}-${index}`} className="rounded-2xl border border-slate-200/80 bg-white/80 p-3 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/70">
+              <details key={`${model.id}-${index}`} className="rounded-xl border border-slate-200/80 bg-white p-3 transition open:border-slate-300 dark:border-slate-800/80 dark:bg-slate-900 dark:open:border-slate-700">
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm">
                   <div className="min-w-0">
                     <div className="truncate font-semibold text-slate-900 dark:text-white">{model.label}</div>
@@ -337,7 +337,7 @@ export default function ProviderModelsPanel({
             ))
           )}
         </div>
-      </div>
+      </section>
 
       <ModelConnectionTestModal
         show={testModalModelId !== null}
