@@ -3,26 +3,25 @@ import type {
   AiModel,
   AiModelParameters,
   AiOption,
-  AiProviderConfig
+  AiProviderConfig,
+  AiTestConnectionInput
 } from '../../../shared/types/ai'
 import { supportsReasoning } from '../modelCapabilities'
 import { getAiSettings } from '../config'
-import { getProviderType } from '../providers'
 import { buildProviderIdCounts } from '../../../shared/ai/providerValidation'
 import { getProviderProtocolCapabilityRule } from '../../../shared/ai/providerCapabilityGovernance'
 import { isOpenAICompatibleProvider, shouldUseChatCompletions } from '../providerAdapterCatalog'
 import { createProviderRuntime, resolveLanguageModelKey } from '../providerRuntime'
-import { buildEndpointRoutedProviderConfig, resolveEndpointRoutedProviderType } from '../../../shared/ai/providerEndpointRouting'
+import { buildEndpointRoutedProviderConfig } from '../../../shared/ai/providerEndpointRouting'
 import { splitThinkTaggedText } from '../thinkTagParser'
 import { aggregateSdkStreamResult } from './reply-aggregation'
+import {
+  resolveTestModelId,
+  resolveTestProviderType
+} from './test-connection-routing'
 import log from 'electron-log'
 
-export type TestConnectionInput = {
-  model?: string
-  providerId?: string
-  apiKey?: string
-  baseURL?: string
-}
+export type TestConnectionInput = AiTestConnectionInput
 
 type TestConnectionStreamChunk = { type: 'content' | 'reasoning'; text: string }
 
@@ -70,27 +69,37 @@ export function resolveTestModel(
     return deps.resolveLanguageModel(input?.model)
   }
 
-  const modelId = input.model?.includes(':') ? input.model.split(':', 2)[1] : input.model
+  const modelId = resolveTestModelId(input.model, input.providerId)
   if (!modelId) {
     throw new Error('Model is required for provider test')
   }
 
   const configured = deps.resolveProviderById(input.providerId)
-  const resolvedType = getProviderType(configured) || String(input.providerId)
   const declaredProvider: AiProviderConfig = {
     id: input.providerId,
-    type: resolvedType,
+    type: input.providerType || configured?.type || String(input.providerId),
     enabled: true,
     apiKey: input.apiKey ?? configured?.apiKey,
     baseURL: input.baseURL ?? configured?.baseURL,
-    apiVersion: configured?.apiVersion,
-    anthropicBaseURL: configured?.anthropicBaseURL,
-    headers: configured?.headers
+    apiVersion: input.apiVersion ?? configured?.apiVersion,
+    anthropicBaseURL: input.anthropicBaseURL ?? configured?.anthropicBaseURL,
+    headers: input.headers ?? configured?.headers
   }
-  const resolvedModelConfig = deps.resolveModelConfig(input.model)
-  const routedType = resolveEndpointRoutedProviderType({
-    providerType: resolvedType,
-    provider: declaredProvider,
+  const configuredModel = deps.resolveModelConfig(input.model)
+  const resolvedModelConfig = input.endpointType
+    ? {
+        ...(configuredModel || {
+          id: modelId,
+          label: modelId,
+          description: ''
+        }),
+        endpointType: input.endpointType
+      }
+    : configuredModel
+  const routedType = resolveTestProviderType({
+    testInput: input,
+    configuredProvider: configured,
+    declaredProvider,
     model: resolvedModelConfig
   })
   const providerConfig = buildEndpointRoutedProviderConfig(declaredProvider, routedType)
@@ -112,11 +121,30 @@ export async function executeTestConnection(
   try {
     if (input?.providerId) {
       const provider = deps.shared.resolveProviderById(input.providerId)
-      const declaredProviderType = getProviderType(provider) || String(input.providerId)
-      const routedProviderType = resolveEndpointRoutedProviderType({
-        providerType: declaredProviderType,
-        provider,
-        model: deps.shared.resolveModelConfig(input.model)
+      const routedProviderType = resolveTestProviderType({
+        testInput: input,
+        configuredProvider: provider,
+        declaredProvider: {
+          ...provider,
+          id: input.providerId,
+          type: input.providerType || provider?.type || String(input.providerId),
+          enabled: true,
+          apiKey: input.apiKey ?? provider?.apiKey,
+          baseURL: input.baseURL ?? provider?.baseURL,
+          anthropicBaseURL: input.anthropicBaseURL ?? provider?.anthropicBaseURL,
+          apiVersion: input.apiVersion ?? provider?.apiVersion,
+          headers: input.headers ?? provider?.headers
+        },
+        model: input.endpointType
+          ? {
+              ...(deps.shared.resolveModelConfig(input.model) || {
+                id: input.model || '',
+                label: input.model || '',
+                description: ''
+              }),
+              endpointType: input.endpointType
+            }
+          : deps.shared.resolveModelConfig(input.model)
       })
       const mergedProvider: AiProviderConfig = {
         id: String(input.providerId),
@@ -124,7 +152,9 @@ export async function executeTestConnection(
         enabled: true,
         apiKey: input.apiKey ?? provider?.apiKey,
         baseURL: input.baseURL ?? provider?.baseURL,
-        headers: provider?.headers
+        anthropicBaseURL: input.anthropicBaseURL ?? provider?.anthropicBaseURL,
+        apiVersion: input.apiVersion ?? provider?.apiVersion,
+        headers: input.headers ?? provider?.headers
       }
       const providerIdCounts = buildProviderIdCounts(getAiSettings().providers)
       const chatCapability = getProviderProtocolCapabilityRule(mergedProvider, 'chat', providerIdCounts)
@@ -185,19 +215,31 @@ export async function executeTestConnectionStream(
     const allowReasoning = supportsReasoning(input?.model)
     const resolvedInput = resolveTestInput(input, deps.shared) || {}
     const resolvedProvider = deps.shared.resolveProviderById(resolvedInput?.providerId)
-    const declaredProviderType = getProviderType(
-      resolvedProvider || {
-        id: String(resolvedInput?.providerId || ''),
-        type: String(resolvedInput?.providerId || ''),
-        enabled: true,
-        baseURL: resolvedInput?.baseURL,
-        apiKey: resolvedInput?.apiKey
-      }
-    )
-    const resolvedProviderType = resolveEndpointRoutedProviderType({
-      providerType: declaredProviderType,
-      provider: resolvedProvider,
-      model: deps.shared.resolveModelConfig(resolvedInput?.model)
+    const declaredProvider: AiProviderConfig = {
+      ...resolvedProvider,
+      id: String(resolvedInput?.providerId || resolvedProvider?.id || ''),
+      type: resolvedInput.providerType || resolvedProvider?.type || String(resolvedInput?.providerId || ''),
+      enabled: true,
+      baseURL: resolvedInput?.baseURL ?? resolvedProvider?.baseURL,
+      anthropicBaseURL: resolvedInput?.anthropicBaseURL ?? resolvedProvider?.anthropicBaseURL,
+      apiVersion: resolvedInput?.apiVersion ?? resolvedProvider?.apiVersion,
+      apiKey: resolvedInput?.apiKey ?? resolvedProvider?.apiKey,
+      headers: resolvedInput?.headers ?? resolvedProvider?.headers
+    }
+    const resolvedProviderType = resolveTestProviderType({
+      testInput: resolvedInput,
+      configuredProvider: resolvedProvider,
+      declaredProvider,
+      model: resolvedInput.endpointType
+        ? {
+            ...(deps.shared.resolveModelConfig(resolvedInput?.model) || {
+              id: resolvedInput.model || '',
+              label: resolvedInput.model || '',
+              description: ''
+            }),
+            endpointType: resolvedInput.endpointType
+          }
+        : deps.shared.resolveModelConfig(resolvedInput?.model)
     })
     if (resolvedInput?.providerId) {
       const mergedProvider: AiProviderConfig = {
@@ -206,7 +248,9 @@ export async function executeTestConnectionStream(
         enabled: true,
         apiKey: resolvedInput.apiKey ?? resolvedProvider?.apiKey,
         baseURL: resolvedInput.baseURL ?? resolvedProvider?.baseURL,
-        headers: resolvedProvider?.headers
+        anthropicBaseURL: resolvedInput.anthropicBaseURL ?? resolvedProvider?.anthropicBaseURL,
+        apiVersion: resolvedInput.apiVersion ?? resolvedProvider?.apiVersion,
+        headers: resolvedInput.headers ?? resolvedProvider?.headers
       }
       const providerIdCounts = buildProviderIdCounts(getAiSettings().providers)
       const chatCapability = getProviderProtocolCapabilityRule(mergedProvider, 'chat', providerIdCounts)
@@ -271,7 +315,11 @@ export async function executeTestConnectionStream(
       providerId: resolvedInput?.providerId,
       model: resolvedInput?.model
     })
-    return { success: true, message: fullText || 'ok', reasoning: allowReasoning ? reasoning : '' }
+    return {
+      success: true,
+      message: fullText || reasoning,
+      reasoning: allowReasoning ? reasoning : ''
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'AI connection failed'
     log.error('[AI] testConnectionStream:fail', {

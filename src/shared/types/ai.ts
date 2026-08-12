@@ -1014,12 +1014,30 @@ export interface AiPromiseLike<T> extends Promise<T> {
   abort: () => void
 }
 
+/**
+ * 系统设置页使用的模型连通性测试参数。
+ *
+ * Provider 与端点覆盖用于测试尚未完成自动保存的设置草稿，避免主进程继续按
+ * 磁盘中的旧协议路由。该接口仅对系统渲染窗口开放。
+ */
+export interface AiTestConnectionInput {
+  model?: string
+  providerId?: string
+  providerType?: string
+  endpointType?: AiEndpointType
+  apiKey?: string
+  baseURL?: string
+  anthropicBaseURL?: string
+  apiVersion?: string
+  headers?: Record<string, string>
+}
+
 export interface AiApi {
   call: (option: AiOption, streamCallback?: (chunk: AiMessage) => void) => AiPromiseLike<AiMessage>
   allModels: (filter?: AiModelsFilter) => Promise<AiModel[]>
-  testConnection: (input?: { model?: string; providerId?: string; apiKey?: string; baseURL?: string }) => Promise<{ success: boolean; message?: string }>
+  testConnection: (input?: AiTestConnectionInput) => Promise<{ success: boolean; message?: string }>
   testConnectionStream: (
-    input: { model?: string; providerId?: string; apiKey?: string; baseURL?: string },
+    input: AiTestConnectionInput,
     onChunk: (chunk: { type: 'content' | 'reasoning'; text: string }) => void
   ) => AiPromiseLike<{ success: boolean; message?: string; reasoning?: string }>
   models: {

@@ -22,6 +22,7 @@ import {
 import ProviderModelsHeader from './ProviderModelsHeader'
 import ModelCapabilitiesEditor from './ModelCapabilitiesEditor'
 import ModelParamsEditor from './ModelParamsEditor'
+import ModelConnectionTestModal from './ModelConnectionTestModal'
 
 interface ProviderModelsPanelProps {
   aiDraft: AiSettings | null
@@ -138,51 +139,63 @@ export default function ProviderModelsPanel({
   onToggleModelMaxTokens
 }: ProviderModelsPanelProps) {
   const listAvailableProfileIds = useAvailableImageProfileIds()
+  const [testModalModelId, setTestModalModelId] = useState<string | null>(null)
   if (!selectedProvider) return null
 
   return (
-    <div className="rounded-2xl bg-slate-50 p-4 dark:bg-slate-900/50">
-      <ProviderModelsHeader
-        selectedProvider={selectedProvider}
-        filteredModels={filteredModels}
-        isFetchingModels={isFetchingModels}
-        selectedProviderValidation={selectedProviderValidation}
-        pillClass={pillClass}
-        primaryPillClass={primaryPillClass}
-        onFetchModelsForSelectedProvider={onFetchModelsForSelectedProvider}
-        openAddModelModal={openAddModelModal}
-      />
+    <>
+      <div className="rounded-2xl bg-slate-50 p-4 dark:bg-slate-900/50">
+        <ProviderModelsHeader
+          selectedProvider={selectedProvider}
+          filteredModels={filteredModels}
+          isFetchingModels={isFetchingModels}
+          selectedProviderValidation={selectedProviderValidation}
+          pillClass={pillClass}
+          primaryPillClass={primaryPillClass}
+          onFetchModelsForSelectedProvider={onFetchModelsForSelectedProvider}
+          openAddModelModal={openAddModelModal}
+        />
 
-      <div className="mt-3 space-y-2">
-        {filteredModels.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-200/80 bg-white/70 px-4 py-5 text-center text-sm text-slate-500 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
-            当前 Provider 暂无模型
-          </div>
-        ) : (
-          filteredModels.map((model, index) => (
-            <details key={`${model.id}-${index}`} className="rounded-2xl border border-slate-200/80 bg-white/80 p-3 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/70">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm">
-                <div className="min-w-0">
-                  <div className="truncate font-semibold text-slate-900 dark:text-white">{model.label}</div>
-                  <div className="truncate text-xs text-slate-500 dark:text-slate-400">{model.id}</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    className={selectedProvider.defaultModel === model.id ? primaryPillClass : pillClass}
-                    onClick={(e) => {
+        <div className="mt-3 space-y-2">
+          {filteredModels.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200/80 bg-white/70 px-4 py-5 text-center text-sm text-slate-500 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
+              当前 Provider 暂无模型
+            </div>
+          ) : (
+            filteredModels.map((model, index) => (
+              <details key={`${model.id}-${index}`} className="rounded-2xl border border-slate-200/80 bg-white/80 p-3 shadow-sm dark:border-slate-800/80 dark:bg-slate-900/70">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm">
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-slate-900 dark:text-white">{model.label}</div>
+                    <div className="truncate text-xs text-slate-500 dark:text-slate-400">{model.id}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      className={pillClass}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setTestModalModelId(model.id)
+                      }}
+                    >
+                      测试
+                    </button>
+                    <button
+                      className={selectedProvider.defaultModel === model.id ? primaryPillClass : pillClass}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        onUpdateSelectedProvider({ defaultModel: model.id })
+                      }}
+                    >
+                      {selectedProvider.defaultModel === model.id ? '默认模型' : '设为默认'}
+                    </button>
+                    <button className={actionButtonClass} onClick={(e) => {
                       e.preventDefault()
-                      onUpdateSelectedProvider({ defaultModel: model.id })
-                    }}
-                  >
-                    {selectedProvider.defaultModel === model.id ? '默认模型' : '设为默认'}
-                  </button>
-                  <button className={actionButtonClass} onClick={(e) => {
-                    e.preventDefault()
-                    const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
-                    handleRemoveModel(actualIndex)
-                  }}>删除</button>
-                </div>
-              </summary>
+                      const actualIndex = (aiDraft?.models || []).findIndex((item) => item.id === model.id)
+                      handleRemoveModel(actualIndex)
+                    }}>删除</button>
+                  </div>
+                </summary>
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <input
                   className={inputClass}
@@ -320,10 +333,19 @@ export default function ProviderModelsPanel({
                 onToggleModelParam={onToggleModelParam}
                 onToggleModelMaxTokens={onToggleModelMaxTokens}
               />
-            </details>
-          ))
-        )}
+              </details>
+            ))
+          )}
+        </div>
       </div>
-    </div>
+
+      <ModelConnectionTestModal
+        show={testModalModelId !== null}
+        provider={selectedProvider}
+        models={filteredModels}
+        initialModelId={testModalModelId || undefined}
+        onClose={() => setTestModalModelId(null)}
+      />
+    </>
   )
 }

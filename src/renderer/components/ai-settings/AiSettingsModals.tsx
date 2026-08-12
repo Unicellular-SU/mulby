@@ -38,9 +38,7 @@ import {
   modelImageProfileOptions,
   normalizeModelImageProfileId,
   updateModelImageProfileDraft,
-  useAvailableImageProfileIds,
-  type ApiKeyTestStatus,
-  type ProviderModelOption
+  useAvailableImageProfileIds
 } from './shared'
 
 interface FetchedModelsModalProps {
@@ -149,34 +147,27 @@ interface ApiKeyManagerModalProps {
   show: boolean
   selectedProvider: AiProviderConfig | null
   selectedProviderApiKeys: string[]
-  selectedProviderModelOptions: ProviderModelOption[]
   newApiKeyInput: string
-  apiKeyTestModel: string
-  testingApiKeyIndex: number | null
-  apiKeyTestStatusMap: Record<string, ApiKeyTestStatus>
   onClose: () => void
   onNewApiKeyInputChange: (value: string) => void
-  onApiKeyTestModelChange: (value: string) => void
   onAddApiKey: () => void
-  onTestSingleApiKey: (key: string, index: number) => void
   onRemoveApiKey: (index: number) => void
   getProviderKey: (provider: AiProviderConfig) => string
+}
+
+function maskApiKey(key: string) {
+  if (key.length <= 8) return '•'.repeat(Math.max(key.length, 4))
+  return `${key.slice(0, 4)}${'•'.repeat(8)}${key.slice(-4)}`
 }
 
 export function ApiKeyManagerModal({
   show,
   selectedProvider,
   selectedProviderApiKeys,
-  selectedProviderModelOptions,
   newApiKeyInput,
-  apiKeyTestModel,
-  testingApiKeyIndex,
-  apiKeyTestStatusMap,
   onClose,
   onNewApiKeyInputChange,
-  onApiKeyTestModelChange,
   onAddApiKey,
-  onTestSingleApiKey,
   onRemoveApiKey,
   getProviderKey
 }: ApiKeyManagerModalProps) {
@@ -205,22 +196,7 @@ export function ApiKeyManagerModal({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[220px_1fr_auto]">
-          <UnifiedSelect
-            value={apiKeyTestModel}
-            onChange={(e) => onApiKeyTestModelChange(e.target.value)}
-            disabled={selectedProviderModelOptions.length === 0}
-          >
-            {selectedProviderModelOptions.length === 0 ? (
-              <option value="">无可用模型</option>
-            ) : (
-              selectedProviderModelOptions.map((model) => (
-                <option key={model.id} value={model.id}>
-                  {model.label}
-                </option>
-              ))
-            )}
-          </UnifiedSelect>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
           <input
             className={classNames.inputClass}
             placeholder="新增 API Key（支持批量粘贴，逗号或换行分隔）"
@@ -229,11 +205,6 @@ export function ApiKeyManagerModal({
           />
           <button className={classNames.primaryPillClass} onClick={onAddApiKey}>添加密钥</button>
         </div>
-        {selectedProviderModelOptions.length === 0 && (
-          <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-900/20 dark:text-amber-200">
-            当前 Provider 尚未配置模型，无法测试密钥。请先在模型管理中拉取或添加模型。
-          </div>
-        )}
 
         <div className="mt-4 space-y-2">
           {selectedProviderApiKeys.length === 0 ? (
@@ -241,50 +212,28 @@ export function ApiKeyManagerModal({
               尚未添加 API 密钥
             </div>
           ) : (
-            selectedProviderApiKeys.map((key, index) => {
-              const statusKey = `${index}:${key}`
-              const status = apiKeyTestStatusMap[statusKey]
-              const statusClass =
-                status?.state === 'success'
-                  ? 'text-emerald-600 dark:text-emerald-300'
-                  : status?.state === 'error'
-                    ? 'text-rose-600 dark:text-rose-300'
-                    : 'text-slate-500 dark:text-slate-400'
-              return (
-                <div
-                  key={statusKey}
-                  className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 dark:border-slate-800/80 dark:bg-slate-900/50"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium text-slate-800 dark:text-slate-100">{key}</div>
-                      {status ? (
-                        <div className={`mt-1 text-xs ${statusClass}`}>{status.message}</div>
-                      ) : (
-                        <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">未测试</div>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        className={classNames.pillClass}
-                        onClick={() => onTestSingleApiKey(key, index)}
-                        disabled={testingApiKeyIndex !== null || selectedProviderModelOptions.length === 0 || !apiKeyTestModel}
-                        title={selectedProviderModelOptions.length === 0 ? '请先添加模型' : '测试该密钥可用性'}
-                      >
-                        {testingApiKeyIndex === index ? '测试中…' : '测试'}
-                      </button>
-                      <button
-                        className={classNames.actionButtonClass}
-                        onClick={() => onRemoveApiKey(index)}
-                        disabled={testingApiKeyIndex !== null}
-                      >
-                        删除
-                      </button>
+            selectedProviderApiKeys.map((key, index) => (
+              <div
+                key={`${index}:${key}`}
+                className="rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 dark:border-slate-800/80 dark:bg-slate-900/50"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">密钥 {index + 1}</div>
+                    <div className="truncate font-mono text-sm font-medium text-slate-800 dark:text-slate-100">
+                      {maskApiKey(key)}
                     </div>
                   </div>
+                  <button
+                    className={classNames.actionButtonClass}
+                    onClick={() => onRemoveApiKey(index)}
+                    aria-label={`删除密钥 ${index + 1}`}
+                  >
+                    删除
+                  </button>
                 </div>
-              )
-            })
+              </div>
+            ))
           )}
         </div>
       </div>

@@ -604,16 +604,6 @@ export interface ProviderListEntry {
   index: number
 }
 
-export interface ProviderModelOption {
-  id: string
-  label: string
-}
-
-export interface ApiKeyTestStatus {
-  state: 'success' | 'error' | 'testing'
-  message: string
-}
-
 export function getProviderTypeOptions(currentType?: string): string[] {
   const normalized = String(currentType || '').trim().toLowerCase()
   const base = [...PROVIDER_TYPE_OPTIONS]
@@ -665,12 +655,25 @@ export function parseEndpointTypes(value: string): AiEndpointType[] | undefined 
   return items.length > 0 ? Array.from(new Set(items)) : undefined
 }
 
-export function Switch({ checked, onChange }: { checked: boolean; onChange: () => void }) {
+export function Switch({
+  checked,
+  onChange,
+  disabled = false,
+  ariaLabel = '切换开关'
+}: {
+  checked: boolean
+  onChange: () => void
+  disabled?: boolean
+  ariaLabel?: string
+}) {
   return (
     <button
       type="button"
-      className={`relative h-6 w-11 rounded-full transition-colors ${checked ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+      className={`relative h-6 w-11 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${checked ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
       onClick={onChange}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      aria-pressed={checked}
     >
       <span
         className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-5' : ''}`}

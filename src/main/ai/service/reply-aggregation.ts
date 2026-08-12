@@ -47,6 +47,9 @@ type SdkStreamPart = {
   type?: unknown
   delta?: unknown
   text?: unknown
+  error?: unknown
+  finishReason?: unknown
+  rawFinishReason?: unknown
   toolCallId?: unknown
   toolName?: unknown
   input?: unknown
@@ -115,6 +118,18 @@ async function resolveAsyncField(value: unknown): Promise<unknown> {
   return await (value as Promise<unknown>)
 }
 
+function streamError(value: unknown): Error {
+  if (value instanceof Error) return value
+  if (typeof value === 'string' && value.trim()) return new Error(value)
+  try {
+    const serialized = JSON.stringify(value)
+    if (serialized && serialized !== '{}') return new Error(serialized)
+  } catch {
+    // Fall through to the stable user-facing message below.
+  }
+  return new Error('AI stream failed')
+}
+
 export async function aggregateSdkStreamResult(
   input: AggregateSdkStreamResultInput
 ): Promise<{ content: string; reasoning: string }> {
@@ -122,6 +137,9 @@ export async function aggregateSdkStreamResult(
   let reasoning = ''
   const thinkTagState = input.allowReasoning ? createThinkTagStreamState(input.modelId) : undefined
   let hasStructuredReasoningSignal = false
+  let hasToolActivity = false
+  let finishReason = ''
+  let rawFinishReason = ''
 
   if (input.result.fullStream) {
     const iterator = input.result.fullStream[Symbol.asyncIterator]()
@@ -134,7 +152,12 @@ export async function aggregateSdkStreamResult(
         const { done, value: part } = await nextWithAbort(iterator, input.abortSignal)
         if (done) break
         input.onPart?.(part)
-        if (part?.type === 'text-delta') {
+        if (part?.type === 'error') {
+          throw streamError(part.error)
+        } else if (part?.type === 'finish') {
+          finishReason = typeof part.finishReason === 'string' ? part.finishReason : ''
+          rawFinishReason = typeof part.rawFinishReason === 'string' ? part.rawFinishReason : ''
+        } else if (part?.type === 'text-delta') {
           const textDelta = toTextDelta(part)
           if (!textDelta) continue
           if (input.allowReasoning && thinkTagState) {
@@ -160,10 +183,16 @@ export async function aggregateSdkStreamResult(
           }
         } else if (part?.type === 'tool-call') {
           const toolCall = toToolCallPart(part)
-          if (toolCall) input.onToolCall?.(toolCall)
+          if (toolCall) {
+            hasToolActivity = true
+            input.onToolCall?.(toolCall)
+          }
         } else if (part?.type === 'tool-result') {
           const toolResult = toToolResultPart(part)
-          if (toolResult) input.onToolResult?.(toolResult)
+          if (toolResult) {
+            hasToolActivity = true
+            input.onToolResult?.(toolResult)
+          }
         } else if (part?.type === 'finish-step') {
           const stepUsage = toStepUsage(part)
           if (stepUsage) input.onFinishStep?.(stepUsage)
@@ -230,6 +259,15 @@ export async function aggregateSdkStreamResult(
   const rawReasoning = await resolveAsyncField(input.result.reasoningText)
   if (!reasoning && rawReasoning && input.allowReasoning) {
     reasoning = String(rawReasoning)
+  }
+
+  if (!fullText && !reasoning && !hasToolActivity) {
+    const reason = rawFinishReason || finishReason
+    throw new Error(
+      reason
+        ? `AI returned an empty response (finish reason: ${reason})`
+        : 'AI returned an empty response'
+    )
   }
 
   return { content: fullText || '', reasoning }

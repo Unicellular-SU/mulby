@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { getProviderPreset } from '../../../shared/ai/providerPresets'
-import { getProviderDefaultBaseURL } from '../../../shared/ai/providerDefaults'
+import { getProviderDefaultBaseURL, resolveProviderBaseURL } from '../../../shared/ai/providerDefaults'
 
 describe('provider presets', () => {
   it('provides cherry-style official default baseURLs for built-in providers', () => {
@@ -20,5 +20,39 @@ describe('provider presets', () => {
     assert.equal(getProviderPreset('openai-compatible').defaultBaseURL, undefined)
     assert.equal(getProviderPreset('azure-openai').defaultBaseURL, undefined)
     assert.equal(getProviderDefaultBaseURL('openai-compatible'), undefined)
+  })
+
+  it('adds the standard /v1 prefix when an OpenAI provider is given only an origin', () => {
+    assert.equal(
+      resolveProviderBaseURL({
+        providerType: 'openai-response',
+        baseURL: 'http://gateway.example/'
+      }),
+      'http://gateway.example/v1'
+    )
+    assert.equal(
+      resolveProviderBaseURL({
+        providerType: 'openai',
+        baseURL: 'https://gateway.example'
+      }),
+      'https://gateway.example/v1'
+    )
+  })
+
+  it('preserves explicit OpenAI path prefixes and other provider roots', () => {
+    assert.equal(
+      resolveProviderBaseURL({
+        providerType: 'openai-response',
+        baseURL: 'https://gateway.example/api/openai/'
+      }),
+      'https://gateway.example/api/openai'
+    )
+    assert.equal(
+      resolveProviderBaseURL({
+        providerType: 'openai-compatible',
+        baseURL: 'https://gateway.example/'
+      }),
+      'https://gateway.example'
+    )
   })
 })

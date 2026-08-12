@@ -497,16 +497,25 @@ const result = await ai.models.fetch({
 [Renderer]
 使用 `ping` 消息进行快速连通性测试。
 
-> 仅系统渲染窗口可用，用于设置页/首次引导页验证 Provider 配置；插件 UI/后端不应调用。
+> 仅系统渲染窗口可用，用于设置页/首次引导页验证模型配置；插件 UI/后端不应调用。AI 设置页在“模型管理”的测试弹框中调用该接口，API 密钥管理不承担模型连通性测试。
 
 ```javascript
 const result = await ai.testConnection({
-  providerId: 'openai',
-  model: 'openai:deepseek-chat',
-  baseURL: 'https://api.deepseek.com/',
+  providerId: 'gateway',
+  providerType: 'openai-response',
+  endpointType: 'openai-response',
+  model: 'gateway:gpt-5.6-sol',
+  baseURL: 'https://gateway.example/v1',
   apiKey: 'sk-xxx'
 });
 ```
+
+**参数**:
+- `model` (string, optional) - 待测试模型 ID
+- `providerId` (string, optional) - Provider 实例 ID
+- `providerType` (string, optional) - 测试时使用的 Provider 协议，可覆盖尚未自动保存的设置草稿
+- `endpointType` (`AiEndpointType`, optional) - 测试时使用的模型端点类型；例如 `openai-response` 会路由到 Responses API，`openai` 会路由到 Chat Completions 兼容模式
+- `apiKey`、`baseURL`、`anthropicBaseURL`、`apiVersion`、`headers` (optional) - 测试时的 Provider 配置覆盖
 
 **返回值**:
 - `{ success: boolean; message?: string }`
@@ -520,9 +529,11 @@ const result = await ai.testConnection({
 ```javascript
 const req = ai.testConnectionStream(
   {
-    providerId: 'openai',
-    model: 'openai:deepseek-chat',
-    baseURL: 'https://api.deepseek.com/',
+    providerId: 'gateway',
+    providerType: 'openai-response',
+    endpointType: 'openai-response',
+    model: 'gateway:gpt-5.6-sol',
+    baseURL: 'https://gateway.example/v1',
     apiKey: 'sk-xxx'
   },
   (chunk) => {
@@ -537,7 +548,7 @@ req.abort?.();
 **返回值**:
 - `AiPromiseLike<{ success: boolean; message?: string; reasoning?: string }>`
 
-> 说明：当 Provider 走 OpenAI 兼容协议并命中兼容路由时，会使用 `/chat/completions` 流式接口。
+> 说明：`openai-response` 通过 Responses API 的 `/responses` 端点流式测试；OpenAI 兼容协议命中 Chat Completions 路由时使用 `/chat/completions`。设置页的模型测试弹框默认开启流式模式，也允许用户关闭后验证非流式支持。
 
 ---
 

@@ -7,8 +7,8 @@ import { buildProviderIdCounts, validateProviderConfig } from '../../../shared/a
 import { getProviderDefaultBaseURL } from '../../../shared/ai/providerDefaults'
 import { getProviderPreset } from '../../../shared/ai/providerPresets'
 import { getSystemDefaultProviderById, isSystemDefaultProviderId } from '../../../shared/ai/systemProviders'
-import { buildProviderInstanceId, getProviderKey, getProviderTypeLabel, modelBelongsToProvider } from './providerUtils'
-import { DEFAULT_TEMPERATURE, DEFAULT_TOP_P, type ProviderListEntry, type ProviderModelOption } from './shared'
+import { buildProviderInstanceId, getProviderKey, getProviderTypeLabel } from './providerUtils'
+import { DEFAULT_TEMPERATURE, DEFAULT_TOP_P, type ProviderListEntry } from './shared'
 import { useProviderApiKeys } from './useProviderApiKeys'
 import { useProviderConnection } from './useProviderConnection'
 
@@ -75,26 +75,6 @@ export function useAiProviderController({
       return a.index - b.index
     })
   }, [providerListEntries])
-
-  const selectedProviderModelOptions = useMemo<ProviderModelOption[]>(() => {
-    if (!selectedProvider) return []
-    const modelMap = new Map<string, ProviderModelOption>()
-    ;(aiDraft?.models || []).forEach((model) => {
-      if (!model.id) return
-      if (!modelBelongsToProvider(model, selectedProvider)) return
-      modelMap.set(model.id, {
-        id: model.id,
-        label: model.label || model.id
-      })
-    })
-    if (selectedProvider.defaultModel && !modelMap.has(selectedProvider.defaultModel)) {
-      modelMap.set(selectedProvider.defaultModel, {
-        id: selectedProvider.defaultModel,
-        label: selectedProvider.defaultModel
-      })
-    }
-    return Array.from(modelMap.values())
-  }, [aiDraft?.models, selectedProvider])
 
   useEffect(() => {
     if (!aiDraft || aiDraft.providers.length === 0) {
@@ -223,7 +203,6 @@ export function useAiProviderController({
   const apiKeys = useProviderApiKeys({
     selectedProvider,
     selectedProviderIndex,
-    selectedProviderModelOptions,
     handleUpdateProvider,
     setAiError,
     setAiInfo
@@ -319,7 +298,6 @@ export function useAiProviderController({
     selectedProviderDefaultBaseURL,
     selectedProviderDefaultAnthropicBaseURL,
     selectedProviderApiKeys: apiKeys.selectedProviderApiKeys,
-    selectedProviderModelOptions,
     isTestingConnection: connection.isTestingConnection,
     newProvider,
     newProviderDefaultBaseURL,
@@ -327,15 +305,11 @@ export function useAiProviderController({
     showAddProviderModal,
     showApiKeyManagerModal: apiKeys.showApiKeyManagerModal,
     newApiKeyInput: apiKeys.newApiKeyInput,
-    apiKeyTestModel: apiKeys.apiKeyTestModel,
-    testingApiKeyIndex: apiKeys.testingApiKeyIndex,
-    apiKeyTestStatusMap: apiKeys.apiKeyTestStatusMap,
     setSelectedProviderIndex,
     handleToggleProviderEnabled,
     setShowAddProviderModal,
     setShowApiKeyManagerModal: apiKeys.setShowApiKeyManagerModal,
     setNewApiKeyInput: apiKeys.setNewApiKeyInput,
-    setApiKeyTestModel: apiKeys.setApiKeyTestModel,
     setNewProvider,
     handleNewProviderTypeChange,
     handleAddProvider,
@@ -344,7 +318,6 @@ export function useAiProviderController({
     handleSelectedProviderTypeChange,
     openApiKeyManager: apiKeys.openApiKeyManager,
     handleAddApiKey: apiKeys.handleAddApiKey,
-    handleTestSingleApiKey: apiKeys.handleTestSingleApiKey,
     handleRemoveApiKey: apiKeys.handleRemoveApiKey,
     handleUpdateSelectedProviderParams,
     handleToggleSelectedProviderParam,
