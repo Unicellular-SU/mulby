@@ -81,7 +81,7 @@ interface DynamicFeature {
 [Backend]
 
 ```ts
-features.getFeatures(codes?: string[]): DynamicFeature[]
+features.getFeatures(codes?: string[]): Promise<DynamicFeature[]>
 ```
 
 - 返回当前插件已注册的动态指令
@@ -93,7 +93,7 @@ features.getFeatures(codes?: string[]): DynamicFeature[]
 [Backend]
 
 ```ts
-features.setFeature(feature: DynamicFeatureInput): void
+features.setFeature(feature: DynamicFeatureInput): Promise<void>
 ```
 
 新增或更新动态指令。字段说明：
@@ -117,7 +117,7 @@ features.setFeature(feature: DynamicFeatureInput): void
 [Backend]
 
 ```ts
-features.removeFeature(code: string): boolean
+features.removeFeature(code: string): Promise<boolean>
 ```
 
 删除动态指令，返回是否成功删除。
@@ -127,7 +127,7 @@ features.removeFeature(code: string): boolean
 #### 注册 silent 指令（无 UI）
 
 ```ts
-api.features.setFeature({
+await api.features.setFeature({
   code: 'today',
   explain: '复制今日日期',
   mode: 'silent',
@@ -138,7 +138,7 @@ api.features.setFeature({
 #### 注册 UI 指令（附着面板）
 
 ```ts
-api.features.setFeature({
+await api.features.setFeature({
   code: 'settings',
   explain: '打开设置面板',
   mode: 'ui',
@@ -150,7 +150,7 @@ api.features.setFeature({
 #### 注册 detached 指令（独立窗口）
 
 ```ts
-api.features.setFeature({
+await api.features.setFeature({
   code: 'window',
   explain: '独立窗口打开',
   mode: 'detached',
@@ -163,7 +163,7 @@ api.features.setFeature({
 
 ```ts
 for (const code of ['today', 'settings', 'window']) {
-  api.features.removeFeature(code)
+  await api.features.removeFeature(code)
 }
 ```
 
@@ -177,7 +177,7 @@ for (const code of ['today', 'settings', 'window']) {
 [Backend]
 
 ```ts
-features.onMainPush(callback: (action: MainPushAction) => MainPushItem[] | Promise<MainPushItem[]>)
+features.onMainPush(callback: (action: MainPushAction) => MainPushItem[] | Promise<MainPushItem[]>): Promise<void>
 ```
 
 注册主搜索推送回调。当用户输入文本匹配到该 feature 时，Mulby 会调用此回调获取推送项。
@@ -205,7 +205,7 @@ interface MainPushItem {
 [Backend]
 
 ```ts
-features.onMainPushSelect(callback: (action: MainPushAction & { option: MainPushItem }) => boolean | Promise<boolean>)
+features.onMainPushSelect(callback: (action: MainPushAction & { option: MainPushItem }) => boolean | Promise<boolean>): Promise<void>
 ```
 
 注册推送项选中回调。当用户点击推送项时触发。
@@ -231,7 +231,7 @@ module.exports = {
   async run(context) {
     const { features } = context.api;
 
-    features.onMainPush(async (action) => {
+    await features.onMainPush(async (action) => {
       const result = await translate(action.payload);
       return [{
         title: result.translation,
@@ -239,7 +239,7 @@ module.exports = {
       }];
     });
 
-    features.onMainPushSelect(async (action) => {
+    await features.onMainPushSelect(async (action) => {
       await context.api.clipboard.writeText(action.option.title);
       await context.api.notification.show('已复制翻译结果');
       return false; // 不打开 UI
