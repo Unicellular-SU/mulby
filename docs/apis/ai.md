@@ -6,7 +6,7 @@
 > - 插件后端：`context.api.ai`
 
 > 安全边界：
-> - 插件可使用 `ai.call`、`abort`、`allModels`、附件 `buffer` 上传、Token 估算，以及旧图片接口和 `images.tasks.*` 持久化任务。图片任务、事件、输入附件和制品均按插件身份隔离；系统应用可查看全部任务。
+> - 插件可使用 `ai.call`、`abort`、`allModels`、附件 `buffer` 上传、Token 估算、旧图片接口、`images.providers.describe`、`images.validateInput` 和 `images.tasks.*` 持久化任务。图片任务、事件、输入附件和制品均按插件身份隔离；系统应用可查看全部任务。
 > - 宿主**管理/写入**能力仅允许系统渲染窗口（主应用/设置页/首次引导页）调用，插件 UI 由 IPC 层拒绝：AI 设置读写（`settings.get`/`update`）、Provider 探测与连接测试（`models.fetch`、`testConnection`/`testConnectionStream`）、MCP 服务器增删改与连通性/日志（`mcp.getServer`/`upsertServer`/`removeServer`/`activateServer`/`deactivateServer`/`restartServer`/`checkServer`/`abort`/`getLogs`）、Skills 安装/删除/启停/刷新（`skills.refresh`/`install`/`remove`/`enable`/`disable`）、WebSearch 全局配置读写（`tooling.webSearch.get`/`update`）、插件工具禁用写入（`tooling.pluginTools.setDisabled`）。
 > - 以下**只读发现 / 低敏切换**能力对插件 UI 开放（不含密钥与全局敏感配置）：`skills.list`/`listEnabled`/`get`/`preview`/`resolve`、`mcp.listServers`（返回脱敏视图）/`listTools`、`tooling.webSearch.getSettings`/`setActiveProvider`、`tooling.pluginTools.getDisabled`。
 > - `attachments.upload({ filePath })` 仅允许系统渲染窗口使用；插件 UI/后端如需上传文件，应先在已授权范围内读取为 `ArrayBuffer`/`buffer` 后再上传，避免让主进程代读任意本地路径。
@@ -44,8 +44,9 @@ const message = await ai.call({
   - `maxToolSteps` (number) - 工具调用最大步数（默认 20，范围 1-300）
 
 **返回值**:
-- `AiPromiseLike<AiMessage>` - 最终消息（包含可选 `usage`）
-- 流式调用时，第一个 chunk 会携带 `__requestId` 字段，可用于后续调用 `ai.abort(requestId)` 中止请求
+- Renderer：`Promise<AiMessage>`；最终消息包含可选 `usage`
+- Backend：`Promise<AiMessage>`
+- 仅 Renderer 流式调用的第一个 chunk 会携带合成字段 `__requestId`，可用于后续调用 `ai.abort(requestId)` 中止请求；该字段只存在于流式回调，不属于最终 `AiMessage`
 
 ```javascript
 const req = ai.call(
@@ -61,6 +62,8 @@ const req = ai.call(
 
 // ✅ 正确：使用独立的 ai.abort(requestId)（见下文）
 ```
+
+> 插件 Backend 运行在隔离 UtilityProcess 中，函数回调和 Promise 自定义属性不能经 `postMessage` 传递，因此 `context.api.ai.call()` / `mulby.ai.call()` 只支持等待最终结果，不会收到 `onChunk`，也不能使用 `req.abort()`。需要可中止的文本流时请在 Renderer 调用。
 
 ### 结构化输出（JSON 模式 / JSON Schema）
 
@@ -384,7 +387,7 @@ await ai.call(option, (chunk) => {
 | `git.diff` | `mulby_git_diff` | git diff | ✓ |
 | `skill.activate` | `mulby_activate_skill` | 加载 Skill 正文 | |
 
-> 高风险能力默认会被宿主安全策略拦截，必须在 `toolingPolicy.capabilityAllowList` 中显式放行才能在本次会话使用，详见下文「网络搜索工具设置」末尾的示例。
+> 能力是否默认允许由宿主 `capabilityPolicy.defaultAppCapabilities` 和用户全局授权共同决定。当前默认包含 `shell.exec`、`shell.script`、`fs.*`、`patch.apply`、`http.fetch`、`git.status`、`git.diff`；`web.search` / `web.fetch` 默认关闭。`toolingPolicy.capabilityAllowList` 可为本次会话额外放行能力，`capabilityDenyList` 和全局 deny 始终优先。
 
 > 插件承载的 AI 还需要插件 manifest 显式声明对应权限。命令型能力（`shell.exec`、`shell.script`、`git.status`、`git.diff`、`patch.apply`）要求 `permissions.commandExecution.ai.enabled: true`；旧版 `permissions.runCommand: true` 只授权插件代码直接调用命令，不授权 AI 生成命令。
 
@@ -451,7 +454,8 @@ interface AiModelsFilter {
   endpointType?: AiEndpointType | AiEndpointType[]
   /**
    * 按能力筛选（单值或多值），满足任意一个即包含。
-   * 枚举值：'text' | 'vision' | 'file' | 'reasoning' | 'image-generation' | ...
+   * 枚举值：'text' | 'vision' | 'embedding' | 'reasoning' |
+   * 'function_calling' | 'web_search' | 'rerank'
    */
   capability?: AiModelType | AiModelType[]
   /**
@@ -527,7 +531,7 @@ const result = await ai.testConnection({
 > 仅系统渲染窗口可用，用于设置页 Provider 调试；插件 UI/后端不应调用。
 
 ```javascript
-const req = ai.testConnectionStream(
+await ai.testConnectionStream(
   {
     providerId: 'gateway',
     providerType: 'openai-response',
@@ -541,12 +545,12 @@ const req = ai.testConnectionStream(
     if (chunk.type === 'content') console.log('[content]', chunk.text);
   }
 );
-
-req.abort?.();
 ```
 
 **返回值**:
-- `AiPromiseLike<{ success: boolean; message?: string; reasoning?: string }>`
+- `Promise<{ success: boolean; message?: string; reasoning?: string }>`
+
+> 当前公开 Renderer 契约不提供可靠的取消句柄：`contextBridge` 不保留 Promise 上的自定义 `abort` 属性，且该接口尚未向回调暴露 `requestId`。调用方应等待测试完成；不要依赖 `req.abort()`。
 
 > 说明：`openai-response` 通过 Responses API 的 `/responses` 端点流式测试；OpenAI 兼容协议命中 Chat Completions 路由时使用 `/chat/completions`。设置页的模型测试弹框默认开启流式模式，也允许用户关闭后验证非流式支持。
 
@@ -976,11 +980,11 @@ const req = ai.images.generateStream(
   }
 );
 
-// 中止：渲染进程用 ai.abort(requestId)；插件后端可用 req.abort?.()
+// 中止：Renderer 使用 ai.abort(requestId)
 if (requestId) await ai.abort(requestId);
 ```
 
-**返回值**: `AiPromiseLike<{ images: string[]; tokens: AiTokenBreakdown }>`
+**返回值**: `Promise<{ images: string[]; tokens: AiTokenBreakdown }>`
 
 **插件后端限制**（隔离 utilityProcess，即 `dist/main.js` 里的 `mulby.ai.images.generateStream`）:
 - 参数经 postMessage 序列化，`onChunk` 回调会被剥为 `null`——后端收不到任何进度/预览片段；
@@ -1063,10 +1067,37 @@ const description = await ai.images.providers.describe({
 console.log(description.profile, description.capabilities);
 ```
 
+**返回值**：`Promise<AiImageProviderDescription>`
+
+```typescript
+type AiImageProviderDescription = {
+  providerId: string;
+  model?: string;
+  profile: { id: string; version: string; adapter: string };
+  capabilities: AiImageCapabilities;
+  capabilitySources: Record<string, string>;
+  warnings: AiImageValidationIssue[];
+  requiresConfirmation: boolean;
+  resolution?: ImageProtocolResolutionDiagnostic;
+};
+```
+
 ### images.validateInput(request)
 [Renderer] [Backend]
 
 `images.validateInput(request)` 做语法和能力校验，同样不会提交生成请求。插件不能通过 `providerOptions` 改写端点、HTTP 方法或认证头；只允许 Profile 白名单声明的厂商参数。
+
+**返回值**：`Promise<AiImageValidationResult>`
+
+```typescript
+type AiImageValidationResult = {
+  valid: boolean;
+  normalized?: AiImageRequest;
+  errors: AiImageValidationIssue[];
+  warnings: AiImageValidationIssue[];
+  provider?: AiImageProviderDescription;
+};
+```
 
 ### AiImageRequest
 
@@ -1090,6 +1121,63 @@ type AiImageRequest = {
     count?: number;
   };
   providerOptions?: Record<string, unknown>;
+};
+```
+
+### 图片 Profile 与校验类型
+
+```typescript
+type AiImageValidationIssue = {
+  code: AiImageTaskErrorCode;
+  message: string;
+  path?: string;
+};
+
+type AiImageCapabilities = {
+  operations: Array<'generate' | 'edit' | 'inpaint' | 'variation'>;
+  input: {
+    maxSourceImages: number;
+    maxReferenceImages: number;
+    supportsMask: boolean;
+    acceptedMimeTypes: string[];
+    maxBytesPerImage?: number;
+  };
+  output: {
+    sizeMode: 'exact' | 'ratio' | 'resolution' | 'omit';
+    exactSizes?: Array<{ width: number; height: number }>;
+    aspectRatios?: string[];
+    resolutions?: Array<'auto' | '512' | '1K' | '2K' | '4K'>;
+    formats?: Array<'png' | 'jpeg' | 'webp'>;
+    qualities?: string[];
+    backgrounds?: Array<'auto' | 'opaque' | 'transparent'>;
+    maxCount: number;
+  };
+  lifecycle: {
+    mode: 'sync' | 'stream' | 'async';
+    nativePreview: boolean;
+    cancellable: boolean;
+  };
+  providerOptions?: Record<string, {
+    type: 'string' | 'number' | 'boolean';
+    description?: string;
+    enum?: Array<string | number | boolean>;
+    minimum?: number;
+    maximum?: number;
+  }>;
+};
+
+type ImageProtocolResolutionDiagnostic = {
+  providerId: string;
+  configuredOrigin: string;
+  providerModelId: string;
+  canonicalModelId?: string;
+  modelsDevProviderId?: string;
+  matchedBindingId?: string;
+  profileId?: string;
+  profileVersion?: string;
+  capabilitySources: Record<string, string>;
+  candidates: Array<{ bindingId: string; matched: boolean; reason: string }>;
+  unresolvedReasons: string[];
 };
 ```
 
@@ -1121,34 +1209,38 @@ console.log(task.taskId, task.state);
 ### images.tasks.submit(request)
 [Renderer] [Backend]
 
-创建并唤醒任务，返回当前任务快照。任务创建时会固定 Provider、Profile 和适配器版本。
+创建并唤醒任务，返回 `Promise<AiImageTask>`。任务创建时会固定 Provider、Profile 和适配器版本。
 
 ### images.tasks.get(input)
 [Renderer] [Backend]
 
-`get({ taskId })` 获取当前插件拥有的任务；不存在或无权访问时返回 `null`。
+`get({ taskId })` 获取当前插件拥有的任务，返回 `Promise<AiImageTask | null>`；不存在或无权访问时返回 `null`。
 
 ### images.tasks.list(input)
 [Renderer] [Backend]
 
 `list({ states?, clientTag?, limit?, cursor? })` 分页恢复当前插件拥有的任务列表。
 
+返回 `Promise<{ tasks: AiImageTask[]; nextCursor?: string }>`。
+
 `limit` 默认 `20`、最大 `100`。宿主内部读取 `limit + 1` 行，仅在额外一行证明还有下一页时返回 `nextCursor`；返回的 `tasks` 始终不超过归一化后的 `limit`。
 
 ### images.tasks.cancel(input)
 [Renderer] [Backend]
 
-`cancel({ taskId })` 请求取消并返回任务快照。取消可能是 Provider 远端取消，也可能只是本地取消。
+`cancel({ taskId })` 请求取消并返回 `Promise<AiImageTask>`。取消可能是 Provider 远端取消，也可能只是本地取消。
 
 ### images.tasks.retry(input)
 [Renderer] [Backend]
 
 `retry({ taskId, confirmBillableRisk? })` 仅在安全条件下恢复；需要创建新提交且原任务计费状态不明确时，必须显式传入 `confirmBillableRisk: true`。
 
+返回 `Promise<{ task: AiImageTask; createdNewTask: boolean }>`。
+
 ### images.tasks.subscribe(input)
 [Renderer] [Backend]
 
-`subscribe({ taskId?, clientTag?, sinceRevision? })` 创建 owner 隔离的事件订阅，并返回 `subscriptionId` 和当前任务快照。Renderer 可配合 `onEvent` 接收后续事件。
+`subscribe({ taskId?, clientTag?, sinceRevision? })` 创建 owner 隔离的事件订阅，并返回 `Promise<{ subscriptionId: string; snapshots: AiImageTask[] }>`。Renderer 可配合 `onEvent` 接收后续事件。
 
 ### images.tasks.unsubscribe(input)
 [Renderer] [Backend]
@@ -1191,9 +1283,101 @@ off();
 `AiImageTask.state` 可能为：
 
 ```typescript
-'queued' | 'preparing' | 'submitting' | 'submitted' | 'running' |
-'cancelling' | 'downloading' | 'completed' | 'failed' | 'cancelled' |
-'blocked' | 'unknown' | 'reconciling' | 'safe_to_retry'
+type AiImageTaskState =
+  | 'queued' | 'preparing' | 'submitting' | 'submitted' | 'running'
+  | 'cancelling' | 'downloading' | 'completed' | 'failed' | 'cancelled'
+  | 'blocked' | 'unknown' | 'reconciling' | 'safe_to_retry';
+```
+
+核心任务、制品、错误和事件结构如下：
+
+```typescript
+type AiImageArtifact = {
+  artifactId: string;
+  attachmentId: string;
+  mimeType: string;
+  size: number;
+  width?: number;
+  height?: number;
+  sha256: string;
+  createdAt: string;
+};
+
+type AiImageTaskErrorCode =
+  | 'invalid_request' | 'unsupported_operation' | 'unsupported_parameter'
+  | 'auth_failed' | 'permission_denied' | 'rate_limited' | 'quota_exceeded'
+  | 'content_policy' | 'input_upload_failed' | 'provider_rejected'
+  | 'provider_unavailable' | 'network_policy' | 'submit_ambiguous'
+  | 'provider_task_not_found' | 'poll_failed' | 'download_failed'
+  | 'protocol_response_mismatch' | 'reconcile_failed'
+  | 'legacy_result_too_large' | 'cancelled' | 'timeout' | 'internal_error';
+
+type AiImageTaskError = {
+  code: AiImageTaskErrorCode;
+  phase: 'validate' | 'prepare' | 'submit' | 'poll' | 'cancel' | 'download';
+  message: string;
+  retryable: boolean;
+  billed: 'yes' | 'no' | 'unknown';
+  providerCode?: string;
+  httpStatus?: number;
+  details?: Record<string, unknown>;
+};
+
+type AiImageRecoveryAction =
+  | 'retry_pre_dispatch'
+  | 'resume_poll'
+  | 'resume_download'
+  | 'confirm_regenerate'
+  | 'none';
+
+type AiImageTask = {
+  taskId: string;
+  clientTag?: string;
+  request: {
+    operation: 'generate' | 'edit' | 'inpaint' | 'variation';
+    model: string;
+    clientTag?: string;
+    inputCount: number;
+    output?: AiImageRequest['output'];
+  };
+  state: AiImageTaskState;
+  revision: number;
+  progress?: number;
+  artifacts: AiImageArtifact[];
+  error?: AiImageTaskError;
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    generatedImages?: number;
+    source: 'provider' | 'estimated';
+  };
+  billed: 'yes' | 'no' | 'unknown';
+  downloadAttempt: number;
+  recoveryAction: AiImageRecoveryAction;
+  retryOf?: string;
+  cancellation?: {
+    scope: 'provider' | 'local';
+    remoteMayContinue: boolean;
+    requestedAt: string;
+  };
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+};
+
+type AiImageTaskEvent = {
+  eventId: string;
+  taskId: string;
+  revision: number;
+  type: 'state_changed' | 'progress' | 'preview' | 'artifact_ready' |
+    'warning' | 'output_refreshed' | 'terminal';
+  state: AiImageTaskState;
+  progress?: number;
+  preview?: { image: string; index?: number; mimeType?: string };
+  artifact?: AiImageArtifact;
+  error?: AiImageTaskError;
+  timestamp: number;
+};
 ```
 
 事件包含 `state_changed`、`progress`、`preview`、`artifact_ready`、`output_refreshed`、`warning`、`terminal`，每个任务的 `revision` 单调递增。状态变化和终态不会被合并；高频进度可能合并。只有厂商原生提供预览时才发 `preview`，Mulby 不会用额外生成请求模拟预览。
@@ -1227,35 +1411,112 @@ off();
 
 系统导出由主进程打开原生保存对话框，调用方不能传目标路径。Prompt、Base64、来源 URL 与图片二进制默认关闭，只有用户显式选择并确认后才写入 ZIP。
 
+```typescript
+type AiImageSystemTaskSummary = AiImageTask & {
+  ownerPluginId: string;
+  providerId: string;
+  profileId: string;
+  profileVersion: string;
+  bindingId?: string;
+  adapter: { id: string; version: string };
+  resolution?: ImageProtocolResolutionDiagnostic;
+};
+
+type AiImageSystemTaskDetail = AiImageSystemTaskSummary & {
+  fullRequest?: AiImageRequest;
+  fullRequestUnavailableReason?: 'decrypt_failed';
+  cancelExpectation: {
+    scope: 'provider' | 'local';
+    remoteMayContinue: boolean;
+  };
+  lifecycle?: AiImageCapabilities['lifecycle'];
+  lifecycleUnavailableReason?:
+    | 'decrypt_failed'
+    | 'historical_profile_not_retained';
+  sourceExport: {
+    available: boolean;
+    urlCount: number;
+    unavailableReason?:
+      | 'historical_source_not_retained'
+      | 'provider_returned_no_urls'
+      | 'task_not_completed'
+      | 'decrypt_failed';
+  };
+};
+
+type AiImageSystemTaskEventPage = {
+  events: Array<{
+    eventId: string;
+    taskId: string;
+    revision: number;
+    type: AiImageTaskEvent['type'];
+    state: AiImageTaskState;
+    progress?: number;
+    preview?: { available: boolean; index?: number; mimeType?: string };
+    artifact?: AiImageArtifact;
+    error?: AiImageTaskError;
+    usage?: AiImageTask['usage'];
+    timestamp: number;
+  }>;
+  nextCursor?: string;
+};
+
+type AiImageTaskExportSelection = {
+  scope:
+    | { kind: 'current'; taskId: string }
+    | { kind: 'selected'; taskIds: string[] }
+    | { kind: 'filtered'; group?: 'all' | 'active' | 'completed' | 'failed_or_blocked' | 'billing_risk'; query?: string }
+    | { kind: 'all' };
+  contents: {
+    prompt: boolean;
+    base64: boolean;
+    sourceUrls: boolean;
+    imageBinary: boolean;
+  };
+};
+```
+
 ### images.systemTasks.list(input)
 [Renderer]
 
 按 `group`（`all`、`active`、`completed`、`failed_or_blocked` 或 `billing_risk`）、`query`、`limit` 和不透明 `cursor` 分页查询跨 owner 的任务摘要。返回 `tasks` 与可选 `nextCursor`；列表读取不解密完整请求。
+
+**返回值**：`Promise<{ tasks: AiImageSystemTaskSummary[]; nextCursor?: string }>`
 
 ### images.systemTasks.getDetail(input)
 [Renderer]
 
 `getDetail({ taskId })` 返回一个跨 owner 任务的详情或 `null`。详情按需解密完整请求和 Profile 生命周期快照；若历史记录无法解密或没有保留快照，会保留安全摘要并返回对应的不可用原因。
 
+**返回值**：`Promise<AiImageSystemTaskDetail | null>`
+
 ### images.systemTasks.listEvents(input)
 [Renderer]
 
 `listEvents({ taskId, cursor?, limit? })` 按 revision 分页返回已脱敏的任务事件和可选 `nextCursor`。历史预览不包含原始图片内容。
+
+**返回值**：`Promise<AiImageSystemTaskEventPage>`
 
 ### images.systemTasks.getArtifactPreview(input)
 [Renderer]
 
 `getArtifactPreview({ taskId, artifactId })` 为系统页返回受尺寸限制的 WebP 缩略图；制品不可用时调用失败。
 
+**返回值**：`Promise<{ artifactId: string; mimeType: 'image/webp'; width?: number; height?: number; dataUrl: string }>`
+
 ### images.systemTasks.previewExport(selection)
 [Renderer]
 
 预览导出范围与内容选择，返回任务、制品、来源数量、不可用历史来源的数量和所选敏感内容种类。范围可为 `current`、`selected`、`filtered` 或 `all`；`filtered` 作用于完整筛选结果，不限于当前页。
 
+**返回值**：`Promise<{ taskCount: number; artifactCount: number; sourceUrlCount: number; unavailableSourceTaskCount: number; missingTaskIds: string[]; sensitiveKinds: Array<'prompt' | 'base64' | 'sourceUrls' | 'imageBinary'> }>`
+
 ### images.systemTasks.exportArchive(request)
 [Renderer]
 
 请求导出 ZIP。`request` 包含范围、四个内容开关（Prompt、Base64、来源 URL、图片二进制）及 `confirmSensitive`；任一敏感开关开启时必须显式确认。主进程负责显示原生保存对话框并返回取消状态或仅含文件名、计数和写入字节数的结果，调用方不接收也不能指定保存路径。
+
+**返回值**：`Promise<{ cancelled: true } | { cancelled: false; fileName: string; taskCount: number; artifactCount: number; bytesWritten: number }>`
 
 ### tech-manga 旧接口兼容示例
 
@@ -1293,6 +1554,8 @@ type AiMessage = {
   role: 'system' | 'user' | 'assistant';
   content?: string | AiMessageContent[];
   reasoning_content?: string;
+  /** 仅 Renderer 文本流首个合成 chunk；最终消息不包含该字段。 */
+  __requestId?: string;
   /**
    * 流式事件类型（仅 onChunk 过程中出现），用于统一
    * meta / text / reasoning / tool-call / tool-progress / tool-result / error / usage / end 协议。
@@ -1441,6 +1704,37 @@ type AiModelParameters = {
 
 > 模型是否为 reasoning，可由 `ai.allModels()` 返回的 `capabilities`（含 `{ type: 'reasoning' }`）判断——该能力现以 [models.dev](https://models.dev/) 数据为准。
 
+### 图片 Provider / Model 配置
+
+```typescript
+type AiImageCapabilityOverrides = {
+  operations?: Array<'generate' | 'edit' | 'inpaint' | 'variation'>;
+  input?: Partial<AiImageCapabilities['input']>;
+  output?: Partial<AiImageCapabilities['output']>;
+  lifecycle?: Partial<AiImageCapabilities['lifecycle']>;
+  providerOptions?: AiImageCapabilities['providerOptions'];
+};
+
+type AiImageProviderConfig = {
+  profileId: string;
+  profileVersion?: string;
+  allowInsecureLocalhost?: boolean;
+  endpointOverrides?: {
+    generate?: string;
+    edit?: string;
+    upload?: string;
+    poll?: string;
+    cancel?: string;
+  };
+  capabilityOverrides?: AiImageCapabilityOverrides;
+};
+
+type AiImageModelConfig = {
+  profileId?: string;
+  capabilityOverrides?: AiImageCapabilityOverrides;
+};
+```
+
 ### AiProviderConfig
 ```typescript
 type AiProviderConfig = {
@@ -1455,6 +1749,10 @@ type AiProviderConfig = {
   headers?: Record<string, string>;
   defaultModel?: string;
   defaultParams?: AiModelParameters;
+  imageSizeFormat?: 'pixels' | 'ratio' | 'omit';
+  imageEditTransport?: 'multipart' | 'uploads';
+  imageUploadsURL?: string;
+  images?: AiImageProviderConfig;
 };
 ```
 
@@ -1468,6 +1766,15 @@ type AiEndpointType =
   | 'image-generation'
   | 'jina-rerank';
 
+type AiModelType =
+  | 'text'
+  | 'vision'
+  | 'embedding'
+  | 'reasoning'
+  | 'function_calling'
+  | 'web_search'
+  | 'rerank';
+
 type AiModel = {
   id: string; // 形如 "openai:gpt-4o-mini"
   label: string;
@@ -1476,10 +1783,25 @@ type AiModel = {
   providerRef?: string;
   providerLabel?: string;
   endpointType?: AiEndpointType;
+  imageSizeFormat?: 'pixels' | 'ratio' | 'omit';
+  imageEditTransport?: 'multipart' | 'uploads';
+  images?: AiImageModelConfig;
+  catalogIdentity?: {
+    source: 'models.dev';
+    providerId?: string;
+    providerModelId: string;
+    canonicalModelId?: string;
+    family?: string;
+    match: 'exact-provider-model' | 'unique-alias' | 'ambiguous';
+  };
+  modalities?: {
+    input: Array<'text' | 'image' | 'audio' | 'video' | 'pdf'>;
+    output: Array<'text' | 'image' | 'audio' | 'video' | 'pdf'>;
+  };
   supportedEndpointTypes?: AiEndpointType[];
   params?: AiModelParameters;
   capabilities?: Array<{
-    type: 'text' | 'vision' | 'embedding' | 'reasoning' | 'function_calling' | 'web_search' | 'rerank';
+    type: AiModelType;
     isUserSelected?: boolean;
   }>;
   /**
@@ -1633,7 +1955,7 @@ type AiSkillDescriptor = {
   triggerPhrases?: string[];
   /** @deprecated 使用 mulbyExtensions.capabilities */
   capabilities?: string[];
-  /** @deprecated 使用 mulbyExtensions.capabilities */
+  /** @deprecated 使用 mulbyExtensions.internalTools */
   internalTools?: string[];
   /** @deprecated 使用 mulbyExtensions.mcpPolicy */
   mcpPolicy?: AiSkillMcpPolicy;

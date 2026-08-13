@@ -1,11 +1,16 @@
 import type {
   AiAttachmentRef,
   AiImageGenerateProgressChunk,
+  AiImageProviderDescription,
+  AiImageRequest,
+  AiImageTask,
+  AiImageTaskEvent,
+  AiImageTaskState,
+  AiImageValidationResult,
   AiMessage,
   AiModel,
   AiModelsFilter,
   AiOption,
-  AiPromiseLike,
   AiSkillPreview,
   AiSkillRecord,
   AiTokenBreakdown
@@ -317,6 +322,19 @@ export interface DynamicFeature {
   mainHide?: boolean
   mainPush?: boolean
   cmds: PluginCmd[]
+}
+
+export interface MainPushAction {
+  code: string
+  type: string
+  payload: string
+}
+
+export interface MainPushItem {
+  icon?: string
+  title: string
+  text: string
+  [key: string]: unknown
 }
 
 // 功能入口
@@ -684,6 +702,7 @@ export interface PluginAPI {
     join: (...paths: string[]) => string
     dirname: (path: string) => string
     basename: (path: string, ext?: string) => string
+    getDataPath: (...subPaths: string[]) => string
   }
   http: {
     request: (options: HttpRequestOptions) => Promise<HttpResponse>
@@ -727,6 +746,8 @@ export interface PluginAPI {
     removeFeature: (code: string) => boolean
     redirectHotKeySetting: (cmdLabel: string, autocopy?: boolean) => void
     redirectAiModelsSetting: () => void
+    onMainPush: (callback: (action: MainPushAction) => MainPushItem[] | Promise<MainPushItem[]>) => void
+    onMainPushSelect: (callback: (action: MainPushAction & { option: MainPushItem }) => boolean | Promise<boolean>) => void
   }
   messaging: {
     send: (targetPluginId: string, type: string, payload: unknown) => Promise<void>
@@ -735,9 +756,10 @@ export interface PluginAPI {
     off: (handler: (message: PluginMessage) => void | Promise<void>) => void
   }
   ai: {
-    call: (option: AiOption, onChunk?: (chunk: AiMessage) => void) => AiPromiseLike<AiMessage>
+    /** UtilityProcess 后端只返回最终结果；回调和 Promise 自定义属性不会穿过 postMessage。 */
+    call: (option: AiOption) => Promise<AiMessage>
     allModels: (filter?: AiModelsFilter) => Promise<AiModel[]>
-    abort: (requestId: string) => void
+    abort: (requestId: string) => Promise<void>
     skills: {
       listEnabled: () => Promise<AiSkillRecord[]>
       previewForCall: (input: { option?: Partial<AiOption>; skillIds?: string[]; prompt?: string }) => Promise<AiSkillPreview>
@@ -749,7 +771,7 @@ export interface PluginAPI {
       uploadToProvider: (input: { attachmentId: string; model?: string; providerId?: string; purpose?: string }) => Promise<{ providerId: string; fileId: string; uri?: string }>
     }
     tokens: {
-      estimate: (input: { model?: string; messages: AiMessage[]; outputText?: string }) => Promise<AiTokenBreakdown>
+      estimate: (input: { model?: string; messages: AiMessage[]; attachments?: AiAttachmentRef[]; outputText?: string }) => Promise<AiTokenBreakdown>
     }
     images: {
       generate: (input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
@@ -758,14 +780,14 @@ export interface PluginAPI {
        *
        * 插件后端（utilityProcess 隔离进程）限制：参数经 postMessage 序列化，
        * `onChunk` 回调会被剥为 null（不会收到任何进度/预览片段）；返回值是回投的
-       * 普通数据，其上的 `AiPromiseLike.abort` 亦不可用。后端如需图像生成请优先用
-       * `generate` / `edit`；中止请配合 `ai.abort(requestId)` 显式闭环。
+       * 普通数据，其上的 `abort` 亦不可用。后端如需图像生成请优先用
+       * `generate` / `edit`；需要恢复或中止的长任务请使用 `tasks.*`。
        * Renderer（window.mulby）侧不受此限制。
        */
       generateStream: (
         input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
-        onChunk: (chunk: AiImageGenerateProgressChunk) => void
-      ) => AiPromiseLike<{ images: string[]; tokens: AiTokenBreakdown }>
+        onChunk?: (chunk: AiImageGenerateProgressChunk) => void
+      ) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
       edit: (input: {
         imageAttachmentId: string
         prompt: string
@@ -781,6 +803,32 @@ export interface PluginAPI {
         /** 调用方自带请求 ID；传入后可用 ai.abort(requestId) 中止本次 edit */
         requestId?: string
       }) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
+      providers: {
+        describe: (input: { providerId?: string; model?: string }) => Promise<AiImageProviderDescription>
+      }
+      validateInput: (request: AiImageRequest) => Promise<AiImageValidationResult>
+      tasks: {
+        submit: (request: AiImageRequest) => Promise<AiImageTask>
+        get: (input: { taskId: string }) => Promise<AiImageTask | null>
+        list: (input?: {
+          states?: AiImageTaskState[]
+          clientTag?: string
+          limit?: number
+          cursor?: string
+        }) => Promise<{ tasks: AiImageTask[]; nextCursor?: string }>
+        cancel: (input: { taskId: string }) => Promise<AiImageTask>
+        retry: (input: {
+          taskId: string
+          confirmBillableRisk?: boolean
+        }) => Promise<{ task: AiImageTask; createdNewTask: boolean }>
+        subscribe: (input?: {
+          taskId?: string
+          clientTag?: string
+          sinceRevision?: number
+        }) => Promise<{ subscriptionId: string; snapshots: AiImageTask[] }>
+        unsubscribe: (input: { subscriptionId: string }) => Promise<void>
+        onEvent: (listener: (event: AiImageTaskEvent) => void) => () => void
+      }
     }
   }
   inputMonitor: {

@@ -57,6 +57,8 @@ export interface AiMessage {
   role: 'system' | 'user' | 'assistant'
   content?: string | AiMessageContent[]
   reasoning_content?: string
+  /** Renderer 文本流建立后的首个合成 chunk；仅用于传递给 ai.abort() 的请求 ID。 */
+  __requestId?: string
   /**
    * 流式事件类型（仅 onChunk 过程中出现），用于统一 meta/text/reasoning/tool/error/usage/end 协议。
    * usage：多步工具循环中每轮 LLM 往返结束时推送的真实用量快照（usage=跨轮累计，usage_round=本轮）。
@@ -1006,7 +1008,7 @@ export interface AiImageGenerateProgressChunk {
   index?: number
   received?: number
   total?: number
-  /** 流建立后首个回调携带；用于 ai.abort(requestId)。该合成 chunk 不含 type 字段 */
+  /** Renderer 流建立后首个回调携带；用于 ai.abort(requestId)。该合成 chunk 不含 type 字段 */
   __requestId?: string
 }
 
@@ -1033,13 +1035,14 @@ export interface AiTestConnectionInput {
 }
 
 export interface AiApi {
-  call: (option: AiOption, streamCallback?: (chunk: AiMessage) => void) => AiPromiseLike<AiMessage>
+  /** Renderer 中自定义 Promise 属性不会穿过 contextBridge；中止流请读取首个 chunk 的 __requestId 后调用 abort。 */
+  call: (option: AiOption, streamCallback?: (chunk: AiMessage) => void) => Promise<AiMessage>
   allModels: (filter?: AiModelsFilter) => Promise<AiModel[]>
   testConnection: (input?: AiTestConnectionInput) => Promise<{ success: boolean; message?: string }>
   testConnectionStream: (
     input: AiTestConnectionInput,
     onChunk: (chunk: { type: 'content' | 'reasoning'; text: string }) => void
-  ) => AiPromiseLike<{ success: boolean; message?: string; reasoning?: string }>
+  ) => Promise<{ success: boolean; message?: string; reasoning?: string }>
   models: {
     fetch: (input: { providerId: string; baseURL?: string; apiKey?: string }) => Promise<{ models: AiModel[]; message?: string }>
   }
@@ -1103,7 +1106,7 @@ export interface AiApi {
     generateStream: (
       input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
       onChunk: (chunk: AiImageGenerateProgressChunk) => void
-    ) => AiPromiseLike<{ images: string[]; tokens: AiTokenBreakdown }>
+    ) => Promise<{ images: string[]; tokens: AiTokenBreakdown }>
     edit: (input: {
       imageAttachmentId: string
       prompt: string
@@ -1165,7 +1168,7 @@ export interface AiApi {
         taskId: string
         confirmBillableRisk?: boolean
       }) => Promise<{ task: AiImageTask; createdNewTask: boolean }>
-      subscribe: (input: {
+      subscribe: (input?: {
         taskId?: string
         clientTag?: string
         sinceRevision?: number
@@ -1223,6 +1226,7 @@ export interface AiApi {
     getClientConfig: () => Promise<{
       claudeDesktop: object
       cursor: object
+      cherryStudio: object
       generic: object
     }>
     /** 刷新工具列表 */

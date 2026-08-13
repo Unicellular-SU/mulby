@@ -317,7 +317,7 @@ function createProxyAPI(): PluginAPI {
       // 注意：参数经 cloneForMessage 序列化，回调函数会被剥为 null——可达的是
       // "数据进、数据出"的 Promise 型 API；ai.images.generateStream 的 onChunk 与
       // 返回值上的 AiPromiseLike.abort 穿不过 postMessage 边界（返回值是回投的普通
-      // 数据），中止请用两级路径 ai.abort(requestId) 显式闭环（详见 host-api-proxy.ts）。
+      // 数据）；需要恢复或中止的长图片任务请使用 ai.images.tasks.*（详见 host-api-proxy.ts）。
       return createNamespaceProxy(prop, callMainApi)
     }
   }

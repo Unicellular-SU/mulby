@@ -81,7 +81,7 @@ interface DynamicFeature {
 [Backend]
 
 ```ts
-features.getFeatures(codes?: string[]): Promise<DynamicFeature[]>
+features.getFeatures(codes?: string[]): DynamicFeature[]
 ```
 
 - 返回当前插件已注册的动态指令
@@ -93,7 +93,7 @@ features.getFeatures(codes?: string[]): Promise<DynamicFeature[]>
 [Backend]
 
 ```ts
-features.setFeature(feature: DynamicFeatureInput): Promise<void>
+features.setFeature(feature: DynamicFeatureInput): void
 ```
 
 新增或更新动态指令。字段说明：
@@ -117,7 +117,7 @@ features.setFeature(feature: DynamicFeatureInput): Promise<void>
 [Backend]
 
 ```ts
-features.removeFeature(code: string): Promise<boolean>
+features.removeFeature(code: string): boolean
 ```
 
 删除动态指令，返回是否成功删除。
@@ -127,7 +127,7 @@ features.removeFeature(code: string): Promise<boolean>
 #### 注册 silent 指令（无 UI）
 
 ```ts
-await api.features.setFeature({
+api.features.setFeature({
   code: 'today',
   explain: '复制今日日期',
   mode: 'silent',
@@ -138,7 +138,7 @@ await api.features.setFeature({
 #### 注册 UI 指令（附着面板）
 
 ```ts
-await api.features.setFeature({
+api.features.setFeature({
   code: 'settings',
   explain: '打开设置面板',
   mode: 'ui',
@@ -150,7 +150,7 @@ await api.features.setFeature({
 #### 注册 detached 指令（独立窗口）
 
 ```ts
-await api.features.setFeature({
+api.features.setFeature({
   code: 'window',
   explain: '独立窗口打开',
   mode: 'detached',
@@ -163,7 +163,7 @@ await api.features.setFeature({
 
 ```ts
 for (const code of ['today', 'settings', 'window']) {
-  await api.features.removeFeature(code)
+  api.features.removeFeature(code)
 }
 ```
 

@@ -14,6 +14,10 @@ function parseSource(relPath) {
   return ts.createSourceFile(relPath, read(relPath), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
 }
 
+function parseSourceText(name, source) {
+  return ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+}
+
 function getPropName(nameNode) {
   if (!nameNode) return null
   if (ts.isIdentifier(nameNode) || ts.isStringLiteral(nameNode) || ts.isNumericLiteral(nameNode)) {
@@ -131,6 +135,84 @@ function findClassDeclaration(sf, className) {
 
   walk(sf)
   return found
+}
+
+function findInterfaceDeclaration(sf, interfaceName) {
+  let found = null
+
+  function walk(node) {
+    if (found) return
+    if (ts.isInterfaceDeclaration(node) && node.name.text === interfaceName) {
+      found = node
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+
+  walk(sf)
+  return found
+}
+
+function collectTypeMembers(members, prefix = '', out = new Set()) {
+  for (const member of members) {
+    if (ts.isMethodSignature(member)) {
+      const name = getPropName(member.name)
+      if (name) out.add(prefix + name)
+      continue
+    }
+    if (!ts.isPropertySignature(member)) continue
+    const name = getPropName(member.name)
+    if (!name || !member.type) continue
+    if (ts.isFunctionTypeNode(member.type)) {
+      out.add(prefix + name)
+    } else if (ts.isTypeLiteralNode(member.type)) {
+      collectTypeMembers(member.type.members, `${prefix}${name}.`, out)
+    }
+  }
+  return out
+}
+
+function findNamedTypeNode(sf, typeName) {
+  let found = null
+  function walk(node) {
+    if (found) return
+    if (ts.isInterfaceDeclaration(node) && node.name.text === typeName) {
+      found = node
+      return
+    }
+    if (ts.isTypeAliasDeclaration(node) && node.name.text === typeName) {
+      found = node
+      return
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(sf)
+  return found
+}
+
+function namedTypePropertyNames(sf, typeName) {
+  const node = findNamedTypeNode(sf, typeName)
+  const members = node && ts.isInterfaceDeclaration(node)
+    ? node.members
+    : node && ts.isTypeAliasDeclaration(node) && ts.isTypeLiteralNode(node.type)
+      ? node.type.members
+      : []
+  return new Set(members.map((member) => getPropName(member.name)).filter(Boolean))
+}
+
+function namedStringUnionValues(sf, typeName) {
+  const node = findNamedTypeNode(sf, typeName)
+  if (!node || !ts.isTypeAliasDeclaration(node)) return new Set()
+  const values = new Set()
+  function walk(typeNode) {
+    if (ts.isUnionTypeNode(typeNode)) {
+      for (const child of typeNode.types) walk(child)
+    } else if (ts.isLiteralTypeNode(typeNode) && ts.isStringLiteral(typeNode.literal)) {
+      values.add(typeNode.literal.text)
+    }
+  }
+  walk(node.type)
+  return values
 }
 
 function collectClassPublicMethods(classDecl, prefix = '', out = new Set()) {
@@ -593,11 +675,131 @@ function validateCoverage(renderer, backend) {
   return errors
 }
 
+function validateBackendPublicTypes(backend) {
+  const errors = []
+  const sf = parseSource('src/shared/types/plugin.ts')
+  const pluginApi = findInterfaceDeclaration(sf, 'PluginAPI')
+  if (!pluginApi) return ['src/shared/types/plugin.ts: PluginAPI interface not found']
+
+  const typed = collectTypeMembers(pluginApi.members)
+  const scopes = ['ai', 'features', 'filesystem']
+  const inCheckedScope = (method) => scopes.some((scope) => method === scope || method.startsWith(`${scope}.`))
+
+  for (const method of [...backend].filter(inCheckedScope).sort()) {
+    if (!typed.has(method)) {
+      errors.push(`src/shared/types/plugin.ts: missing backend API type -> \`${method}\``)
+    }
+  }
+  for (const method of [...typed].filter(inCheckedScope).sort()) {
+    if (!backend.has(method)) {
+      errors.push(`src/shared/types/plugin.ts: typed backend API has no implementation -> \`${method}\``)
+    }
+  }
+  return errors
+}
+
+function markdownSectionCode(relPath, heading) {
+  const source = read(relPath)
+  const escapedHeading = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`^###\\s+${escapedHeading}\\s*$`, 'm').exec(source)
+  if (!match) return ''
+  const rest = source.slice(match.index + match[0].length)
+  const nextHeading = rest.search(/^###\s+/m)
+  const section = nextHeading < 0 ? rest : rest.slice(0, nextHeading)
+  return [...section.matchAll(/```(?:typescript|ts)\s*\n([\s\S]*?)```/g)]
+    .map((match) => match[1])
+    .join('\n')
+}
+
+function sameSet(left, right) {
+  return left.size === right.size && [...left].every((value) => right.has(value))
+}
+
+function describeSetDiff(actual, documented) {
+  const missing = [...actual].filter((value) => !documented.has(value)).sort()
+  const extra = [...documented].filter((value) => !actual.has(value)).sort()
+  return [
+    missing.length ? `missing: ${missing.join(', ')}` : '',
+    extra.length ? `extra: ${extra.join(', ')}` : ''
+  ].filter(Boolean).join('; ')
+}
+
+function validateAiDocumentedTypes() {
+  const errors = []
+  const actual = parseSource('src/shared/types/ai.ts')
+  const checks = [
+    ['AiMessage', 'AiMessage'],
+    ['AiImageRequest', 'AiImageRequest'],
+    ['AiImageProviderDescription', 'images.providers.describe(input)'],
+    ['AiImageValidationResult', 'images.validateInput(request)'],
+    ['AiImageCapabilities', '图片 Profile 与校验类型'],
+    ['AiImageTask', '状态、事件、错误与恢复语义'],
+    ['AiImageTaskError', '状态、事件、错误与恢复语义'],
+    ['AiImageTaskEvent', '状态、事件、错误与恢复语义'],
+    ['AiImageProviderConfig', '图片 Provider / Model 配置'],
+    ['AiImageModelConfig', '图片 Provider / Model 配置'],
+    ['AiProviderConfig', 'AiProviderConfig'],
+    ['AiModel', 'AiModel']
+  ]
+
+  for (const [typeName, heading] of checks) {
+    const documentedCode = markdownSectionCode('docs/apis/ai.md', heading)
+    if (!documentedCode) {
+      errors.push(`docs/apis/ai.md: missing TypeScript block under \`${heading}\``)
+      continue
+    }
+    const documented = parseSourceText(`docs/apis/ai.md#${heading}`, documentedCode)
+    const actualProps = namedTypePropertyNames(actual, typeName)
+    const documentedProps = namedTypePropertyNames(documented, typeName)
+    if (!sameSet(actualProps, documentedProps)) {
+      errors.push(`docs/apis/ai.md: \`${typeName}\` fields differ from src/shared/types/ai.ts (${describeSetDiff(actualProps, documentedProps)})`)
+    }
+  }
+
+  const unionChecks = [
+    ['AiModelType', 'AiModel'],
+    ['AiImageTaskState', '状态、事件、错误与恢复语义'],
+    ['AiImageTaskErrorCode', '状态、事件、错误与恢复语义'],
+    ['AiImageRecoveryAction', '状态、事件、错误与恢复语义']
+  ]
+  for (const [typeName, heading] of unionChecks) {
+    const documentedCode = markdownSectionCode('docs/apis/ai.md', heading)
+    if (!documentedCode) continue
+    const documented = parseSourceText(`docs/apis/ai.md#${heading}`, documentedCode)
+    const actualValues = namedStringUnionValues(actual, typeName)
+    const documentedValues = namedStringUnionValues(documented, typeName)
+    if (!sameSet(actualValues, documentedValues)) {
+      errors.push(`docs/apis/ai.md: \`${typeName}\` values differ from src/shared/types/ai.ts (${describeSetDiff(actualValues, documentedValues)})`)
+    }
+  }
+  return errors
+}
+
+function validateApiIndex() {
+  const apiDir = path.join(root, 'docs/apis')
+  const documentedFiles = fs.readdirSync(apiDir)
+    .filter((name) => name.endsWith('.md') && name !== 'README.md')
+    .sort()
+  const index = read('docs/apis/README.md')
+  const linked = new Set(
+    [...index.matchAll(/\]\(\.\/([^\s)#?]+\.md)(?:#[^)]+)?\)/g)].map((match) => match[1])
+  )
+  return documentedFiles
+    .filter((name) => !linked.has(name))
+    .map((name) => `docs/apis/README.md: missing API document link -> \`${name}\``)
+}
+
 function main() {
   const renderer = buildRendererMethods()
   const backend = buildBackendMethods()
 
-  const errors = [...validate(renderer, backend), ...validateCoverage(renderer, backend)]
+  const errors = [
+    ...validate(renderer, backend),
+    ...validateCoverage(renderer, backend),
+    ...validateBackendPublicTypes(backend),
+    ...validateAiDocumentedTypes(),
+    ...validateApiIndex()
+  ]
 
   if (errors.length > 0) {
     console.error('API docs check failed. Found mismatches:')
@@ -605,7 +807,7 @@ function main() {
     process.exit(1)
   }
 
-  console.log('API docs check passed (strict + full coverage).')
+  console.log('API docs check passed (methods + public types + index coverage).')
 }
 
 main()

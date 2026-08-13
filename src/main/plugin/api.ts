@@ -744,12 +744,12 @@ ${item.files.map(p => `    <string>${p}</string>`).join('\n')}
           }),
         generateStream: (
           input: { prompt: string; model: string; size?: string; aspectRatio?: string; count?: number },
-          onChunk: (chunk: AiImageGenerateProgressChunk) => void
+          onChunk?: (chunk: AiImageGenerateProgressChunk) => void
         ) => {
           const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
           const promise = aiService.generateImagesStream(
             input,
-            onChunk,
+            onChunk || (() => {}),
             requestId,
             { ownerPluginId: pluginName }
           )

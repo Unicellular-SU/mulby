@@ -10,7 +10,7 @@
  * "数据进、数据出"的 Promise 型 API（`ai.images.generate/edit`、`ai.attachments.*`、
  * `ai.tokens.estimate` 等）；`ai.images.generateStream` 的 onChunk 与返回值上的
  * `AiPromiseLike.abort` 依然穿不过 postMessage 边界（返回值是回投的普通数据）。
- * 中止语义请用两级路径 `ai.abort(requestId)` 显式闭环。
+ * 需要恢复或中止的长图片任务应使用 `ai.images.tasks.*`。
  */
 
 /** 把 `api` 路径与参数转发出去的调用器（worker 侧为 callMainApi） */
