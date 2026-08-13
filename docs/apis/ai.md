@@ -592,7 +592,8 @@ await ai.settings.update({
 
 ## MCP 管理
 
-> 可用端：完整管理接口仅系统渲染进程 `window.mulby.ai.mcp`。  
+> 可用端：完整管理接口仅系统渲染进程 `window.mulby.ai.mcp`。
+>
 > 插件后端 `context.api.ai` 当前不提供 `mcp.*` 管理接口（但 `ai.call` 可使用 `option.mcp` 参与工具选择）。
 > 插件 UI 调用绝大多数管理操作（`getServer` / `upsertServer` / `removeServer` / `activateServer` / `deactivateServer` / `restartServer` / `checkServer` / `abort` / `getLogs`）会被 IPC 层拒绝；仅 `listServers`（返回剔除 env/headers/baseUrl/command/args 的脱敏视图）与 `listTools`（只读，按工具策略过滤）对插件窗口开放。
 
