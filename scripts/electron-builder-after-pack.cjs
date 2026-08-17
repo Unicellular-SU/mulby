@@ -1,6 +1,7 @@
 const { execFileSync } = require('child_process')
 const { existsSync, readdirSync, statSync, copyFileSync, rmSync } = require('fs')
 const path = require('path')
+const { verifyPackagedRuntimeDependencies } = require('./verify-packaged-runtime-dependencies.cjs')
 
 const SUPPORTED_DARWIN_SHARP_PACKAGES = new Set([
   'sharp-darwin-arm64',
@@ -248,6 +249,17 @@ function fixSharpNativeBinaries(unpackedDir) {
 }
 
 module.exports = async function afterPack(context) {
+  const resourcesDir = context.electronPlatformName === 'darwin'
+    ? path.join(
+        context.appOutDir,
+        `${context.packager.appInfo.productFilename}.app`,
+        'Contents',
+        'Resources'
+      )
+    : path.join(context.appOutDir, 'resources')
+
+  verifyPackagedRuntimeDependencies(path.join(resourcesDir, 'app.asar'))
+
   if (context.electronPlatformName !== 'darwin') {
     return
   }

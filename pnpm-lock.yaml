@@ -59,6 +59,9 @@ importers:
       electron-updater:
         specifier: ^6.8.3
         version: 6.8.3
+      events-universal:
+        specifier: ^1.0.1
+        version: 1.0.1
       extract-zip:
         specifier: ^2.0.1
         version: 2.0.1
@@ -92,6 +95,9 @@ importers:
       sharp:
         specifier: ^0.34.5
         version: 0.34.5
+      text-decoder:
+        specifier: ^1.2.7
+        version: 1.2.7
       tree-kill:
         specifier: ^1.2.2
         version: 1.2.2

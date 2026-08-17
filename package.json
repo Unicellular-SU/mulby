@@ -1,6 +1,6 @@
 {
   "name": "mulby",
-  "version": "0.9.11",
+  "version": "0.9.12",
   "description": "跨平台插件式效率工具箱",
   "main": "dist/main/index.js",
   "scripts": {
@@ -77,6 +77,7 @@
     "electron-get-location": "^1.0.1",
     "electron-log": "^5.0.0",
     "electron-updater": "^6.8.3",
+    "events-universal": "^1.0.1",
     "extract-zip": "^2.0.1",
     "js-tiktoken": "^1.0.21",
     "koffi": "^2.15.2",
@@ -88,6 +89,7 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "sharp": "^0.34.5",
+    "text-decoder": "^1.2.7",
     "tree-kill": "^1.2.2",
     "turndown": "^7.2.4",
     "ws": "^8.20.0",
